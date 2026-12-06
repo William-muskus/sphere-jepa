@@ -1,0 +1,8 @@
+mlx
+mlx-lm
+numpy
+datasets
+matplotlib
+transformers
+# for multimodal checkpoints that mlx-lm cannot load:
+# mlx-vlm
