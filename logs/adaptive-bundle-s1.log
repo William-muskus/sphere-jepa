@@ -1,0 +1,26 @@
+====================================================================================================================
+3-in-1 Audit Stress Test (Two-Doorway Aliased 16x16x3 RGB, seed=1, steps=900)
+  Testing Gaps #1 (Cold Aliasing), #4 (1-Shot Fast Weights), #5 (Zero ref_e), #6 (Global Bellman)
+====================================================================================================================
+
+[1/4] Training Visual GRU-JEPA...
+[2/4] Training Fiber SB-JEPA (v1 unimodal, frozen)...
+[3/4] Training AdaptiveBundleSBJEPA (Causal-Decoupled Bundle + Streaming EMA log_Z)...
+    step  225/900: loss=0.854 H=3.50 (7.6s)
+    step  450/900: loss=0.678 H=3.75 (14.7s)
+    step  675/900: loss=0.301 H=3.69 (21.8s)
+    step  900/900: loss=-1.832 H=3.82 (28.9s)
+[4/4] Evaluating AdaptiveBundle: Frozen Myopic vs Global Bellman + 1-Shot Fisher-Rao Fast Weights...
+
+=======================================================================================================
+Arm                      |  PosR2 |  IntR2 | ColdR2 | LgtR2 | Cross% | Brick1 | Brick2 |  RetR2 |  Time
+-------------------------------------------------------------------------------------------------------
+Visual GRU-JEPA          |  50.3% |  12.9% | -13.1% | 33.1% |   0.0% |   0.0% |   0.0% |  50.3% |  3.3s
+Fiber SB-JEPA (v1)       |  37.3% |  -1.5% |  -0.3% | 34.0% |  10.0% |   0.0% |   0.0% |  37.3% | 15.7s
+Bundle (Frozen/CEM)      |  70.4% |  19.1% | -22.2% |  3.1% |   0.0% |   0.0% |   0.0% |  70.4% | 28.9s
+Bundle (Bellman+Adapt)   |  70.4% |  19.1% | -22.2% |  3.1% |   0.0% |   0.0% |   0.0% |  70.2% | 28.9s
+=======================================================================================================
+Saved results & figures to results/adaptive-bundle-s1/
+real 59,17
+user 46,97
+sys 16,82
