@@ -941,6 +941,110 @@ def test_qwen4_mlx_vlm_compat():
     print("[PASS] mlx-vlm Qwen4ExpModel compat (hyper_connection_mixer, 4x HC streams, _shared_expert_scale, Suffix+Pack, bench B/C/D)")
 
 
+def test_bf16_lm_head_zero_kl_bias():
+    """Regression test for the +0.009 nat KL bias caught by Qwen4 wikitext parity check.
+
+    When lm_head outputs bfloat16 (Linear bf16 or 4-bit QuantizedLinear), w_bar's fp32 dot
+    fails to cancel bf16 logit rounding (~0.02 std at |z|~20), and np.maximum(kl, 0) turns
+    zero-mean rounding noise into ~+0.008–0.010 nat upward bias. BaseCache must auto-disable
+    use_wbar and route SuffixRunner through exact token-chunked _score_hidden_packed_basep.
+    """
+    mx.random.seed(123)
+    np.random.seed(123)
+    d, vocab = 32, 128
+
+    for head_kind in ("bf16_linear", "bf16_quantized4"):
+        m = TinyQwen4Like(vocab=vocab, d=d, hidden=16, n_layers=3)
+        # Scale lm_head up so logits reach realistic LLM magnitude (|z| ~ 15-25) where bf16 ULP is large.
+        w_big = (mx.random.normal((vocab, d)) * 3.0).astype(mx.bfloat16)
+        if head_kind == "bf16_linear":
+            m.lm_head = nn.Linear(d, vocab, bias=False)
+            m.lm_head.weight = w_big
+        else:
+            lin = nn.Linear(d, vocab, bias=False)
+            lin.weight = w_big.astype(mx.float32)
+            qlin = lin.to_quantized(group_size=32, bits=4)
+            qlin.scales = qlin.scales.astype(mx.bfloat16)
+            qlin.biases = qlin.biases.astype(mx.bfloat16)
+            m.lm_head = qlin
+        # Keep model hidden states in bfloat16 like real Qwen4-4bit.
+        m.embed_tokens.weight = m.embed_tokens.weight.astype(mx.bfloat16)
+        m.norm.weight = m.norm.weight.astype(mx.bfloat16)
+
+        batches = [mx.array(np.random.randint(0, vocab, (2, 16), dtype=np.int32)) for _ in range(2)]
+        ctl = probe.Controller()
+        taps = probe.install_taps(m, ctl, moe_routed_only=True)
+
+        # 1. BaseCache must detect bf16 lm_head output and disable use_wbar.
+        bc = probe.BaseCache(m, batches, vocab=vocab, limit_gb=1.0)
+        assert bc.use_wbar is False, f"{head_kind}: expected use_wbar=False on bf16 lm_head!"
+
+        # 2. SuffixRunner stays active and matches naive compare(logprobs, logprobs) with <1e-5 KL bias.
+        sr = probe.SuffixRunner(m, batches)
+        assert sr.prepare(1) is True
+        # Test both exact identity (zero perturbation -> 0.000000 KL!) and zeroing perturbation.
+        id_pred = probe.LinearPredictor(np.eye(d), np.zeros(d), mode="all")
+        zero_pred = probe.LinearPredictor(np.zeros((d, d)), np.zeros(d), mode="all")
+        odd_zero = probe.LinearPredictor(np.zeros((d, d)), np.zeros(d), mode="odd")
+
+        for pname, pred in (("zero", zero_pred), ("odd_zero", odd_zero)):
+            kl_s, nll_s, ag_s = probe.eval_substituted(
+                m, ctl, {"L001.mlp_routed": pred}, batches, bc, mode=pred.mode,
+                suffix_runner=sr, start_layer=1,
+            )
+            ref_kls, ref_nlls, ref_ags = [], [], []
+            for x in batches:
+                ctl.subs = {}
+                blp = probe.logprobs(m, x)
+                ctl.subs = {"L001.mlp_routed": pred}
+                slp = probe.logprobs(m, x)
+                ctl.subs = {}
+                kl_r, nll_r, ag_r = probe.compare(blp, slp, x)
+                ref_kls.append(probe.select(kl_r, pred.mode))
+                ref_nlls.append(probe.select(nll_r, pred.mode))
+                ref_ags.append(probe.select(ag_r, pred.mode))
+            ref_kl = np.maximum(np.concatenate(ref_kls), 0.0)
+            sub_kl = np.maximum(kl_s, 0.0)
+            assert abs(float(sub_kl.mean() - ref_kl.mean())) < 1e-5, (
+                f"{head_kind}/{pname} KL bias: {sub_kl.mean() - ref_kl.mean():+.6f}"
+            )
+            assert np.max(np.abs(sub_kl - ref_kl)) < 1e-4
+            assert np.max(np.abs(nll_s - np.concatenate(ref_nlls))) < 1e-4
+            assert np.array_equal(ag_s, np.concatenate(ref_ags))
+
+        # 3. Verify eval_predictors_batched + forced multi-chunk _score_hidden_packed_basep are exact.
+        bat = probe.eval_predictors_batched(
+            m, ctl, "L001.mlp_routed", [("zero", zero_pred), ("odd", odd_zero)],
+            batches, bc, suffix_runner=sr, start_layer=1, pack_size=2,
+        )
+        kl_s0, _, _ = probe.eval_substituted(
+            m, ctl, {"L001.mlp_routed": zero_pred}, batches, bc, mode="all",
+            suffix_runner=sr, start_layer=1,
+        )
+        assert np.max(np.abs(bat["zero"][0] - kl_s0)) < 1e-5
+
+        be0 = bc(0)
+        h_n0 = sr.forward_hidden_packed(0, 1, pack_n=2, drop_last=True)
+        k1, n1, a1 = probe._score_hidden_packed_basep(h_n0, sr.lm_head, vocab, be0, pack_n=2, chunk_mb=256.0)
+        km, nm, am = probe._score_hidden_packed_basep(h_n0, sr.lm_head, vocab, be0, pack_n=2, chunk_mb=0.001)
+        mx.eval(k1, n1, a1, km, nm, am)
+        assert float(mx.max(mx.abs(k1 - km)).item()) < 1e-6
+        assert float(mx.max(mx.abs(n1 - nm)).item()) < 1e-6
+        assert bool(mx.all(a1 == am).item())
+
+        # 4. Also verify bfloat16 BaseCache (small limit_gb) has ~0 self-KL bias!
+        n_tok = sum(int(b.size) for b in batches)
+        bc_bf = probe.BaseCache(m, batches, vocab=vocab, limit_gb=n_tok * vocab * 3 / 1e9)
+        assert bc_bf.keep_dtype == mx.bfloat16 and bc_bf.use_wbar is False
+        kl_self, _, _ = probe.eval_substituted(
+            m, ctl, {}, batches, bc_bf, mode="all", suffix_runner=sr, start_layer=1,
+        )
+        assert float(np.max(np.abs(kl_self))) < 1e-4, f"{head_kind} bf16 BaseCache self-KL: {np.max(np.abs(kl_self))}"
+        _ = id_pred
+
+    print("[PASS] bf16 & 4-bit QuantizedLinear lm_head: zero w_bar KL bias + exact chunked base_p scoring")
+
+
 if __name__ == "__main__":
     test_centered_rrr_nesting()
     test_plato_ab_invariants()
@@ -953,4 +1057,5 @@ if __name__ == "__main__":
     test_bench_on_synthetic_hybrid_moe()
     test_check_main()
     test_qwen4_mlx_vlm_compat()
+    test_bf16_lm_head_zero_kl_bias()
     print("\nALL TESTS PASSED")

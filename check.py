@@ -211,7 +211,7 @@ def main():
     ctl.stats = {}
     print(f"[5] Mac Studio fast paths: SuffixRunner@L{mid_l}={'ACTIVE' if suffix_ok else 'FALLBACK'}, "
           f"P-way pack={'ACTIVE' if pack_ok else 'FALLBACK'}, "
-          f"w_bar BaseCache={'ACTIVE (121x compact)' if bc.use_wbar else 'FALLBACK'}, "
+          f"KL scoring={'w_bar (121x compact)' if bc.use_wbar else 'exact chunked base_p'}, "
           f"LM-head-free fit={'ACTIVE' if lm_skipped else 'FALLBACK'}")
 
     # 6. Honest FLOPs and decode weight bytes bookkeeping (static drop vs per-token skippable).

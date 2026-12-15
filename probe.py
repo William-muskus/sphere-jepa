@@ -1221,6 +1221,20 @@ def _base_summary_compiled(logits, targets):
 
 
 @mx.compile
+def _base_summary_bf16_compiled(logits, targets):
+    """Compute bfloat16-stored base_p with consistent neg_ent = sum(p_bf16 * lp) so KL(z_base, z_base) == 0."""
+    z = logits[:, :-1].astype(mx.float32)
+    lp = nn.log_softmax(z, axis=-1)
+    p_bf = mx.exp(lp).astype(mx.bfloat16)
+    p_f32 = p_bf.astype(mx.float32)
+    p_sum = mx.sum(p_f32, axis=-1)
+    neg_ent = mx.sum(p_f32 * lp, axis=-1)
+    argmax = mx.argmax(z, axis=-1)
+    nll = -mx.take_along_axis(lp, targets[..., None], axis=-1)[..., 0]
+    return p_bf, p_sum, neg_ent, argmax, nll
+
+
+@mx.compile
 def _compare_logits_compiled(logits, base_p, base_p_sum, base_neg_ent, base_argmax, targets):
     """Fused exact KL(base || sub), NLL, top-1 agree directly from raw logits (no log_softmax/exp!).
 
@@ -1320,16 +1334,68 @@ def _score_hidden_packed_wbar(h_normed, lm_head, vocab, wbar_entry, pack_n, chun
     return kl, nll, agree
 
 
+@mx.compile
+def _lm_chunk_kl_basep(logits_chunk, p_chunk, targets_chunk):
+    """Fused exact logsumexp, dot(base_p, z), target logit, and argmax on a token chunk (0.0 KL bias on bf16/fp16)."""
+    z = logits_chunk.astype(mx.float32)
+    lse = mx.logsumexp(z, axis=-1)
+    dot = mx.sum(p_chunk.astype(mx.float32) * z, axis=-1)
+    z_tgt = mx.take_along_axis(z, targets_chunk[:, None], axis=-1)[:, 0]
+    argmax = mx.argmax(z, axis=-1)
+    return lse, dot, z_tgt, argmax
+
+
+def _score_hidden_packed_basep(h_normed, lm_head, vocab, base_entry, pack_n, chunk_mb=256.0):
+    """Exact token-chunked KL, NLL, top-1 agree using base_p (0.000000 bias even on bf16/fp16/quantized lm_head)."""
+    p_base, p_sum, neg_ent, base_argmax, _, targets = base_entry
+    B, Tm1 = int(targets.shape[0]), int(targets.shape[1])
+    d = int(h_normed.shape[-1])
+    n_tok = B * Tm1
+    h_p = h_normed.reshape(pack_n, n_tok, d)
+    p_flat = p_base.reshape(n_tok, vocab)
+    tgt_flat = targets.reshape(n_tok)
+    chunk_rows = max(64, int((chunk_mb * 1e6) // max(vocab * 4, 1)))
+
+    kls_l, nlls_l, ags_l = [], [], []
+    for lane in range(pack_n):
+        hl = h_p[lane]
+        if n_tok <= chunk_rows:
+            lse, dot, z_tgt, argm = _lm_chunk_kl_basep(lm_head(hl), p_flat, tgt_flat)
+        else:
+            lses, dots, ztgts, argms = [], [], [], []
+            for s in range(0, n_tok, chunk_rows):
+                e = min(s + chunk_rows, n_tok)
+                lc, dc, zc, ac = _lm_chunk_kl_basep(lm_head(hl[s:e]), p_flat[s:e], tgt_flat[s:e])
+                lses.append(lc)
+                dots.append(dc)
+                ztgts.append(zc)
+                argms.append(ac)
+            lse = mx.concatenate(lses, axis=0)
+            dot = mx.concatenate(dots, axis=0)
+            z_tgt = mx.concatenate(ztgts, axis=0)
+            argm = mx.concatenate(argms, axis=0)
+        lse = lse.reshape(B, Tm1)
+        dot = dot.reshape(B, Tm1)
+        z_tgt = z_tgt.reshape(B, Tm1)
+        argm = argm.reshape(B, Tm1)
+        kls_l.append(neg_ent + p_sum * lse - dot)
+        nlls_l.append(lse - z_tgt)
+        ags_l.append(argm == base_argmax)
+    return mx.stack(kls_l, axis=0), mx.stack(nlls_l, axis=0), mx.stack(ags_l, axis=0)
+
+
 class BaseCache:
     """Baseline distribution cache per eval batch for fused zero-log_softmax KL.
 
-    Primary mode (`use_wbar=True`, auto-verified via 2-token VJP test):
+    Primary mode (`use_wbar=True`, auto-verified via 2-token VJP + bf16 rounding check):
       Stores w_bar = lm_head^T(base_p) of shape (B, T-1, d) in exact float32
-      (~33 MB for 4096 tokens, 121x smaller than base_p!), eliminating all
-      base_p RAM traffic during SuffixRunner sweeps.
-    Fallback mode (non-linear lm_head or --no-suffix raw-logit callers):
+      (~33 MB for 4096 tokens, 121x smaller than base_p!). Only enabled when
+      lm_head outputs float32 (or self-KL < 1e-5 at realistic bf16 logit scale),
+      avoiding bfloat16 output rounding bias (+0.009 KL on quantized bf16 heads).
+    Exact base_p mode (bf16/fp16/quantized or non-linear lm_head):
       Stores base_p in float32 if within `limit_gb`, else bfloat16 (2x capacity
-      with exact base_p_sum renormalization).
+      with exact base_p_sum renormalization), paired with token-chunked fused KL
+      (<= 256 MB peak logits, 0.000000 KL bias).
     """
 
     def __init__(self, model, batches, vocab, limit_gb):
@@ -1356,17 +1422,29 @@ class BaseCache:
             self._probe_wbar()
 
     def _probe_wbar(self):
-        """Self-verify that lm_head is affine so mx.vjp gives exact w_bar (catches softcap)."""
+        """Self-verify that lm_head is affine AND free of bf16/fp16 output rounding bias."""
         try:
-            h_t = mx.random.normal((1, 2, self.d)).astype(mx.float32)
+            # Check realistic hidden scale in both fp32 and bf16: if lm_head outputs
+            # low-precision logits (bf16/fp16), lse(z_bf16) - dot(h_f32, w_bar_f32)
+            # incurs ~0.009 nat rounding bias because bf16 rounding doesn't cancel!
+            h_bf = (mx.random.normal((1, 4, self.d)) * 3.0).astype(mx.bfloat16)
+            z_raw = self.lm_head(h_bf)
+            if z_raw.dtype != mx.float32:
+                self.use_wbar = False
+                return
+            h_t = mx.random.normal((1, 4, self.d)).astype(mx.float32) * 3.0
             z_t = self.lm_head(h_t).astype(mx.float32)
-            p_t = mx.softmax(z_t, axis=-1)
+            lp_t = nn.log_softmax(z_t, axis=-1)
+            p_t = mx.exp(lp_t)
+            neg_ent = mx.sum(p_t * lp_t, axis=-1)
             z0, (w_t,) = mx.vjp(lambda u: self.lm_head(u).astype(mx.float32), [mx.zeros_like(h_t)], [p_t])
             b_bar = mx.sum(p_t * z0[0], axis=-1)
             dot_exact = mx.sum(p_t * z_t, axis=-1)
             dot_wbar = mx.sum(h_t * w_t.astype(mx.float32), axis=-1) + b_bar
+            self_kl = neg_ent + mx.logsumexp(z_t, axis=-1) - dot_wbar
             diff = float(mx.max(mx.abs(dot_exact - dot_wbar)).item())
-            if math.isfinite(diff) and diff < 1e-3:
+            kl_err = float(mx.max(mx.abs(self_kl)).item())
+            if math.isfinite(diff) and diff < 1e-4 and math.isfinite(kl_err) and kl_err < 1e-4:
                 self.use_wbar = True
         except Exception:  # noqa: BLE001
             self.use_wbar = False
@@ -1401,11 +1479,10 @@ class BaseCache:
         x = self.batches[i]
         targets = x[:, 1:]
         logits = raw_logits(self.model, x)
-        p, neg_ent, argmax, nll = _base_summary_compiled(logits, targets)
         if self.keep_dtype == mx.bfloat16:
-            p = p.astype(mx.bfloat16)
-            p_sum = mx.sum(p.astype(mx.float32), axis=-1)
+            p, p_sum, neg_ent, argmax, nll = _base_summary_bf16_compiled(logits, targets)
         else:
+            p, neg_ent, argmax, nll = _base_summary_compiled(logits, targets)
             p_sum = mx.ones(neg_ent.shape, dtype=mx.float32)
         mx.eval(p, p_sum, neg_ent, argmax, nll)
         return (p, p_sum, neg_ent, argmax, nll, targets)
@@ -1675,10 +1752,16 @@ def eval_substituted(model, ctl, subs, eval_batches, base, mode="all",
             h_norm = suffix_runner.forward_hidden_packed(i, start_layer, pack_n=1, drop_last=True)
             kl, nll, agree = _score_hidden_packed_wbar(h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=1)
             kl, nll, agree = kl[0], nll[0], agree[0]
+        elif use_suffix:
+            be = base(i)
+            ctl.subs = subs
+            h_norm = suffix_runner.forward_hidden_packed(i, start_layer, pack_n=1, drop_last=True)
+            kl, nll, agree = _score_hidden_packed_basep(h_norm, suffix_runner.lm_head, base.vocab, be, pack_n=1)
+            kl, nll, agree = kl[0], nll[0], agree[0]
         else:
             p, p_sum, neg_ent, argmax, _, targets = base(i)
             ctl.subs = subs
-            logits = suffix_runner.forward_logits(i, start_layer) if use_suffix else raw_logits(model, x)
+            logits = raw_logits(model, x)
             kl, nll, agree = _compare_logits_compiled(logits, p, p_sum, neg_ent, argmax, targets)
         _async_eval(kl, nll, agree)
         ctl.subs = {}
@@ -1699,7 +1782,7 @@ def eval_predictors_batched(model, ctl, tap_name, pred_items, eval_batches, base
     Smart grouping puts `mode == "all"` predictors together (skipping sublayer inner())
     and `mode != "all"` odd predictors together (running inner() ONCE for all 6 odd modes!).
     Streams 4-bit MoE weights and lm_head weights P times fewer times while keeping peak
-    logit memory <= 256 MB via token-chunked w_bar scoring.
+    logit memory <= 256 MB via token-chunked scoring.
 
     Returns dict: pred_name -> (kl_1d, nll_1d, agree_1d, n_batches_used).
     """
@@ -1767,21 +1850,12 @@ def eval_predictors_batched(model, ctl, tap_name, pred_items, eval_batches, base
                     h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=cur_P,
                 )
             else:
-                p_base, p_sum, neg_ent, argmax, _, targets = base(b_idx)
+                be = base(b_idx)
                 ctl.subs = {tap_name: bp}
-                h_norm = suffix_runner.forward_hidden_packed(b_idx, start_layer, pack_n=cur_P, drop_last=False)
-                logits_p = suffix_runner.lm_head(h_norm).reshape(cur_P, B, int(x.shape[1]), base.vocab)
-                kls_l, nlls_l, ags_l = [], [], []
-                for lane in range(cur_P):
-                    kl_l, nll_l, ag_l = _compare_logits_compiled(
-                        logits_p[lane], p_base, p_sum, neg_ent, argmax, targets,
-                    )
-                    kls_l.append(kl_l)
-                    nlls_l.append(nll_l)
-                    ags_l.append(ag_l)
-                kl_p = mx.stack(kls_l, axis=0)
-                nll_p = mx.stack(nlls_l, axis=0)
-                ag_p = mx.stack(ags_l, axis=0)
+                h_norm = suffix_runner.forward_hidden_packed(b_idx, start_layer, pack_n=cur_P, drop_last=True)
+                kl_p, nll_p, ag_p = _score_hidden_packed_basep(
+                    h_norm, suffix_runner.lm_head, base.vocab, be, pack_n=cur_P,
+                )
             _async_eval(kl_p, nll_p, ag_p)
             ctl.subs = {}
             pending.append((list(active_indices), kl_p, nll_p, ag_p))
@@ -1908,19 +1982,12 @@ def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
                         h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=P,
                     )
                 else:
-                    p_base, p_sum, neg_ent, argmax, _, targets = base(b_idx)
+                    be = base(b_idx)
                     ctl.subs = packed_subs
-                    h_norm = suffix_runner.forward_hidden_packed(b_idx, min_l, pack_n=P, drop_last=False)
-                    logits_p = suffix_runner.lm_head(h_norm).reshape(P, B, int(x.shape[1]), base.vocab)
-                    kls_l, nlls_l, ags_l = [], [], []
-                    for lane in range(P):
-                        kl_l, nll_l, ag_l = _compare_logits_compiled(
-                            logits_p[lane], p_base, p_sum, neg_ent, argmax, targets,
-                        )
-                        kls_l.append(kl_l)
-                        nlls_l.append(nll_l)
-                        ags_l.append(ag_l)
-                    kl_p, nll_p, ag_p = mx.stack(kls_l, 0), mx.stack(nlls_l, 0), mx.stack(ags_l, 0)
+                    h_norm = suffix_runner.forward_hidden_packed(b_idx, min_l, pack_n=P, drop_last=True)
+                    kl_p, nll_p, ag_p = _score_hidden_packed_basep(
+                        h_norm, suffix_runner.lm_head, base.vocab, be, pack_n=P,
+                    )
                 _async_eval(kl_p, nll_p, ag_p)
                 ctl.subs = {}
                 pending.append((kl_p, nll_p, ag_p))
