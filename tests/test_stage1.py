@@ -775,6 +775,172 @@ def test_check_main():
     print("[PASS] check.py main() end-to-end on synthetic hybrid MoE")
 
 
+def test_qwen4_mlx_vlm_compat():
+    """Mirror real mlx-vlm Qwen4ExpModel: 4x flattened HyperConnections, hyper_connection_mixer (no .norm),
+    input_ids arg, custom _shared_expert_scale, and fused batch_invariant_decode bypassed by capture_layer_ids."""
+    mx.random.seed(99)
+    np.random.seed(99)
+    d, vocab, hc = 16, 32, 4
+
+    class FakeHCMixer(nn.Module):
+        def __init__(self, dim, streams):
+            super().__init__()
+            self.streams = streams
+            self.hc_norm = nn.RMSNorm(dim)
+            self.w = mx.ones((streams,), dtype=mx.float32) / streams
+
+        def __call__(self, h):
+            # h: (B, T, streams * d) -> (B, T, d)
+            B, T, _ = h.shape
+            hs = h.reshape(B, T, self.streams, -1)
+            combined = mx.sum(hs * self.w[None, None, :, None], axis=2)
+            return self.hc_norm(combined)
+
+    class FakeGatedResidual(nn.Module):
+        def __init__(self, dim, streams):
+            super().__init__()
+            self.hc_count = streams
+            self.hc_norm = nn.RMSNorm(dim)
+            self.block_inject_weight = mx.ones((streams,), dtype=mx.float32) * 0.25
+
+    class FakeQwen4MoE(TinyMoE):
+        def _shared_expert_scale(self, x):
+            return mx.sigmoid(self.shared_expert_gate(x) * 0.5)
+
+        def __call__(self, x):
+            gates = mx.softmax(self.gate(x), axis=-1)
+            inds = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k:]
+            scores = mx.take_along_axis(gates, inds, axis=-1)
+            scores = scores / mx.maximum(mx.sum(scores, axis=-1, keepdims=True), 1e-6)
+            routed = (self.switch_mlp(x, inds) * scores[..., None]).sum(axis=-2)
+            shared = self._shared_expert_scale(x) * self.shared_expert(x)
+            return routed + shared
+
+    class FakeQwen4Layer(nn.Module):
+        def __init__(self, dim, hidden, streams, use_self_attn=False):
+            super().__init__()
+            self.attn_hyper_connection = FakeGatedResidual(dim, streams)
+            self.mlp_hyper_connection = FakeGatedResidual(dim, streams)
+            if use_self_attn:
+                self.self_attn = TinyQSA(dim)
+            else:
+                self.linear_attn = TinyGatedDeltaNet(dim)
+            self.mlp = FakeQwen4MoE(dim, hidden, n_experts=8, top_k=2)
+
+        def __call__(self, h, input_ids, mask=None, cache=None, position_ids=None):
+            # Verify non-compute container key check like mlx-vlm does!
+            assert "block_inject_weight" in self.attn_hyper_connection
+            B, T, _ = h.shape
+            streams = self.attn_hyper_connection.hc_count
+            x0 = self.attn_hyper_connection.hc_norm(h[:, :, :d])
+            r = self.self_attn(x0, mask=mask, cache=cache) if hasattr(self, "self_attn") else self.linear_attn(x0, mask=mask, cache=cache)
+            h = h + mx.tile(r, (1, 1, streams)) * 0.25
+            x1 = self.mlp_hyper_connection.hc_norm(h[:, :, :d])
+            m = self.mlp(x1)
+            return h + mx.tile(m, (1, 1, streams)) * 0.25
+
+    class FakeQwen4ExpModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(vocab, d)
+            self.layers = [FakeQwen4Layer(d, 8, hc, use_self_attn=(i == 2)) for i in range(3)]
+            self.hyper_connection_mixer = FakeHCMixer(d, hc)  # NOTE: NO self.norm!
+
+        def __call__(self, inputs, mask=None, cache=None, position_ids=None, capture_layer_ids=None):
+            h = mx.tile(self.embed_tokens(inputs), (1, 1, hc))
+            for i, blk in enumerate(self.layers):
+                c = cache[i] if cache is not None else None
+                h = blk(h, inputs, mask=mask, cache=c, position_ids=position_ids)
+            return self.hyper_connection_mixer(h)
+
+    class FakeLanguageModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.args = SimpleNamespace(
+                model_type="qwen4_exp", hidden_size=d, num_hidden_layers=3, vocab_size=vocab,
+                num_attention_heads=2, num_key_value_heads=1, head_dim=d // 2,
+                num_experts=8, num_experts_per_tok=2, moe_intermediate_size=8,
+            )
+            self.model = FakeQwen4ExpModel()
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+            self.lm_head_calls = 0
+
+        def make_cache(self):
+            return [TinyKVCache() if hasattr(b, "self_attn") else None for b in self.model.layers]
+
+        def __call__(self, inputs, cache=None, capture_layer_ids=None, skip_logits=False):
+            # Simulate mlx-vlm's fused batch_invariant_decode bypassing sublayers when T==1 and not capture_layer_ids!
+            if cache is not None and inputs.ndim == 2 and inputs.shape[1] == 1 and not capture_layer_ids:
+                h = self.model.embed_tokens(inputs)
+                return self.lm_head(h)
+            h = self.model(inputs, cache=cache, capture_layer_ids=capture_layer_ids)
+            if skip_logits:
+                return SimpleNamespace(logits=None, hidden_states=h)
+            self.lm_head_calls += 1
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    qm = SimpleNamespace(language_model=FakeLanguageModel())
+    batches = [mx.array(np.random.randint(0, vocab, (2, 10), dtype=np.int32)) for _ in range(2)]
+
+    # 1. All four probe.py fast paths light up ACTIVE on Qwen4ExpModel!
+    ctl = probe.Controller()
+    taps = probe.install_taps(qm, ctl, moe_routed_only=True)
+    assert len(taps) == 6
+    # Verify custom _shared_expert_scale is bit-exact on routed-only zeroing!
+    x_t = mx.random.normal((2, 6, d))
+    tap_m = taps["L000.mlp_routed"]
+    tap_m._tuple_out = False
+    ctl.subs = {"L000.mlp_routed": probe.LinearPredictor(np.zeros((d, d)), np.zeros(d))}
+    y_z = tap_m(x_t)
+    ctl.subs = {}
+    y_exp = tap_m.inner._shared_expert_scale(x_t) * tap_m.inner.shared_expert(x_t)
+    assert float(mx.max(mx.abs(y_z - y_exp)).item()) < 1e-6
+
+    bc = probe.BaseCache(qm, batches, vocab, 1.0)
+    assert bc.use_wbar is True
+    sr = probe.SuffixRunner(qm, batches)
+    assert sr.available is True
+    for l_idx in (0, 1, 2):
+        assert sr.prepare(l_idx), f"SuffixRunner failed on Qwen4ExpModel L{l_idx}"
+        assert sr.prepare_pack(l_idx), f"P-way pack failed on Qwen4ExpModel L{l_idx}"
+
+    # Verify packed sweep matches naive compare() on Qwen4ExpModel!
+    zero_p = probe.LinearPredictor(np.zeros((d, d)), np.zeros(d), mode="all")
+    cf_p = probe.LinearPredictor(np.zeros((d, d)), np.zeros(d), mode="cf_reuse")
+    res_p = probe.eval_predictors_batched(
+        qm, ctl, "L001.mlp_routed", [("zero", zero_p), ("cf@odd", cf_p)],
+        batches, bc, suffix_runner=sr, start_layer=1, pack_size=4,
+    )
+    for pname, pred in (("zero", zero_p), ("cf@odd", cf_p)):
+        ref_kls = []
+        for x in batches:
+            ctl.subs = {}
+            blp = probe.logprobs(qm, x)
+            ctl.subs = {"L001.mlp_routed": pred}
+            slp = probe.logprobs(qm, x)
+            ctl.subs = {}
+            ref_kls.append(probe.select(probe.compare(blp, slp, x)[0], pred.mode))
+        assert np.max(np.abs(res_p[pname][0] - np.concatenate(ref_kls))) < 1e-4
+
+    # Verify LM-head-free fit activates cleanly!
+    ctl.stats = {"L000.mlp_routed": probe.Stats(diagnostics=False)}
+    before_calls = qm.language_model.lm_head_calls
+    fit_fn, skipped_lm = probe._make_fit_runner(qm, ctl, batches[0])
+    assert skipped_lm is True and qm.language_model.lm_head_calls == before_calls
+
+    # 2. bench.py Parts B, C, D all fire cleanly on Qwen4ExpModel (bypassing batch_invariant_decode)!
+    # Re-create clean unwrapped Qwen4 model for bench.py.
+    qm2 = SimpleNamespace(language_model=FakeLanguageModel())
+    breakdown, sample_moe = bench._time_isolated_components(qm2, qm2.language_model.model.layers, vocab, prompt_len=6, iters=3)
+    assert len(breakdown) >= 4, f"Part B captured nothing: {breakdown}"
+    assert sample_moe is not None, "Part D sample_moe must be captured when Part B bypasses batch_invariant_decode"
+    sync_res = bench._bench_sync_overhead(qm2, qm2.language_model.model.layers, vocab, prompt_len=6, steps=3, strides=(1,))
+    assert sync_res["every_1_layers"]["sync_calls"] > 0, "Part C sync taps did not fire!"
+    topk = bench._bench_dynamic_topk(sample_moe, qm2.language_model.args, iters=4)
+    assert topk is not None and len(topk) >= 2
+    print("[PASS] mlx-vlm Qwen4ExpModel compat (hyper_connection_mixer, 4x HC streams, _shared_expert_scale, Suffix+Pack, bench B/C/D)")
+
+
 if __name__ == "__main__":
     test_centered_rrr_nesting()
     test_plato_ab_invariants()
@@ -786,4 +952,5 @@ if __name__ == "__main__":
     test_spearman_ties()
     test_bench_on_synthetic_hybrid_moe()
     test_check_main()
+    test_qwen4_mlx_vlm_compat()
     print("\nALL TESTS PASSED")

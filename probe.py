@@ -163,9 +163,13 @@ def shared_expert_output(mlp, x):
     if sh is None:
         return None
     y_sh = sh(x)
-    gate = getattr(mlp, "shared_expert_gate", None)
-    if gate is not None:
-        y_sh = mx.sigmoid(gate(x)) * y_sh
+    scale_fn = getattr(mlp, "_shared_expert_scale", None)
+    if callable(scale_fn):
+        y_sh = scale_fn(x) * y_sh
+    else:
+        gate = getattr(mlp, "shared_expert_gate", None)
+        if gate is not None:
+            y_sh = mx.sigmoid(gate(x)) * y_sh
     return y_sh
 
 
@@ -216,14 +220,22 @@ class Controller:
         self._pending_count = 0
 
 
+def _is_batch_indexed_array(obj, batch_size):
+    if not isinstance(obj, mx.array) or obj.ndim < 2 or obj.shape[0] != batch_size:
+        return False
+    if obj.ndim >= 3:
+        return True
+    # 2D integer arrays (e.g. Qwen4 input_ids / position_ids) are always batch-indexed;
+    # avoid repeating 2D square float/bool causal masks (T, T).
+    if mx.issubdtype(obj.dtype, mx.integer):
+        return True
+    return obj.shape[1] != batch_size
+
+
 def _repeat_batch_obj(obj, pack_n, orig_b):
     """Repeat batch-indexed MLX arrays along axis 0 by pack_n; leave broadcast/2D square masks untouched."""
     if isinstance(obj, mx.array):
-        if (obj.ndim >= 3 and obj.shape[0] == orig_b) or (
-            obj.ndim == 2 and obj.shape[0] == orig_b and obj.shape[1] != orig_b
-        ):
-            return mx.concatenate([obj] * pack_n, axis=0)
-        return obj
+        return mx.concatenate([obj] * pack_n, axis=0) if _is_batch_indexed_array(obj, orig_b) else obj
     if isinstance(obj, tuple):
         return tuple(_repeat_batch_obj(v, pack_n, orig_b) for v in obj)
     if isinstance(obj, list):
@@ -236,11 +248,7 @@ def _repeat_batch_obj(obj, pack_n, orig_b):
 def _slice_batch_obj(obj, start, end, total_b):
     """Slice batch-indexed MLX arrays along axis 0 from [start:end]."""
     if isinstance(obj, mx.array):
-        if (obj.ndim >= 3 and obj.shape[0] == total_b) or (
-            obj.ndim == 2 and obj.shape[0] == total_b and obj.shape[1] != total_b
-        ):
-            return obj[start:end]
-        return obj
+        return obj[start:end] if _is_batch_indexed_array(obj, total_b) else obj
     if isinstance(obj, tuple):
         return tuple(_slice_batch_obj(v, start, end, total_b) for v in obj)
     if isinstance(obj, list):
@@ -1184,7 +1192,14 @@ def logprobs(model, x):
 def _find_norm_and_lm_head(model):
     tm = text_model(model)
     inner = getattr(tm, "model", None)
-    norm = getattr(inner, "norm", None) if inner is not None else getattr(tm, "norm", None)
+    norm = None
+    for nm in ("norm", "hyper_connection_mixer", "final_layernorm", "ln_f"):
+        cand = getattr(inner, nm, None) if inner is not None else None
+        if cand is None:
+            cand = getattr(tm, nm, None)
+        if cand is not None:
+            norm = cand
+            break
     lm_head = getattr(tm, "lm_head", None)
     if lm_head is None:
         emb = getattr(inner, "embed_tokens", None) if inner is not None else getattr(tm, "embed_tokens", None)
@@ -1955,24 +1970,35 @@ def parse_layers(spec):
 
 
 def _make_fit_runner(model, ctl, sample_x):
-    """Use LM-head-free inner backbone `tm.model(x)` during fit if it triggers our taps."""
+    """Use LM-head-free backbone during fit if it triggers our taps (supports mlx-lm & mlx-vlm)."""
     tm = text_model(model)
     inner = getattr(tm, "model", None)
-    if inner is not None and callable(inner) and hasattr(inner, "layers"):
-        # Quick 2-token dry check: does inner(x) populate ctl.stats or ctl.prenorm?
-        probe_key = next(iter(ctl.stats), None) or next(iter(ctl.prenorm), None)
-        if probe_key is not None:
-            saved_record, saved_defer = ctl.record, ctl.defer_eval
+    probe_key = next(iter(ctl.stats), None) or next(iter(ctl.prenorm), None)
+    if probe_key is not None:
+        candidates = []
+        if inner is not None and callable(inner) and hasattr(inner, "layers"):
+            candidates.append(inner)
+            candidates.append(lambda x, _in=inner: _in(inputs=x))
+        candidates.append(lambda x, _tm=tm: _tm(x, skip_logits=True))
+
+        saved_record, saved_defer = ctl.record, ctl.defer_eval
+        for fn in candidates:
             ctl.record, ctl.defer_eval = True, False
             before = (ctl.stats[probe_key].n if probe_key in ctl.stats else ctl.prenorm[probe_key].n)
             try:
-                out = inner(sample_x[:, :2])
-                mx.eval(out[0] if isinstance(out, tuple) else out)
+                out = fn(sample_x[:, :2])
+                if isinstance(out, tuple) and out:
+                    out = out[0]
+                if hasattr(out, "logits") and out.logits is not None:
+                    # skip_logits=True was ignored and full logits were returned.
+                    continue
+                if isinstance(out, mx.array):
+                    mx.eval(out)
                 after = (ctl.stats[probe_key].n if probe_key in ctl.stats else ctl.prenorm[probe_key].n)
                 if after > before:
-                    return inner, True
+                    return fn, True
             except Exception:  # noqa: BLE001
-                pass
+                continue
             finally:
                 ctl.record, ctl.defer_eval = saved_record, saved_defer
     return lambda x: raw_logits(model, x), False

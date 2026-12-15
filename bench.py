@@ -58,13 +58,24 @@ def _make_cache(model):
     return None
 
 
-def _forward_step(model, ids, cache=None):
+def _forward_step(model, ids, cache=None, force_eager_sublayers=False):
     tm = probe.text_model(model)
     if cache is not None:
-        try:
-            out = tm(ids, cache=cache)
-        except TypeError:
-            out = tm(ids)
+        if force_eager_sublayers:
+            # Passing capture_layer_ids=[0] disables mlx-vlm's fused batch_invariant_decode
+            # fast path so real sublayer nn.Modules are invoked for Parts B & C.
+            try:
+                out = tm(ids, cache=cache, capture_layer_ids=[0])
+            except TypeError:
+                try:
+                    out = tm(ids, cache=cache)
+                except TypeError:
+                    out = tm(ids)
+        else:
+            try:
+                out = tm(ids, cache=cache)
+            except TypeError:
+                out = tm(ids)
     else:
         out = tm(ids)
     if isinstance(out, tuple):
@@ -74,7 +85,7 @@ def _forward_step(model, ids, cache=None):
     return out
 
 
-def _prefill_and_decode(model, vocab, prompt_len, steps, warmup=4):
+def _prefill_and_decode(model, vocab, prompt_len, steps, warmup=4, force_eager_sublayers=False):
     """Run prefill + batch-1 decode with 1 mx.eval/token; return (ms/tok, cache)."""
     cache = _make_cache(model)
     hi = min(vocab, 32000)
@@ -85,31 +96,43 @@ def _prefill_and_decode(model, vocab, prompt_len, steps, warmup=4):
 
     tok = mx.array([[1]], dtype=mx.int32)
     for _ in range(warmup):
-        logits = _forward_step(model, tok, cache=cache)
+        logits = _forward_step(model, tok, cache=cache, force_eager_sublayers=force_eager_sublayers)
         mx.eval(logits)
     _sync()
 
     t0 = time.perf_counter()
     for s in range(steps):
         tok = mx.array([[(s + 2) % hi]], dtype=mx.int32)
-        logits = _forward_step(model, tok, cache=cache)
+        logits = _forward_step(model, tok, cache=cache, force_eager_sublayers=force_eager_sublayers)
         mx.eval(logits)
     _sync()
     ms_per_tok = 1e3 * (time.perf_counter() - t0) / steps
     return ms_per_tok, cache
 
 
-class _SyncTap(nn.Module):
+class _PassthroughTap(nn.Module):
+    """Base for taps: forwards missing attribute lookups to the wrapped inner module."""
+
+    def __getattr__(self, key):
+        try:
+            return super().__getattr__(key)
+        except AttributeError:
+            return getattr(super().__getattr__("inner"), key)
+
+
+class _SyncTap(_PassthroughTap):
     """Simulates a per-layer Python gate branch: scalar mx.eval + host .item()."""
 
     def __init__(self, inner):
         super().__init__()
         self.inner = inner
         object.__setattr__(self, "_active", False)
+        object.__setattr__(self, "_calls", 0)
         object.__setattr__(self, "_hits", 0)
 
     def __call__(self, x, *args, **kwargs):
         if self._active:
+            object.__setattr__(self, "_calls", self._calls + 1)
             cond = mx.mean(x) > 0.0
             mx.eval(cond)
             if bool(cond.item()):
@@ -117,7 +140,7 @@ class _SyncTap(nn.Module):
         return self.inner(x, *args, **kwargs)
 
 
-class _CaptureTap(nn.Module):
+class _CaptureTap(_PassthroughTap):
     """Passively captures one batch-1 decode call's (x, args, kwargs)."""
 
     def __init__(self, inner):
@@ -160,12 +183,14 @@ def _find_lm_head(model):
 
 def _time_isolated_components(model, layers, vocab, prompt_len, iters):
     """Capture real batch-1 inputs per unique sublayer kind and time them standalone."""
-    # Group layer attributes by (attr_name, module_class) so hybrid models
-    # (e.g. 30 GatedDeltaNet + 10 QSA + 40 MoE + 1 Layer-2 Engram) are separated.
+    # Group compute sublayers & norms by (attr_name, module_class); skip non-compute
+    # weight containers (e.g. Qwen4 gated-residual / PLE) that fused paths read directly.
     groups = {}
     for i, blk in enumerate(layers):
         for name, child in blk.children().items():
             if not isinstance(child, nn.Module):
+                continue
+            if name not in probe.DEFAULT_SUBLAYERS and "norm" not in name.lower():
                 continue
             key = (name, type(child).__name__)
             groups.setdefault(key, []).append((i, blk, name, child))
@@ -183,11 +208,11 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
     hi = min(vocab, 32000)
     prompt = mx.array(np.random.randint(0, hi, (1, prompt_len), dtype=np.int32))
     mx.eval(_forward_step(model, prompt, cache=cache))
-    # Clear prefill capture so we capture a true batch-1 decode step.
+    # Clear prefill capture so we capture a true batch-1 decode step (bypassing fused decode).
     for _, _, _, _, cap in installed:
         object.__setattr__(cap, "_captured", None)
     tok = mx.array([[1]], dtype=mx.int32)
-    mx.eval(_forward_step(model, tok, cache=cache))
+    mx.eval(_forward_step(model, tok, cache=cache, force_eager_sublayers=True))
     _sync()
 
     # Restore original modules immediately before timing.
@@ -281,12 +306,16 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
 
 
 def _bench_sync_overhead(model, layers, vocab, prompt_len, steps, strides=(1, 4, 8)):
-    """Measure ms/token overhead of host-sync mx.eval().item() every `stride` layers."""
-    # Attach _SyncTap to the first nn.Module child (typically input_layernorm) of each layer.
+    """Measure ms/token overhead of host-sync mx.eval().item() every `stride` layers.
+
+    Uses force_eager_sublayers=True (capture_layer_ids=[0] when supported) for both
+    baseline and synced regimes so sublayer taps actually fire on mlx-vlm models
+    that otherwise use a fused batch_invariant_decode path.
+    """
     taps = []
     for blk in layers:
         target_nm = None
-        for nm in probe.PRENORM_NAMES:
+        for nm in probe.PRENORM_NAMES + probe.DEFAULT_SUBLAYERS:
             if nm in blk and isinstance(blk[nm], nn.Module):
                 target_nm = nm
                 break
@@ -302,11 +331,15 @@ def _bench_sync_overhead(model, layers, vocab, prompt_len, steps, strides=(1, 4,
 
     results = {}
     try:
-        # Baseline: 0 mid-pass syncs (only 1 mx.eval per token).
+        # Baseline: 0 mid-pass syncs (only 1 mx.eval per token, same eager sublayer path).
         for _, _, st in taps:
             object.__setattr__(st, "_active", False)
-        base_ms, _ = _prefill_and_decode(model, vocab, prompt_len, steps)
-        results["no_mid_sync"] = {"syncs_per_tok": 1, "ms_per_tok": base_ms, "overhead_ms": 0.0, "slowdown_pct": 0.0}
+            object.__setattr__(st, "_calls", 0)
+        base_ms, _ = _prefill_and_decode(model, vocab, prompt_len, steps, force_eager_sublayers=True)
+        results["no_mid_sync"] = {
+            "syncs_per_tok": 1, "ms_per_tok": base_ms, "overhead_ms": 0.0,
+            "slowdown_pct": 0.0, "sync_calls": 0,
+        }
 
         for stride in strides:
             if stride > len(taps):
@@ -315,15 +348,18 @@ def _bench_sync_overhead(model, layers, vocab, prompt_len, steps, strides=(1, 4,
             for idx, (_, _, st) in enumerate(taps):
                 on = (idx % stride == 0)
                 object.__setattr__(st, "_active", on)
+                object.__setattr__(st, "_calls", 0)
                 if on:
                     active_count += 1
-            ms, _ = _prefill_and_decode(model, vocab, prompt_len, steps)
+            ms, _ = _prefill_and_decode(model, vocab, prompt_len, steps, force_eager_sublayers=True)
+            total_calls = sum(st._calls for _, _, st in taps)
             ov = ms - base_ms
             results[f"every_{stride}_layers"] = {
                 "syncs_per_tok": 1 + active_count,
                 "ms_per_tok": ms,
                 "overhead_ms": ov,
                 "slowdown_pct": 100.0 * ov / max(base_ms, 1e-6),
+                "sync_calls": total_calls,
             }
     finally:
         for blk, nm, st in taps:
@@ -467,10 +503,11 @@ def main():
     print(f"\n=== C. Per-layer mx.eval().item() sync overhead (@ prompt_len={pl0}) ===")
     sync_res = _bench_sync_overhead(model, layers, vocab, pl0, args.steps)
     report["sync"] = sync_res
-    print(f"  {'regime':20s} {'syncs/tok':>9s} {'ms/tok':>8s} {'+ms/tok':>8s} {'slowdown':>9s}")
+    print(f"  {'regime':20s} {'syncs/tok':>9s} {'ms/tok':>8s} {'+ms/tok':>8s} {'slowdown':>9s} {'fired':>7s}")
     for name, r in sync_res.items():
+        warn = "  [WARN: taps bypassed!]" if (name != "no_mid_sync" and r.get("sync_calls", 0) == 0) else ""
         print(f"  {name:20s} {r['syncs_per_tok']:9d} {r['ms_per_tok']:8.2f} "
-              f"{r['overhead_ms']:+8.2f} {r['slowdown_pct']:+8.1f}%")
+              f"{r['overhead_ms']:+8.2f} {r['slowdown_pct']:+8.1f}% {r.get('sync_calls', 0):7d}{warn}")
     probe._clear_cache()
 
     # ---- D. Cold-cache dynamic top-k MoE microbenchmark
