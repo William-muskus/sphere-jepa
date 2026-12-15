@@ -18,6 +18,10 @@ Measures:
   D. Cold-cache dynamic top-k MoE microbenchmark (k = full, 4, 2, 1 vs. a
      rank-64 bypass MLP) sampling fresh random expert indices each step to
      reflect real Apple Silicon SLC/L2 cache thrashing.
+  E. Batched-verify scaling (k = 1, 2, 4, 8 tokens per forward step against a
+     live KV/DeltaNet cache): quantifies the Apple Silicon memory-bandwidth
+     ceiling for self-speculation (selfpred / Qwen4 MTP batch-1 draft +
+     batched verify).
 """
 
 import argparse
@@ -374,6 +378,44 @@ def _bench_dynamic_topk(sample_moe, a, iters=30):
     return rows
 
 
+def _bench_batched_verify(model, vocab, prompt_len, ks=(1, 2, 4, 8), steps=16, warmup=3):
+    """Measure ms/step and ms/token for verifying k draft tokens in one forward pass."""
+    hi = min(vocab, 32000)
+    rows = []
+    base_step_ms = None
+    for k in ks:
+        cache = _make_cache(model)
+        prompt = mx.array(np.random.randint(0, hi, (1, prompt_len), dtype=np.int32))
+        mx.eval(_forward_step(model, prompt, cache=cache))
+        _sync()
+
+        chunk = mx.array(np.random.randint(0, hi, (1, k), dtype=np.int32))
+        for _ in range(warmup):
+            mx.eval(_forward_step(model, chunk, cache=cache))
+        _sync()
+
+        t0 = time.perf_counter()
+        for s in range(steps):
+            chunk = mx.array([[(s * k + j + 2) % hi for j in range(k)]], dtype=mx.int32)
+            logits = _forward_step(model, chunk, cache=cache)
+            mx.eval(logits)
+        _sync()
+        ms_step = 1e3 * (time.perf_counter() - t0) / steps
+        ms_tok = ms_step / k
+        if base_step_ms is None:
+            base_step_ms = ms_step
+        rows.append({
+            "k": int(k),
+            "ms_per_step": ms_step,
+            "ms_per_tok": ms_tok,
+            "step_cost_vs_k1": ms_step / max(base_step_ms, 1e-6),
+            "max_verify_speedup": base_step_ms / max(ms_tok, 1e-6),
+        })
+        del cache
+        probe._clear_cache()
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
@@ -381,6 +423,7 @@ def main():
     ap.add_argument("--prompt-lens", default="256,2048", help="comma-separated prompt lengths for batch-1 decode")
     ap.add_argument("--steps", type=int, default=32, help="decode steps per benchmark measurement")
     ap.add_argument("--comp-iters", type=int, default=20, help="iterations per isolated component timing")
+    ap.add_argument("--verify-ks", default="1,2,4,8", help="comma-separated draft lengths for batched-verify scaling")
     ap.add_argument("--out", default=None, help="optional JSON output path")
     args = ap.parse_args()
 
@@ -389,6 +432,7 @@ def main():
     layers = probe.get_layers(model)
     vocab = probe.cfg(a, "vocab_size")
     prompt_lens = [int(p) for p in args.prompt_lens.split(",") if p]
+    verify_ks = [int(k) for k in args.verify_ks.split(",") if k]
 
     print(f"loaded {args.model} via {loader} ({len(layers)} layers, d={probe.cfg(a, 'hidden_size')}, vocab={vocab})")
     report = {"model": args.model, "loader": loader, "n_layers": len(layers), "decode": {}, "sync": {}}
@@ -400,6 +444,7 @@ def main():
         tps = 1000.0 / max(ms, 1e-6)
         report["decode"][str(pl)] = {"ms_per_tok": ms, "tok_per_sec": tps}
         print(f"  prompt_len={pl:5d}: {ms:7.2f} ms/tok  ({tps:6.1f} tok/s)")
+        probe._clear_cache()
 
     # ---- B. Isolated component decode breakdown (at first prompt_len)
     pl0 = prompt_lens[0]
@@ -416,6 +461,7 @@ def main():
               f"{r['ms_each']:8.3f} {r['ms_total']:8.2f} {pct:6.1f}%")
     print(f"  {'sum of top-level isolated components':42s} {'':11s} {'':4s} {'':8s} "
           f"{top_sum:8.2f} {100.0 * top_sum / max(base_ms0, 1e-6):6.1f}%  (pipelined={base_ms0:.2f} ms/tok)")
+    probe._clear_cache()
 
     # ---- C. Per-layer mx.eval CPU-GPU sync overhead
     print(f"\n=== C. Per-layer mx.eval().item() sync overhead (@ prompt_len={pl0}) ===")
@@ -425,6 +471,7 @@ def main():
     for name, r in sync_res.items():
         print(f"  {name:20s} {r['syncs_per_tok']:9d} {r['ms_per_tok']:8.2f} "
               f"{r['overhead_ms']:+8.2f} {r['slowdown_pct']:+8.1f}%")
+    probe._clear_cache()
 
     # ---- D. Cold-cache dynamic top-k MoE microbenchmark
     topk_rows = _bench_dynamic_topk(sample_moe, a, iters=max(args.comp_iters, 25))
@@ -438,6 +485,19 @@ def main():
             print(f"  {r['label']:28s} {r['ms_each']:9.3f} {r['ms_all_layers']:8.2f} {sp:7.2f}x")
     else:
         print("\n=== D. Dynamic top-k MoE benchmark skipped (no switch_mlp detected; dense model) ===")
+    probe._clear_cache()
+
+    # ---- E. Batched-verify scaling (self-speculation / MTP ceiling)
+    if verify_ks:
+        verify_rows = _bench_batched_verify(
+            model, vocab, pl0, ks=verify_ks, steps=max(8, args.steps // 2),
+        )
+        report["batched_verify"] = verify_rows
+        print(f"\n=== E. Batched-verify scaling (k tokens/step @ prompt_len={pl0}) ===")
+        print(f"  {'k_tokens':>8s} {'ms/step':>9s} {'ms/tok':>9s} {'cost/k1':>9s} {'ceiling':>9s}")
+        for r in verify_rows:
+            print(f"  {r['k']:8d} {r['ms_per_step']:9.2f} {r['ms_per_tok']:9.2f} "
+                  f"{r['step_cost_vs_k1']:8.2f}x {r['max_verify_speedup']:8.2f}x")
 
     if args.out:
         out_path = Path(args.out)

@@ -396,9 +396,12 @@ def test_routed_only_tap_parity_and_end_to_end():
         ctl.dstats = {k: probe.Stats(diagnostics=False) for k in taps}
         ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
         ctl.record = True
+        ctl.defer_eval = True
         for b in batches:
-            mx.eval(probe.logprobs(m, b))
+            _ = probe.raw_logits(m, b)
+            ctl.flush()
         ctl.record = False
+        ctl.defer_eval = False
 
         fitted, dfitted, diag, ch_rms = {}, {}, {}, {}
         for k in taps:
@@ -417,8 +420,9 @@ def test_routed_only_tap_parity_and_end_to_end():
         eval_batches = [mx.array(np.random.randint(0, 64, (2, 16), dtype=np.int32)) for _ in range(2)]
         np.save(out / "eval_ids.npy", np.concatenate([np.asarray(b).ravel() for b in eval_batches]))
         base = probe.BaseCache(m, eval_batches, 64, 1.0)
-        base_nll2d = [probe.compare(base(i), base(i), x)[1] for i, x in enumerate(eval_batches)]
+        base_nll2d = [np.asarray(base(i)[4]) for i in range(len(eval_batches))]
         base_nll = np.concatenate([arr.ravel() for arr in base_nll2d])
+        sr = probe.SuffixRunner(m, eval_batches)
 
         moe_frac = 2 / 8
         cost = {k: probe.sublayer_flops(k, t.inner, m.args, 16, moe_frac, t._state_kind, t._routed_only) for k, t in taps.items()}
@@ -428,7 +432,9 @@ def test_routed_only_tap_parity_and_end_to_end():
             sk_cost[k], sk_bytes[k] = probe.skippable_per_token_costs(k, t.inner, m.args, 16, moe_frac, t._state_kind, t._routed_only)
 
         rows, tok_kl = [], {}
-        for k, t in taps.items():
+        for k in sorted(taps, key=lambda nm: (probe.layer_of(nm), nm)):
+            t = taps[k]
+            l_idx = probe.layer_of(k)
             pset = {p: (probe.LinearPredictor(W, b, B), n, r2, pmeta)
                     for p, (W, b, B, n, r2, pmeta) in fitted[k].items()}
             W, b, B, n, r2, pmeta = fitted[k]["full"]
@@ -437,20 +443,14 @@ def test_routed_only_tap_parity_and_end_to_end():
             W, b, B, n, r2, pmeta = dfitted[k]["zero"]
             pset["delta_copy@odd"] = (probe.LinearPredictor(W, b, B, "delta"), n, r2, pmeta)
             for p, (pred, n_params, r2, pmeta) in pset.items():
-                kls, nlls, ags = [], [], []
-                for i, x in enumerate(eval_batches):
-                    bv = base(i)
-                    ctl.subs = {k: pred}
-                    r = probe.compare(bv, probe.logprobs(m, x), x)
-                    ctl.subs = {}
-                    kls.append(probe.select(r[0], pred.mode))
-                    nlls.append(probe.select(r[1], pred.mode))
-                    ags.append(probe.select(r[2], pred.mode))
-                kl = np.concatenate(kls)
+                kl, nll, ag = probe.eval_substituted(
+                    m, ctl, {k: pred}, eval_batches, base, mode=pred.mode,
+                    suffix_runner=sr, start_layer=l_idx,
+                )
                 bn = np.concatenate([probe.select(arr, pred.mode) for arr in base_nll2d])
-                s = probe.summarize(kl, np.concatenate(nlls), np.concatenate(ags), bn, 0.01)
+                s = probe.summarize(kl, nll, ag, bn, 0.01)
                 s.update(
-                    module=k, layer=probe.layer_of(k), kind=k.split(".", 1)[1],
+                    module=k, layer=l_idx, kind=k.split(".", 1)[1],
                     stateful=t.is_stateful, state_kind=t._state_kind, routed_only=t._routed_only,
                     state_preserved=bool(t.is_stateful and pred.mode != "all"),
                     predictor=p, mode=pred.mode,
@@ -469,19 +469,20 @@ def test_routed_only_tap_parity_and_end_to_end():
 
         assert any(r["state_preserved"] for r in rows), "stateful odd rows must flag state_preserved=True"
         assert not any(r["state_preserved"] for r in rows if not r["stateful"])
+        assert all(sr._parity_ok.get(l) is True for l in (1, 2, 3)), f"SuffixRunner parity failed: {sr._parity_ok}"
 
         # Run dual stacking with generous budget so both stacks populate.
         stack_all = probe.run_stack(
             m, ctl, eval_batches, base, base_nll, taps, fitted, rows,
             budget_kl=10.0, safe_kl=0.01, stack_metric="bytes",
             total_flops=sum(cost.values()), total_bytes=sum(mbytes.values()),
-            lm_head=2.0 * 32 * 64, stateless_only=False,
+            lm_head=2.0 * 32 * 64, stateless_only=False, suffix_runner=sr,
         )
         stack_st = probe.run_stack(
             m, ctl, eval_batches, base, base_nll, taps, fitted, rows,
             budget_kl=10.0, safe_kl=0.01, stack_metric="bytes",
             total_flops=sum(cost.values()), total_bytes=sum(mbytes.values()),
-            lm_head=2.0 * 32 * 64, stateless_only=True,
+            lm_head=2.0 * 32 * 64, stateless_only=True, suffix_runner=sr,
         )
         assert len(stack_st) > 0 and all(not s["stateful"] for s in stack_st)
         assert len(stack_all) >= len(stack_st)
@@ -524,6 +525,148 @@ def test_routed_only_tap_parity_and_end_to_end():
     print("[PASS] routed-only tap parity, full 3-phase probe, dual stacks, Plato A/B, and report.py figures")
 
 
+def test_fused_kl_suffix_and_defer_parity():
+    """Verify exact numerical parity of Mac Studio fast paths (fused KL, bf16 BaseCache, SuffixRunner, defer_eval, LM-head skip)."""
+    mx.random.seed(7)
+    np.random.seed(7)
+    m = TinyQwen4Like(vocab=64, d=32, hidden=16, n_layers=4)
+    batches = [mx.array(np.random.randint(0, 64, (2, 16), dtype=np.int32)) for _ in range(3)]
+
+    ctl = probe.Controller(flush_every=3)
+    taps = probe.install_taps(m, ctl, moe_routed_only=True)
+    ptaps = probe.install_prenorm_taps(m, ctl)
+
+    # 1. Eager vs. deferred batched GPU stats must be numerically identical.
+    ctl.stats = {k: probe.Stats(diagnostics=True) for k in taps}
+    ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
+    ctl.record, ctl.defer_eval = True, False
+    for b in batches:
+        mx.eval(probe.raw_logits(m, b))
+    eager_stats = {k: (s.xtx.copy(), s.xty.copy(), s.yty.copy(), s.yy, s.ux.copy()) for k, s in ctl.stats.items()}
+    eager_pre = {k: (r.second.copy(), r.total.copy(), r.unit_sum.copy()) for k, r in ctl.prenorm.items()}
+
+    ctl.stats = {k: probe.Stats(diagnostics=True) for k in taps}
+    ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
+    ctl.record, ctl.defer_eval = True, True
+    for b in batches:
+        _ = probe.raw_logits(m, b)
+        ctl.flush()
+    ctl.record, ctl.defer_eval = False, False
+    for k, (xtx, xty, yty, yy, ux) in eager_stats.items():
+        s = ctl.stats[k]
+        assert np.max(np.abs(s.xtx - xtx)) < 1e-5
+        assert np.max(np.abs(s.xty - xty)) < 1e-5
+        assert np.max(np.abs(s.yty - yty)) < 1e-5
+        assert abs(s.yy - yy) < 1e-4
+        assert np.max(np.abs(s.ux - ux)) < 1e-5
+    for k, (sec, tot, usum) in eager_pre.items():
+        r = ctl.prenorm[k]
+        assert np.max(np.abs(r.second - sec)) < 1e-5
+        assert np.max(np.abs(r.total - tot)) < 1e-5
+        assert np.max(np.abs(r.unit_sum - usum)) < 1e-5
+    ctl.stats, ctl.prenorm = {}, {}
+
+    # 2. Fused @mx.compile KL (fp32 & bf16 BaseCache) vs. naive compare() AND SuffixRunner vs. full model.
+    base_f32 = probe.BaseCache(m, batches, vocab=64, limit_gb=1.0)
+    assert base_f32.keep_dtype == mx.float32
+    # Set limit_gb right between bf16 and f32 size so BaseCache chooses bfloat16.
+    n_tok = sum(int(b.size) for b in batches)
+    mid_gb = n_tok * 64 * 3 / 1e9
+    base_bf16 = probe.BaseCache(m, batches, vocab=64, limit_gb=mid_gb)
+    assert base_bf16.keep_dtype == mx.bfloat16
+
+    sr = probe.SuffixRunner(m, batches)
+    for l_idx in (1, 2, 3):
+        assert sr.prepare(l_idx), f"SuffixRunner parity failed at layer {l_idx}"
+
+    zero_all = probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32), mode="all")
+    zero_cf = probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32), mode="cf_reuse")
+    for k, pred in (("L002.mlp_routed", zero_all), ("L003.qsa", zero_cf)):
+        l_idx = probe.layer_of(k)
+        # Reference via naive compare(logprobs, logprobs)
+        ref_kls, ref_nlls, ref_ags = [], [], []
+        for x in batches:
+            ctl.subs = {}
+            blp = probe.logprobs(m, x)
+            ctl.subs = {k: pred}
+            slp = probe.logprobs(m, x)
+            ctl.subs = {}
+            kl, nll, ag = probe.compare(blp, slp, x)
+            ref_kls.append(probe.select(kl, pred.mode))
+            ref_nlls.append(probe.select(nll, pred.mode))
+            ref_ags.append(probe.select(ag, pred.mode))
+        ref_kl = np.concatenate(ref_kls)
+        ref_nll = np.concatenate(ref_nlls)
+        ref_ag = np.concatenate(ref_ags)
+
+        # Fused fp32 full-model vs naive
+        kl_full, nll_full, ag_full = probe.eval_substituted(
+            m, ctl, {k: pred}, batches, base_f32, mode=pred.mode, suffix_runner=None,
+        )
+        assert np.max(np.abs(kl_full - ref_kl)) < 1e-4
+        assert np.max(np.abs(nll_full - ref_nll)) < 1e-4
+        assert np.array_equal(ag_full, ref_ag)
+
+        # Fused fp32 + SuffixRunner vs naive
+        kl_sfx, nll_sfx, ag_sfx = probe.eval_substituted(
+            m, ctl, {k: pred}, batches, base_f32, mode=pred.mode, suffix_runner=sr, start_layer=l_idx,
+        )
+        assert np.max(np.abs(kl_sfx - ref_kl)) < 1e-4
+        assert np.max(np.abs(nll_sfx - ref_nll)) < 1e-4
+        assert np.array_equal(ag_sfx, ref_ag)
+
+        # Fused bf16 BaseCache vs naive
+        kl_bf16, nll_bf16, ag_bf16 = probe.eval_substituted(
+            m, ctl, {k: pred}, batches, base_bf16, mode=pred.mode, suffix_runner=sr, start_layer=l_idx,
+        )
+        assert np.max(np.abs(kl_bf16 - ref_kl)) < 1e-2
+        assert np.max(np.abs(nll_bf16 - ref_nll)) < 1e-4
+        assert np.array_equal(ag_bf16, ref_ag)
+
+    # 3. Verify LM-head-free fit runner on a nested mlx-lm-style model (tm.model + tm.lm_head).
+    class NestedInner(nn.Module):
+        def __init__(self, d=16, vocab=32):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(vocab, d)
+            self.layers = [TinyHybridBlock(d, 8, use_qsa=False), TinyHybridBlock(d, 8, use_qsa=True)]
+            self.norm = nn.RMSNorm(d)
+
+        def __call__(self, ids):
+            x = self.embed_tokens(ids)
+            for blk in self.layers:
+                x = blk(x)
+            return self.norm(x)
+
+    class NestedOuter(nn.Module):
+        def __init__(self, d=16, vocab=32):
+            super().__init__()
+            self.model = NestedInner(d, vocab)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+            self.lm_head_calls = 0
+
+        def __call__(self, ids):
+            self.lm_head_calls += 1
+            return self.lm_head(self.model(ids))
+
+    nm = NestedOuter()
+    nctl = probe.Controller()
+    ntaps = probe.install_taps(nm, nctl)
+    first_k = next(iter(ntaps))
+    nctl.stats = {first_k: probe.Stats(diagnostics=False)}
+    sample_x = mx.array(np.random.randint(0, 32, (2, 8), dtype=np.int32))
+    fit_fn, skipped_lm = probe._make_fit_runner(nm, nctl, sample_x)
+    assert skipped_lm is True, "expected LM-head-free fit on mlx-lm-style nested model"
+    assert nm.lm_head_calls == 0
+    nctl.stats = {first_k: probe.Stats(diagnostics=False)}
+    nctl.record, nctl.defer_eval = True, True
+    _ = fit_fn(sample_x)
+    nctl.flush()
+    nctl.record, nctl.defer_eval = False, False
+    assert nctl.stats[first_k].n == sample_x.size
+    assert nm.lm_head_calls == 0, "lm_head must never be called during LM-head-free fit"
+    print("[PASS] Mac Studio fast paths parity (fused KL fp32/bf16, SuffixRunner, defer_eval, LM-head-free fit)")
+
+
 def test_spearman_ties():
     """Verify tie-aware Spearman handles tied zeros exactly (double-argsort fails here)."""
     x = np.array([0.0, 0.0, 0.0, 0.0, 1.0])
@@ -537,7 +680,7 @@ def test_spearman_ties():
 
 
 def test_bench_on_synthetic_hybrid_moe():
-    """Verify bench.py parts A, B, C, D run cleanly on TinyQwen4Like."""
+    """Verify bench.py parts A, B, C, D, E run cleanly on TinyQwen4Like."""
     m = TinyQwen4Like(vocab=64, d=32, hidden=16, n_layers=4)
     ms, _ = bench._prefill_and_decode(m, 64, prompt_len=8, steps=4, warmup=2)
     assert ms > 0 and np.isfinite(ms)
@@ -548,7 +691,9 @@ def test_bench_on_synthetic_hybrid_moe():
     assert "no_mid_sync" in sync_res and "every_1_layers" in sync_res
     topk_rows = bench._bench_dynamic_topk(sample_moe, m.args, iters=5)
     assert topk_rows is not None and len(topk_rows) >= 2
-    print("[PASS] bench.py Parts A/B/C/D end-to-end on synthetic hybrid MoE")
+    verify_rows = bench._bench_batched_verify(m, 64, prompt_len=8, ks=(1, 2, 4), steps=4, warmup=1)
+    assert len(verify_rows) == 3 and verify_rows[0]["k"] == 1 and abs(verify_rows[0]["max_verify_speedup"] - 1.0) < 1e-6
+    print("[PASS] bench.py Parts A/B/C/D/E end-to-end on synthetic hybrid MoE")
 
 
 def test_check_main():
@@ -578,6 +723,7 @@ if __name__ == "__main__":
     test_prenorm_frozen_rms_diagnostics()
     test_taxonomy_and_cost_accounting()
     test_routed_only_tap_parity_and_end_to_end()
+    test_fused_kl_suffix_and_defer_parity()
     test_spearman_ties()
     test_bench_on_synthetic_hybrid_moe()
     test_check_main()

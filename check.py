@@ -200,7 +200,17 @@ def main():
     print(f"[4] cf_reuse-copy on {first}: odd mean KL {odd.mean():.4f}, pos-0 KL {even_first:.1e}  "
           f"{'OK' if ok4 else 'CHECK'}{caveat}")
 
-    # 5. Honest FLOPs and decode weight bytes bookkeeping (static drop vs per-token skippable).
+    # 5. Mac Studio fast-path checks: SuffixRunner parity & LM-head-free fit.
+    mid_l = max(1, len(layers) // 2) if len(layers) > 1 else 0
+    sr = probe.SuffixRunner(model, [ids])
+    suffix_ok = sr.prepare(mid_l) if mid_l > 0 else False
+    ctl.stats = {first: probe.Stats(diagnostics=False)}
+    _, lm_skipped = probe._make_fit_runner(model, ctl, ids)
+    ctl.stats = {}
+    print(f"[5] Mac Studio fast paths: SuffixRunner@L{mid_l}={'ACTIVE (~2x sweep speedup)' if suffix_ok else 'FALLBACK (full model)'}, "
+          f"LM-head-free fit={'ACTIVE' if lm_skipped else 'FALLBACK'}")
+
+    # 6. Honest FLOPs and decode weight bytes bookkeeping (static drop vs per-token skippable).
     n_exp = (probe.cfg(a, "num_experts") or probe.cfg(a, "n_routed_experts")
              or probe.cfg(a, "num_routed_experts") or probe.cfg(a, "num_local_experts"))
     k_exp = probe.cfg(a, "num_experts_per_tok") or probe.cfg(a, "top_k")
@@ -232,10 +242,10 @@ def main():
 
     # Timing and run estimate (prefill forward pass used by probe.py).
     x = mx.array(np.random.randint(0, min(probe.cfg(a, "vocab_size"), 32000), (args.batch_size, args.seq_len)))
-    mx.eval(probe.logprobs(model, x))
+    mx.eval(probe.raw_logits(model, x))
     t = time.time()
     for _ in range(3):
-        mx.eval(probe.logprobs(model, x))
+        mx.eval(probe.raw_logits(model, x))
     fwd = (time.time() - t) / 3
 
     ranks = [int(r) for r in args.ranks.split(",") if r]
@@ -257,14 +267,18 @@ def main():
     passes = max(1, int(np.ceil(stats_gb / 12.0)))
     n_fit = (args.fit_tokens // per_batch) * passes
     n_eval = max(1, args.eval_tokens // per_batch)
-    sweep = len(taps) * (n_all_preds + n_odd_preds) * n_eval
+    sweep_raw = len(taps) * (n_all_preds + n_odd_preds) * n_eval
+    # Average suffix executes (L+1)/(2L) of the layers when SuffixRunner is active.
+    suffix_factor = ((len(layers) + 1) / (2.0 * len(layers))) if suffix_ok else 1.0
+    sweep_eff = sweep_raw * suffix_factor
     stack = (len(taps) + sum(1 for t in taps.values() if not t.is_stateful)) * n_eval
-    total = (n_fit + sweep + stack) * fwd
+    total = (n_fit + sweep_eff + stack) * fwd
     print(f"\nprefill forward ({args.batch_size}x{args.seq_len}): {fwd:.2f} s; peak memory {peak_mem_gb():.1f} GB")
     print(f"fit statistics: {stats_gb:.1f} GB total; {passes} pass(es) at default --stats-gb 12")
     print(f"estimated probe.py run ({n_all_preds} all + {n_odd_preds} odd predictors/tap): "
-          f"fit {n_fit} + sweep {sweep} + stack <= {stack} forwards = ~{total / 3600:.1f} h")
-    print("\nnext step: run `python bench.py --model " + args.model + "` to measure batch-1 decode breakdown and mx.eval sync overhead.")
+          f"fit {n_fit} + sweep {sweep_raw} (eff {sweep_eff:.0f} w/ suffix={suffix_ok}) + stack <= {stack} "
+          f"= ~{total / 3600:.2f} h")
+    print("\nnext step: run `python bench.py --model " + args.model + "` to measure batch-1 decode breakdown, mx.eval sync overhead, and batched-verify scaling.")
 
 
 if __name__ == "__main__":

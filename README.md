@@ -89,8 +89,9 @@ python bench.py --model mlx-community/Qwen4-35B-A3B-4bit --out results/qwen4-ben
 
 Measures (A) pipelined batch-1 decode speed, (B) isolated component time
 breakdown (routed MoE vs. shared expert vs. Gated DeltaNet vs. QSA vs. LM head),
-(C) per-layer `mx.eval().item()` sync slowdown, and (D) cold-cache dynamic
-top-$k$ MoE latency vs. a rank-64 MLP bypass.
+(C) per-layer `mx.eval().item()` sync slowdown, (D) cold-cache dynamic
+top-$k$ MoE latency vs. a rank-64 MLP bypass, and (E) batched-verify scaling
+($k = 1, 2, 4, 8$ tokens/step against a live cache) for self-speculation / MTP.
 
 ### 3. Stage 1 Probe (Prose, Code, and Dense Control)
 
@@ -111,12 +112,19 @@ python probe.py --model mlx-community/Qwen3-0.6B-bf16 --dataset wikitext --out r
 Progress is saved atomically after every sublayer; rerun with `--resume` to
 continue after an interruption or after adding ranks/modes.
 
+**Apple Silicon / Metal fast paths (enabled automatically):**
+- **LM-head-free Phase 1 fit:** calls the inner backbone (`tm.model(x)`) directly during statistics gathering, skipping the vocab projection on every fit batch.
+- **Fused `@mx.compile` stats + batched GPU flushes (`--fit-flush-taps 8`):** zero augmented-matrix allocations, cutting Metal syncs per fit batch by ~8×.
+- **Zero-`log_softmax` `@mx.compile` KL + compact `BaseCache`:** computes exact $\mathrm{KL}(P \| Q) = \sum p \log p + (\sum p)\,\mathrm{lse}(z) - \sum p z$ directly from raw logits (no vocab-sized `log_softmax`/`exp` buffers), auto-downgrading `BaseCache` from `fp32` to `bf16` (2× capacity) before recomputing.
+- **Auto-parity-verified `SuffixRunner` (~2× sweep speedup):** caches detached layer-entry hidden states + masks for layer $L$ once, verifies `< 1e-3` max logit parity against the full model, and skips layers `0..L-1` across all ~18 predictors of layer $L$ (disable with `--no-suffix`).
+- **Double-buffered `mx.async_eval` + zero-overhead `Tap` pass-through:** overlaps graph construction with Metal execution and avoids redundant `shared_expert` evaluation on untouched layers.
+
 Useful options:
 - `--layers 0-7` for a quick first pass on a subset of layers
 - `--stack-metric bytes|flops` (default `bytes`, requiring positive byte savings)
-- `--batch-size 2` if memory is tight
+- `--batch-size 2` if memory is tight (`--fit-flush-taps 4` lowers peak fit GPU memory)
 - `--fit-text` / `--eval-text` for custom corpora (including cross-domain eval)
-- `--no-delta` / `--no-cf` / `--no-plato-ab` to skip odd-position or Plato's Key scale/Procrustes A/B sweeps
+- `--no-delta` / `--no-cf` / `--no-plato-ab` / `--no-suffix` to toggle sweeps or suffix acceleration
 
 ### 4. Generate Report
 

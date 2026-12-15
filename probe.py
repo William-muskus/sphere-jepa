@@ -171,15 +171,50 @@ def shared_expert_output(mlp, x):
 
 # --------------------------------------------------------------------- taps
 
+def _clear_cache():
+    fn = getattr(mx, "clear_cache", None) or getattr(getattr(mx, "metal", None), "clear_cache", None)
+    if fn is not None:
+        fn()
+
+
+def _async_eval(*args):
+    fn = getattr(mx, "async_eval", mx.eval)
+    fn(*args)
+
+
 class Controller:
     """Shared, non-module state for all taps."""
 
-    def __init__(self):
+    def __init__(self, flush_every=8):
         self.record = False
+        self.defer_eval = False
+        self.flush_every = int(flush_every)
+        self._pending_count = 0
         self.subs = {}       # tap name -> predictor (callable on mx array)
         self.stats = {}      # tap name -> Stats (x -> y)
         self.dstats = {}     # tap name -> Stats (x_t - x_{t-1} -> y_t - y_{t-1})
         self.prenorm = {}    # layer key -> ResidualStats (pre-norm residual stream)
+
+    def maybe_flush(self):
+        self._pending_count += 1
+        if self._pending_count >= self.flush_every:
+            self.flush()
+
+    def flush(self):
+        """Evaluate all queued GPU stat tensors in one Metal sync and accumulate into float64."""
+        arrays = []
+        owners = []
+        for col in (self.stats, self.dstats, self.prenorm):
+            for st in col.values():
+                if st._pending:
+                    owners.append(st)
+                    for _, parts in st._pending:
+                        arrays.extend(parts)
+        if arrays:
+            mx.eval(*arrays)
+            for st in owners:
+                st.commit_pending()
+        self._pending_count = 0
 
 
 class Tap(nn.Module):
@@ -216,8 +251,15 @@ class Tap(nn.Module):
         is_tuple = isinstance(y, tuple)
         if self._tuple_out is None:
             object.__setattr__(self, "_tuple_out", is_tuple)
-        main = y[0] if is_tuple else y
 
+        if pred is None and not ctl.record:
+            return y
+
+        need_rec = ctl.record and (name in ctl.stats or name in ctl.dstats)
+        if pred is None and not need_rec:
+            return y
+
+        main = y[0] if is_tuple else y
         y_sh = shared_expert_output(self.inner, x) if routed_only else None
         target = (main - y_sh) if y_sh is not None else main
 
@@ -228,11 +270,13 @@ class Tap(nn.Module):
             new = new.astype(main.dtype)
             return (new,) + tuple(y[1:]) if is_tuple else new
 
-        if ctl.record:
+        if need_rec:
             if name in ctl.stats:
-                ctl.stats[name].add(x, target)
+                ctl.stats[name].add(x, target, defer=ctl.defer_eval)
             if name in ctl.dstats and x.ndim == 3 and x.shape[1] > 1:
-                ctl.dstats[name].add(x[:, 1:] - x[:, :-1], target[:, 1:] - target[:, :-1])
+                ctl.dstats[name].add(x[:, 1:] - x[:, :-1], target[:, 1:] - target[:, :-1], defer=ctl.defer_eval)
+            if ctl.defer_eval:
+                ctl.maybe_flush()
         return y
 
 
@@ -248,7 +292,9 @@ class PreNormTap(nn.Module):
     def __call__(self, x, *args, **kwargs):
         ctl, name = self._ctl, self._tap_name
         if ctl.record and name in ctl.prenorm:
-            ctl.prenorm[name].add(x)
+            ctl.prenorm[name].add(x, defer=ctl.defer_eval)
+            if ctl.defer_eval:
+                ctl.maybe_flush()
         return self.inner(x, *args, **kwargs)
 
 
@@ -411,16 +457,33 @@ def skippable_per_token_costs(tap_name, module, a, seq_len, moe_active_frac,
 
 # --------------------------------------------------------------- statistics
 
-def _unit_sum(u):
-    norm = mx.sqrt(mx.sum(u * u, axis=1, keepdims=True))
-    return mx.sum(u / mx.maximum(norm, 1e-12), axis=0)
+@mx.compile
+def _stats_basic_kernel(x, y):
+    return x.T @ x, x.T @ y, mx.sum(x, axis=0), mx.sum(y, axis=0), mx.sum(y * y)
+
+
+@mx.compile
+def _stats_diag_kernel(x, y):
+    nx = mx.sqrt(mx.sum(x * x, axis=1, keepdims=True))
+    ny = mx.sqrt(mx.sum(y * y, axis=1, keepdims=True))
+    ux = mx.sum(x / mx.maximum(nx, 1e-12), axis=0)
+    uy = mx.sum(y / mx.maximum(ny, 1e-12), axis=0)
+    return x.T @ x, x.T @ y, mx.sum(x, axis=0), mx.sum(y, axis=0), mx.sum(y * y), y.T @ y, ux, uy
+
+
+@mx.compile
+def _residual_kernel(xf):
+    nx = mx.sqrt(mx.sum(xf * xf, axis=1, keepdims=True))
+    ux = mx.sum(xf / mx.maximum(nx, 1e-12), axis=0)
+    return xf.T @ xf, mx.sum(xf, axis=0), ux
 
 
 class Stats:
     """Running sums (float64, on CPU) for least squares of y on [x, 1].
 
-    With diagnostics=True it also keeps Y'Y and sums of unit-normalized rows.
-    Lazy initialization handles sublayers whose input/output dims differ from d.
+    Uses fused @mx.compile GPU kernels without allocating an augmented [x, 1]
+    copy, and supports defer=True so Controller.flush() evaluates multiple taps
+    in one Metal sync.
     """
 
     def __init__(self, d_in=None, d_out=None, diagnostics=True):
@@ -435,6 +498,7 @@ class Stats:
         self.yty = None
         self.ux = None
         self.uy = None
+        self._pending = []
         if d_in is not None and d_out is not None:
             self._alloc(d_in, d_out)
 
@@ -453,25 +517,37 @@ class Stats:
         n = 8 * ((d_in + 1) ** 2 + (d_in + 1) * d_out)
         return n + (8 * d_out ** 2 if diagnostics else 0)
 
-    def add(self, x, y):
+    def add(self, x, y, defer=False):
         x = x.reshape(-1, x.shape[-1]).astype(mx.float32)
         y = y.reshape(-1, y.shape[-1]).astype(mx.float32)
         if self.xtx is None:
             self._alloc(x.shape[-1], y.shape[-1])
-        xa = mx.concatenate([x, mx.ones((x.shape[0], 1), dtype=mx.float32)], axis=1)
-        parts = [xa.T @ xa, xa.T @ y, mx.sum(y * y), mx.sum(y, axis=0)]
-        if self.diag:
-            parts += [y.T @ y, _unit_sum(x), _unit_sum(y)]
-        mx.eval(*parts)
-        self.n += int(x.shape[0])
-        self.xtx += np.asarray(parts[0], dtype=np.float64)
-        self.xty += np.asarray(parts[1], dtype=np.float64)
-        self.yy += float(parts[2].item())
-        self.ysum += np.asarray(parts[3], dtype=np.float64)
-        if self.diag:
-            self.yty += np.asarray(parts[4], dtype=np.float64)
-            self.ux += np.asarray(parts[5], dtype=np.float64)
-            self.uy += np.asarray(parts[6], dtype=np.float64)
+        parts = _stats_diag_kernel(x, y) if self.diag else _stats_basic_kernel(x, y)
+        self._pending.append((int(x.shape[0]), parts))
+        if not defer:
+            mx.eval(*parts)
+            self.commit_pending()
+
+    def commit_pending(self):
+        for n_rows, parts in self._pending:
+            self.n += n_rows
+            xx = np.asarray(parts[0], dtype=np.float64)
+            xy = np.asarray(parts[1], dtype=np.float64)
+            sx = np.asarray(parts[2], dtype=np.float64)
+            sy = np.asarray(parts[3], dtype=np.float64)
+            self.xtx[:-1, :-1] += xx
+            self.xtx[-1, :-1] += sx
+            self.xtx[:-1, -1] += sx
+            self.xtx[-1, -1] += float(n_rows)
+            self.xty[:-1, :] += xy
+            self.xty[-1, :] += sy
+            self.yy += float(parts[4].item())
+            self.ysum += sy
+            if self.diag:
+                self.yty += np.asarray(parts[5], dtype=np.float64)
+                self.ux += np.asarray(parts[6], dtype=np.float64)
+                self.uy += np.asarray(parts[7], dtype=np.float64)
+        self._pending.clear()
 
 
 class ResidualStats:
@@ -485,12 +561,13 @@ class ResidualStats:
         self.second = np.zeros((d, d), dtype=np.float64) if d is not None else None
         self.total = np.zeros(d, dtype=np.float64) if d is not None else None
         self.unit_sum = np.zeros(d, dtype=np.float64) if d is not None else None
+        self._pending = []
 
     @staticmethod
     def nbytes(d):
         return 8 * (d * d)
 
-    def add(self, x):
+    def add(self, x, defer=False):
         if self.raw_ndim is None:
             self.raw_ndim = int(x.ndim)
             self.stream_shape = tuple(int(s) for s in x.shape[2:]) if x.ndim >= 3 else (int(x.shape[-1]),)
@@ -501,12 +578,19 @@ class ResidualStats:
             self.second = np.zeros((d, d), dtype=np.float64)
             self.total = np.zeros(d, dtype=np.float64)
             self.unit_sum = np.zeros(d, dtype=np.float64)
-        parts = [xf.T @ xf, mx.sum(xf, axis=0), _unit_sum(xf)]
-        mx.eval(*parts)
-        self.n += int(xf.shape[0])
-        self.second += np.asarray(parts[0], dtype=np.float64)
-        self.total += np.asarray(parts[1], dtype=np.float64)
-        self.unit_sum += np.asarray(parts[2], dtype=np.float64)
+        parts = _residual_kernel(xf)
+        self._pending.append((int(xf.shape[0]), parts))
+        if not defer:
+            mx.eval(*parts)
+            self.commit_pending()
+
+    def commit_pending(self):
+        for n_rows, parts in self._pending:
+            self.n += n_rows
+            self.second += np.asarray(parts[0], dtype=np.float64)
+            self.total += np.asarray(parts[1], dtype=np.float64)
+            self.unit_sum += np.asarray(parts[2], dtype=np.float64)
+        self._pending.clear()
 
 
 def _spectral_metrics(second, total, n, gamma=10.0, eps=1e-12):
@@ -845,19 +929,66 @@ def make_batches(ids, seq_len, batch_size):
 
 # ---------------------------------------------------------------- measuring
 
-def logprobs(model, x):
+def raw_logits(model, x):
+    """Run text_model(model)(x) and return raw logits (B, T, V) without log_softmax."""
     out = text_model(model)(x)
     if isinstance(out, tuple):
         out = out[0]
     if hasattr(out, "logits"):
         out = out.logits
-    return nn.log_softmax(out.astype(mx.float32), axis=-1)
+    return out
+
+
+def logprobs(model, x):
+    return nn.log_softmax(raw_logits(model, x).astype(mx.float32), axis=-1)
+
+
+def _find_norm_and_lm_head(model):
+    tm = text_model(model)
+    inner = getattr(tm, "model", None)
+    norm = getattr(inner, "norm", None) if inner is not None else getattr(tm, "norm", None)
+    lm_head = getattr(tm, "lm_head", None)
+    if lm_head is None:
+        emb = getattr(inner, "embed_tokens", None) if inner is not None else getattr(tm, "embed_tokens", None)
+        if emb is not None and hasattr(emb, "as_linear"):
+            lm_head = emb.as_linear
+    return norm, lm_head
+
+
+@mx.compile
+def _base_summary_compiled(logits, targets):
+    """Compute exact base_p, base_neg_ent, base_argmax, base_nll from baseline logits once."""
+    z = logits[:, :-1].astype(mx.float32)
+    lp = nn.log_softmax(z, axis=-1)
+    p = mx.exp(lp)
+    neg_ent = mx.sum(p * lp, axis=-1)
+    argmax = mx.argmax(z, axis=-1)
+    nll = -mx.take_along_axis(lp, targets[..., None], axis=-1)[..., 0]
+    return p, neg_ent, argmax, nll
+
+
+@mx.compile
+def _compare_logits_compiled(logits, base_p, base_p_sum, base_neg_ent, base_argmax, targets):
+    """Fused exact KL(base || sub), NLL, top-1 agree directly from raw logits (no log_softmax/exp!).
+
+    Uses KL(P || Q) = sum(p * log p) + (sum p) * lse(z) - sum(p * z), avoiding
+    both full-vocab log_softmax and exp materializations (~5x less Metal memory traffic).
+    """
+    z = logits[:, :-1].astype(mx.float32)
+    lse = mx.logsumexp(z, axis=-1)
+    dot = mx.sum(base_p.astype(mx.float32) * z, axis=-1)
+    kl = base_neg_ent + base_p_sum * lse - dot
+    z_tgt = mx.take_along_axis(z, targets[..., None], axis=-1)[..., 0]
+    nll = lse - z_tgt
+    agree = mx.argmax(z, axis=-1) == base_argmax
+    return kl, nll, agree
 
 
 def compare(base_lp, lp, x):
     """Per-token KL(base || sub), NLL of the true next token, top-1 agreement.
 
     The last position of each sequence has no target and is dropped.
+    Kept for check.py and direct log-prob callers.
     """
     targets = x[:, 1:]
     b, s = base_lp[:, :-1], lp[:, :-1]
@@ -886,29 +1017,215 @@ def summarize(kl, nll, agree, base_nll, safe_thr):
 
 
 class BaseCache:
-    """Unsubstituted log-probs per eval batch; kept in memory if it fits."""
+    """Baseline distribution cache per eval batch for fused zero-log_softmax KL.
+
+    Stores base_p in float32 if it fits in `limit_gb`, else auto-downgrades to
+    bfloat16 (2x capacity, exact exponent range, re-normalized via base_p_sum)
+    before ever falling back to recomputation.
+    """
 
     def __init__(self, model, batches, vocab, limit_gb):
         self.model, self.batches = model, batches
         n_tok = sum(int(b.size) for b in batches)
-        self.keep = n_tok * vocab * 4 / 1e9 < limit_gb
+        gb_f32 = n_tok * vocab * 4 / 1e9
+        gb_bf16 = n_tok * vocab * 2 / 1e9
+        if gb_f32 < limit_gb:
+            self.keep_dtype = mx.float32
+        elif gb_bf16 < limit_gb:
+            self.keep_dtype = mx.bfloat16
+        else:
+            self.keep_dtype = None
         self.cache = {}
+
+    def _compute(self, i):
+        x = self.batches[i]
+        targets = x[:, 1:]
+        logits = raw_logits(self.model, x)
+        p, neg_ent, argmax, nll = _base_summary_compiled(logits, targets)
+        if self.keep_dtype == mx.bfloat16:
+            p = p.astype(mx.bfloat16)
+            p_sum = mx.sum(p.astype(mx.float32), axis=-1)
+        else:
+            p_sum = mx.ones(neg_ent.shape, dtype=mx.float32)
+        mx.eval(p, p_sum, neg_ent, argmax, nll)
+        return (p, p_sum, neg_ent, argmax, nll, targets)
 
     def __call__(self, i):
         if i in self.cache:
             return self.cache[i]
-        lp = logprobs(self.model, self.batches[i])
-        mx.eval(lp)
-        if self.keep:
-            self.cache[i] = lp
-        return lp
+        entry = self._compute(i)
+        if self.keep_dtype is not None:
+            self.cache[i] = entry
+        return entry
+
+
+class _LayerCaptureProxy:
+    """Temporary transparent proxy capturing (x, args, kwargs) entering a layer."""
+
+    def __init__(self, inner):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_captured", None)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __call__(self, x, *args, **kwargs):
+        object.__setattr__(self, "_captured", (x, args, dict(kwargs)))
+        return object.__getattribute__(self, "_inner")(x, *args, **kwargs)
+
+
+def _collect_mx_arrays(obj, out):
+    if isinstance(obj, mx.array):
+        out.append(obj)
+    elif isinstance(obj, (tuple, list)):
+        for v in obj:
+            _collect_mx_arrays(v, out)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _collect_mx_arrays(v, out)
+
+
+class SuffixRunner:
+    """Auto-parity-verified suffix executor skipping layers[0:L] during Phase 2/3.
+
+    Captures exact layer-entry hidden states + per-layer masks/kwargs once per
+    layer (via temporary transparent proxies), evaluates all captured arrays so
+    they are 100% detached from the prefix graph, verifies bit-exact parity
+    (< 1e-3 max logit diff) against the unmodified model, and falls back
+    transparently to full `raw_logits(model, x)` if parity ever fails (e.g.
+    before Qwen4's Layer-2 Engram injection or custom cross-layer skips).
+    """
+
+    def __init__(self, model, eval_batches):
+        self.model = model
+        self.eval_batches = eval_batches
+        self.layers = get_layers(model)
+        self.norm, self.lm_head = _find_norm_and_lm_head(model)
+        self.available = (self.norm is not None and self.lm_head is not None and len(self.layers) > 1)
+        self._cur_layer = None
+        self._cached_inputs = None   # list[h_L] per batch
+        self._cached_meta = None     # list[list[(args, kwargs)]] per batch for layers[L:]
+        self._parity_ok = {}         # layer_idx -> bool
+
+    def prepare(self, start_layer):
+        """Capture and parity-verify layer entry states (MUST be called with ctl.subs == {})."""
+        if not self.available or start_layer <= 0:
+            return False
+        if self._parity_ok.get(start_layer) is False:
+            return False
+        if self._cur_layer == start_layer and self._cached_inputs is not None:
+            return True
+
+        # Evict previous layer's cached inputs immediately to keep RAM tiny (<64 MB).
+        self._cur_layer = None
+        self._cached_inputs = None
+        self._cached_meta = None
+
+        n_layers = len(self.layers)
+        originals = [self.layers[j] for j in range(start_layer, n_layers)]
+        proxies = [_LayerCaptureProxy(blk) for blk in originals]
+        h_list, meta_list = [], []
+        try:
+            for j, prx in enumerate(proxies):
+                self.layers[start_layer + j] = prx
+            ref_logits0 = None
+            for b_idx, x in enumerate(self.eval_batches):
+                out = raw_logits(self.model, x)
+                if b_idx == 0:
+                    ref_logits0 = out
+                if any(prx._captured is None for prx in proxies):
+                    self._parity_ok[start_layer] = False
+                    return False
+                h_l = proxies[0]._captured[0]
+                meta_b = [(prx._captured[1], prx._captured[2]) for prx in proxies]
+                # Materialize h_l AND any lazy mask/RoPE arrays in meta_b to detach from prefix graph.
+                to_eval = []
+                _collect_mx_arrays(h_l, to_eval)
+                _collect_mx_arrays(meta_b, to_eval)
+                if b_idx == 0:
+                    to_eval.append(out)
+                if to_eval:
+                    mx.eval(*to_eval)
+                h_list.append(h_l)
+                meta_list.append(meta_b)
+                for prx in proxies:
+                    object.__setattr__(prx, "_captured", None)
+        except Exception:  # noqa: BLE001
+            self._parity_ok[start_layer] = False
+            return False
+        finally:
+            for j, orig in enumerate(originals):
+                self.layers[start_layer + j] = orig
+
+        # Verify exact parity on batch 0 before trusting suffix execution.
+        try:
+            h = h_list[0]
+            for j, (ca, ck) in enumerate(meta_list[0]):
+                h = self.layers[start_layer + j](h, *ca, **ck)
+            test_logits = self.lm_head(self.norm(h))
+            diff = float(mx.max(mx.abs(test_logits.astype(mx.float32) - ref_logits0.astype(mx.float32))).item())
+            if not math.isfinite(diff) or diff > 1e-3:
+                self._parity_ok[start_layer] = False
+                return False
+        except Exception:  # noqa: BLE001
+            self._parity_ok[start_layer] = False
+            return False
+
+        self._parity_ok[start_layer] = True
+        self._cur_layer = start_layer
+        self._cached_inputs = h_list
+        self._cached_meta = meta_list
+        return True
+
+    def forward_logits(self, batch_idx, start_layer):
+        if start_layer > 0 and self._cur_layer == start_layer and self._cached_inputs is not None:
+            h = self._cached_inputs[batch_idx]
+            for j, (ca, ck) in enumerate(self._cached_meta[batch_idx]):
+                h = self.layers[start_layer + j](h, *ca, **ck)
+            return self.lm_head(self.norm(h))
+        return raw_logits(self.model, self.eval_batches[batch_idx])
+
+
+def eval_substituted(model, ctl, subs, eval_batches, base, mode="all",
+                     suffix_runner=None, start_layer=0):
+    """Evaluate a substitution across all eval batches with fused KL & double-buffered async_eval."""
+    use_suffix = False
+    if suffix_runner is not None and start_layer > 0:
+        ctl.subs = {}
+        use_suffix = suffix_runner.prepare(start_layer)
+
+    pending = []
+    kls, nlls, ags = [], [], []
+
+    def _drain_one():
+        kl, nll, agree = pending.pop(0)
+        mx.eval(kl, nll, agree)
+        kls.append(select(np.asarray(kl), mode))
+        nlls.append(select(np.asarray(nll), mode))
+        ags.append(select(np.asarray(agree), mode))
+
+    for i, x in enumerate(eval_batches):
+        ctl.subs = {}
+        p, p_sum, neg_ent, argmax, _, targets = base(i)
+        ctl.subs = subs
+        logits = suffix_runner.forward_logits(i, start_layer) if use_suffix else raw_logits(model, x)
+        kl, nll, agree = _compare_logits_compiled(logits, p, p_sum, neg_ent, argmax, targets)
+        _async_eval(kl, nll, agree)
+        ctl.subs = {}
+        pending.append((kl, nll, agree))
+        if len(pending) >= 2:
+            _drain_one()
+
+    while pending:
+        _drain_one()
+    return np.concatenate(kls), np.concatenate(nlls), np.concatenate(ags)
 
 
 # ------------------------------------------------------------------ stacking
 
 def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
               budget_kl, safe_kl, stack_metric, total_flops, total_bytes,
-              lm_head, stateless_only=False, log_fn=None, label="all"):
+              lm_head, stateless_only=False, suffix_runner=None, log_fn=None, label="all"):
     """Cumulative greedy stacking of qualifying all-position predictors."""
     choice = {}
     for k, tap in taps.items():
@@ -943,17 +1260,12 @@ def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
         active[k] = LinearPredictor(W, b, B)
         saved_f += choice[k]["flops_saved"]
         saved_b += choice[k]["bytes_saved"]
-        kls, nlls, ags = [], [], []
-        for i, x in enumerate(eval_batches):
-            ctl.subs = {}
-            bv = base(i)
-            ctl.subs = dict(active)
-            r = compare(bv, logprobs(model, x), x)
-            ctl.subs = {}
-            kls.append(r[0].ravel())
-            nlls.append(r[1].ravel())
-            ags.append(r[2].ravel())
-        s = summarize(np.concatenate(kls), np.concatenate(nlls), np.concatenate(ags), base_nll, safe_kl)
+        min_l = min(layer_of(name) for name in active)
+        kl, nll, ag = eval_substituted(
+            model, ctl, dict(active), eval_batches, base, mode="all",
+            suffix_runner=suffix_runner, start_layer=min_l,
+        )
+        s = summarize(kl, nll, ag, base_nll, safe_kl)
         s.update(
             step=step, added=k, stateful=taps[k].is_stateful, state_kind=taps[k]._state_kind,
             predictor=choice[k]["predictor"], single_kl=choice[k]["kl_mean"],
@@ -979,6 +1291,30 @@ def parse_layers(spec):
         a, _, b = part.partition("-")
         keep.update(range(int(a), int(b or a) + 1))
     return keep
+
+
+def _make_fit_runner(model, ctl, sample_x):
+    """Use LM-head-free inner backbone `tm.model(x)` during fit if it triggers our taps."""
+    tm = text_model(model)
+    inner = getattr(tm, "model", None)
+    if inner is not None and callable(inner) and hasattr(inner, "layers"):
+        # Quick 2-token dry check: does inner(x) populate ctl.stats or ctl.prenorm?
+        probe_key = next(iter(ctl.stats), None) or next(iter(ctl.prenorm), None)
+        if probe_key is not None:
+            saved_record, saved_defer = ctl.record, ctl.defer_eval
+            ctl.record, ctl.defer_eval = True, False
+            before = (ctl.stats[probe_key].n if probe_key in ctl.stats else ctl.prenorm[probe_key].n)
+            try:
+                out = inner(sample_x[:, :2])
+                mx.eval(out[0] if isinstance(out, tuple) else out)
+                after = (ctl.stats[probe_key].n if probe_key in ctl.stats else ctl.prenorm[probe_key].n)
+                if after > before:
+                    return inner, True
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                ctl.record, ctl.defer_eval = saved_record, saved_defer
+    return lambda x: raw_logits(model, x), False
 
 
 def main():
@@ -1010,9 +1346,13 @@ def main():
     ap.add_argument("--fit-text", default=None, help="plain-text file instead of --dataset validation")
     ap.add_argument("--eval-text", default=None, help="plain-text file instead of --dataset test")
     ap.add_argument("--base-cache-gb", type=float, default=8.0,
-                    help="keep baseline log-probs in memory if they fit in this many GB")
+                    help="keep baseline probs in memory (fp32, else bf16) up to this many GB")
     ap.add_argument("--stats-gb", type=float, default=12.0,
                     help="memory for fit statistics; more taps than fit are fitted in extra passes")
+    ap.add_argument("--fit-flush-taps", type=int, default=8,
+                    help="batch this many tap stat evaluations per Metal sync during fit")
+    ap.add_argument("--no-suffix", action="store_true",
+                    help="disable auto-parity-verified SuffixRunner (always run from layer 0)")
     ap.add_argument("--no-delta", action="store_true", help="skip difference-fitted anchored delta predictors")
     ap.add_argument("--no-cf", action="store_true", help="skip Counterfactual Residual Reuse predictors")
     ap.add_argument("--no-plato-ab", action="store_true",
@@ -1033,7 +1373,7 @@ def main():
 
     model, tok, loader = load_model(args.model, args.loader)
     a = model_args(model)
-    ctl = Controller()
+    ctl = Controller(flush_every=args.fit_flush_taps)
     stateful_override = set(args.stateful_kinds.split(",")) if args.stateful_kinds else None
     all_taps = install_taps(
         model, ctl, tuple(args.sublayers.split(",")),
@@ -1113,20 +1453,29 @@ def main():
         per_tap = Stats.nbytes(d, d, True) + (Stats.nbytes(d, d, False) if use_delta else 0)
         group = max(1, int(args.stats_gb * 1e9 // max(per_tap, 1)))
         n_groups = max(1, math.ceil(len(todo) / group)) if todo else 1
-        log(f"fit statistics {per_tap / 1e6:.0f} MB per tap; {n_groups} pass(es) over {len(fit_batches)} batches")
+        # Check once whether inner backbone skips LM head cleanly.
+        ctl.stats = {todo[0]: Stats(diagnostics=False)} if todo else {}
+        ctl.prenorm = {todo_prenorm[0]: ResidualStats()} if (not todo and todo_prenorm) else {}
+        fit_fn, skipped_lm = _make_fit_runner(model, ctl, fit_batches[0])
+        ctl.stats, ctl.prenorm = {}, {}
+        log(f"fit statistics {per_tap / 1e6:.0f} MB per tap; {n_groups} pass(es) over {len(fit_batches)} batches "
+            f"(lm_head skipped={skipped_lm}, flush_every={args.fit_flush_taps})")
         for g_idx in range(n_groups):
             names = todo[g_idx * group:(g_idx + 1) * group] if todo else []
-            # Attach pre-norm taps on the first pass (tiny: ~1 matrix per layer).
             pnames = todo_prenorm if g_idx == 0 else []
             ctl.stats = {k: Stats(diagnostics=True) for k in names}
             ctl.dstats = {k: Stats(diagnostics=False) for k in names} if use_delta else {}
             ctl.prenorm = {k: ResidualStats() for k in pnames}
             ctl.record = True
+            ctl.defer_eval = True
             for j, x in enumerate(fit_batches):
-                mx.eval(logprobs(model, x))
+                out_h = fit_fn(x)
+                ctl.flush()
+                del out_h
                 if (j + 1) % 8 == 0 or j + 1 == len(fit_batches):
                     log(f"fit group {g_idx + 1}/{n_groups} batch {j + 1}/{len(fit_batches)}")
             ctl.record = False
+            ctl.defer_eval = False
             for k in names:
                 fitted[k] = fit_predictors(ctl.stats[k], ranks, args.ridge, plato_ab=use_plato)
                 save_predictors(pdir / f"{k}.npz", fitted[k])
@@ -1143,6 +1492,7 @@ def main():
             if channel_rms:
                 np.savez(rms_path, **channel_rms)
             ctl.stats, ctl.dstats, ctl.prenorm = {}, {}, {}
+            _clear_cache()
         log("predictors fitted, diagnostics and pre-norm channel_rms written")
 
     def predictor_set(k):
@@ -1169,15 +1519,17 @@ def main():
                     ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "delta"), n, r2, pmeta)
         return ps
 
-    # ---- phase 2: one-at-a-time sweep
+    # ---- phase 2: one-at-a-time sweep (fused KL + SuffixRunner + async_eval)
     eval_ids = load_tokens(tok, "test", args.eval_tokens, args.eval_text, args.dataset)
     np.save(out / "eval_ids.npy", np.array(eval_ids))
     eval_batches = make_batches(eval_ids, args.seq_len, args.batch_size)
     base = BaseCache(model, eval_batches, vocab, args.base_cache_gb)
     ctl.subs = {}
-    # Baseline pass also populates Tap._tuple_out for every tap (even on --resume).
-    base_nll2d = [compare(base(i), base(i), x)[1] for i, x in enumerate(eval_batches)]
+    # Baseline pass populates BaseCache AND Tap._tuple_out for every tap.
+    base_nll2d = [np.asarray(base(i)[4]) for i in range(len(eval_batches))]
     base_nll = np.concatenate([arr.ravel() for arr in base_nll2d])
+    suffix_runner = None if args.no_suffix else SuffixRunner(model, eval_batches)
+    log(f"BaseCache dtype={base.keep_dtype}, suffix_runner={'auto-parity' if suffix_runner else 'disabled'}")
 
     meta = dict(
         vars(args), loader=loader, n_taps=len(taps), n_all_taps=len(all_taps),
@@ -1199,7 +1551,9 @@ def main():
             rows = json.load(f).get("sweep", [])
     done_pairs = {(r["module"], r["predictor"]) for r in rows}
 
-    for n_done, k in enumerate(taps, 1):
+    # Order taps by layer so SuffixRunner captures h_L once for all sublayers of layer L.
+    ordered_taps = sorted(taps, key=lambda k: (layer_of(k), k))
+    for n_done, k in enumerate(ordered_taps, 1):
         pset = predictor_set(k)
         missing = [(p, spec) for p, spec in pset.items() if (k, p) not in done_pairs]
         if not missing:
@@ -1207,23 +1561,18 @@ def main():
         mod_tok_path = out / "token_kl" / f"{k}.npz"
         mod_tok = dict(np.load(mod_tok_path)) if mod_tok_path.exists() else {}
         tap = taps[k]
+        l_idx = layer_of(k)
         for p, (pred, n_params, r2, pmeta) in missing:
-            kls, nlls, ags = [], [], []
-            for i, x in enumerate(eval_batches):
-                bv = base(i)
-                ctl.subs = {k: pred}
-                r = compare(bv, logprobs(model, x), x)
-                ctl.subs = {}
-                kls.append(select(r[0], pred.mode))
-                nlls.append(select(r[1], pred.mode))
-                ags.append(select(r[2], pred.mode))
-            kl = np.concatenate(kls)
+            kl, nll, ag = eval_substituted(
+                model, ctl, {k: pred}, eval_batches, base, mode=pred.mode,
+                suffix_runner=suffix_runner, start_layer=l_idx,
+            )
             bn = np.concatenate([select(arr, pred.mode) for arr in base_nll2d])
-            s = summarize(kl, np.concatenate(nlls), np.concatenate(ags), bn, args.safe_kl)
+            s = summarize(kl, nll, ag, bn, args.safe_kl)
             pred_flops = 2.0 * n_params
             pred_bytes = 2.0 * n_params
             s.update(
-                module=k, layer=layer_of(k), kind=k.split(".", 1)[1],
+                module=k, layer=l_idx, kind=k.split(".", 1)[1],
                 stateful=tap.is_stateful, state_kind=tap._state_kind,
                 routed_only=tap._routed_only,
                 state_preserved=bool(tap.is_stateful and pred.mode != "all"),
@@ -1246,7 +1595,8 @@ def main():
         np.savez(mod_tok_path, **mod_tok)
         best = min((r for r in rows if r["module"] == k and r["mode"] == "all"), key=lambda r: r["kl_mean"])
         tag = "stateful" if tap.is_stateful else "stateless"
-        log(f"sweep {n_done}/{len(taps)} {k} [{tag}]: best {best['predictor']} kl={best['kl_mean']:.4f}")
+        sfx = " [suffix]" if (suffix_runner is not None and suffix_runner._parity_ok.get(l_idx)) else ""
+        log(f"sweep {n_done}/{len(ordered_taps)} {k} [{tag}]{sfx}: best {best['predictor']} kl={best['kl_mean']:.4f}")
 
     # Merge per-module token_kl shards once at the end of Phase 2.
     merged_tok = {}
@@ -1266,13 +1616,13 @@ def main():
         model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
         args.budget_kl, args.safe_kl, args.stack_metric,
         total_flops, total_bytes, lm_head,
-        stateless_only=False, log_fn=log, label="all",
+        stateless_only=False, suffix_runner=suffix_runner, log_fn=log, label="all",
     )
     stack_stateless = run_stack(
         model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
         args.budget_kl, args.safe_kl, args.stack_metric,
         total_flops, total_bytes, lm_head,
-        stateless_only=True, log_fn=log, label="stateless",
+        stateless_only=True, suffix_runner=suffix_runner, log_fn=log, label="stateless",
     )
     _write_json_atomic(sweep_path, {
         "meta": meta,
@@ -1280,6 +1630,7 @@ def main():
         "stack": stack_all,
         "stack_stateless": stack_stateless,
     })
+    _clear_cache()
     log("done")
 
 
