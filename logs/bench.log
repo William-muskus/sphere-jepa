@@ -1,0 +1,40 @@
+Fetching 17 files:   0%|          | 0/17 [00:00<?, ?it/s]Fetching 17 files: 100%|██████████| 17/17 [00:00<00:00, 4786.09it/s]
+loaded mlx-community/Qwen4-35B-A3B-4bit via mlx_vlm (40 layers, d=2048, vocab=248320)
+
+=== A. Pipelined batch-1 decode (1 mx.eval/token) ===
+  prompt_len=  256:   11.54 ms/tok  (  86.7 tok/s)
+  prompt_len= 2048:   12.48 ms/tok  (  80.1 tok/s)
+
+=== B. Isolated component breakdown (batch-1 decode @ prompt_len=256) ===
+  component                                  state        cnt  ms/call   ms*cnt  % base
+  linear_attn (Qwen4ExpGatedDeltaNet)        recurrent     30    0.281     8.44   73.1%
+  mlp (Qwen4ExpSparseMoeBlock)               stateless     40    0.200     7.99   69.3%
+    └─ shared_expert (inside mlp)            stateless     40    0.167     6.69   58.0%
+    └─ routed_experts+router (est.)          stateless     40    0.033     1.30   11.3%
+  self_attn (Qwen4ExpAttention)              kv_cache      10    0.246     2.46   21.3%
+  lm_head                                    unskippable    1    0.731     0.73    6.3%
+  sum of top-level isolated components                                    19.62  170.1%  (pipelined=11.54 ms/tok)
+
+=== C. Per-layer mx.eval().item() sync overhead (@ prompt_len=256) ===
+  regime               syncs/tok   ms/tok  +ms/tok  slowdown   fired
+  no_mid_sync                  1    13.50    +0.00     +0.0%       0
+  every_1_layers              41    22.13    +8.62    +63.9%    1480
+  every_4_layers              11    15.43    +1.93    +14.3%     370
+  every_8_layers               6    14.33    +0.83     +6.1%     185
+
+=== D. Cold-cache routed MoE dynamic top-k vs. rank-64 MLP bypass ===
+  variant                       ms/layer     ms*L  speedup
+  top-8 routed (cold)              0.178     7.11    1.00x
+  top-4 routed (cold)              0.176     7.03    1.01x
+  top-2 routed (cold)              0.170     6.78    1.05x
+  top-1 routed (cold)              0.168     6.72    1.06x
+  rank-64 MLP bypass (fp16)        0.249     9.94    0.71x
+
+=== E. Batched-verify scaling (k tokens/step @ prompt_len=256) ===
+  k_tokens   ms/step    ms/tok   cost/k1   ceiling
+         1     11.05     11.05     1.00x     1.00x
+         2     20.79     10.40     1.88x     1.06x
+         4     23.92      5.98     2.16x     1.85x
+         8     28.07      3.51     2.54x     3.15x
+
+wrote results/qwen4-bench.json

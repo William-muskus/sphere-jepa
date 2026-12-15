@@ -1,0 +1,160 @@
+{
+  "model": "mlx-community/Qwen4-35B-A3B-4bit",
+  "loader": "mlx_vlm",
+  "n_layers": 40,
+  "decode": {
+    "256": {
+      "ms_per_tok": 11.535902343894122,
+      "tok_per_sec": 86.68589332583016
+    },
+    "2048": {
+      "ms_per_tok": 12.476954438170651,
+      "tok_per_sec": 80.14776402009673
+    }
+  },
+  "sync": {
+    "no_mid_sync": {
+      "syncs_per_tok": 1,
+      "ms_per_tok": 13.502940095349913,
+      "overhead_ms": 0.0,
+      "slowdown_pct": 0.0,
+      "sync_calls": 0
+    },
+    "every_1_layers": {
+      "syncs_per_tok": 41,
+      "ms_per_tok": 22.125050782051403,
+      "overhead_ms": 8.62211068670149,
+      "slowdown_pct": 63.85358022635927,
+      "sync_calls": 1480
+    },
+    "every_4_layers": {
+      "syncs_per_tok": 11,
+      "ms_per_tok": 15.431839841767214,
+      "overhead_ms": 1.9288997464173008,
+      "slowdown_pct": 14.28503520564064,
+      "sync_calls": 370
+    },
+    "every_8_layers": {
+      "syncs_per_tok": 6,
+      "ms_per_tok": 14.328665376524441,
+      "overhead_ms": 0.8257252811745275,
+      "slowdown_pct": 6.11515177689996,
+      "sync_calls": 185
+    }
+  },
+  "breakdown_prompt_len": 256,
+  "breakdown": [
+    {
+      "component": "linear_attn (Qwen4ExpGatedDeltaNet)",
+      "attr": "linear_attn",
+      "state_kind": "recurrent",
+      "count": 30,
+      "ms_each": 0.28117915499024093,
+      "ms_total": 8.435374649707228
+    },
+    {
+      "component": "mlp (Qwen4ExpSparseMoeBlock)",
+      "attr": "mlp",
+      "state_kind": "stateless",
+      "count": 40,
+      "ms_each": 0.19986249972134829,
+      "ms_total": 7.994499988853931
+    },
+    {
+      "component": "  \u2514\u2500 shared_expert (inside mlp)",
+      "attr": "mlp.shared_expert",
+      "state_kind": "stateless",
+      "count": 40,
+      "ms_each": 0.16728334594517946,
+      "ms_total": 6.6913338378071785,
+      "subcomponent": true
+    },
+    {
+      "component": "  \u2514\u2500 routed_experts+router (est.)",
+      "attr": "mlp.routed_est",
+      "state_kind": "stateless",
+      "count": 40,
+      "ms_each": 0.03257915377616882,
+      "ms_total": 1.303166151046753,
+      "subcomponent": true
+    },
+    {
+      "component": "self_attn (Qwen4ExpAttention)",
+      "attr": "self_attn",
+      "state_kind": "kv_cache",
+      "count": 10,
+      "ms_each": 0.24584790226072073,
+      "ms_total": 2.4584790226072073
+    },
+    {
+      "component": "lm_head",
+      "attr": "lm_head",
+      "state_kind": "unskippable",
+      "count": 1,
+      "ms_each": 0.7308041502255946,
+      "ms_total": 0.7308041502255946
+    }
+  ],
+  "dynamic_topk": [
+    {
+      "label": "top-8 routed (cold)",
+      "k": 8,
+      "ms_each": 0.17764336429536343,
+      "ms_all_layers": 7.105734571814537
+    },
+    {
+      "label": "top-4 routed (cold)",
+      "k": 4,
+      "ms_each": 0.1757316803559661,
+      "ms_all_layers": 7.029267214238644
+    },
+    {
+      "label": "top-2 routed (cold)",
+      "k": 2,
+      "ms_each": 0.16958499792963266,
+      "ms_all_layers": 6.7833999171853065
+    },
+    {
+      "label": "top-1 routed (cold)",
+      "k": 1,
+      "ms_each": 0.16807831823825836,
+      "ms_all_layers": 6.7231327295303345
+    },
+    {
+      "label": "rank-64 MLP bypass (fp16)",
+      "k": 0,
+      "ms_each": 0.24850836023688316,
+      "ms_all_layers": 9.940334409475327
+    }
+  ],
+  "batched_verify": [
+    {
+      "k": 1,
+      "ms_per_step": 11.05230731627671,
+      "ms_per_tok": 11.05230731627671,
+      "step_cost_vs_k1": 1.0,
+      "max_verify_speedup": 1.0
+    },
+    {
+      "k": 2,
+      "ms_per_step": 20.794640622625593,
+      "ms_per_tok": 10.397320311312797,
+      "step_cost_vs_k1": 1.881475064668295,
+      "max_verify_speedup": 1.0629957513428971
+    },
+    {
+      "k": 4,
+      "ms_per_step": 23.91548174637137,
+      "ms_per_tok": 5.9788704365928425,
+      "step_cost_vs_k1": 2.163845164814689,
+      "max_verify_speedup": 1.8485611008782872
+    },
+    {
+      "k": 8,
+      "ms_per_step": 28.069041691196617,
+      "ms_per_tok": 3.508630211399577,
+      "step_cost_vs_k1": 2.539654471049624,
+      "max_verify_speedup": 3.1500348142610317
+    }
+  ]
+}
