@@ -462,6 +462,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
             else:
                 T_eff = T_modes[:, :, 0, :, :]
 
+            b_prev, Z_prev = b, Z
             b_pred, Z_pred, sigma_pred = self._parallel_transport_factored(b, Z, T_eff, a_t)
             b_pred_list.append(b_pred)
 
@@ -492,7 +493,11 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
                 ))))
                 Z = (1.0 - g) * Z_pred + g * yt
                 if align_weight > 0.0:
-                    diff2 = mx.mean((Z_pred - mx.stop_gradient(Z)) ** 2, axis=-1)  # (B, K, S)
+                    # Stop-grad inputs so alignment ONLY calibrates dynamics (zero collapse/slowness gradient into encoder!).
+                    _, Z_pred_dyn, _ = self._parallel_transport_factored(
+                        mx.stop_gradient(b_prev), mx.stop_gradient(Z_prev), mx.stop_gradient(T_eff), a_t,
+                    )
+                    diff2 = mx.mean((Z_pred_dyn - mx.stop_gradient(Z)) ** 2, axis=-1)  # (B, K, S)
                     align_sum = align_sum + mx.mean(mx.sum(mx.stop_gradient(b) * diff2, axis=-1))
                     n_align += 1
             else:

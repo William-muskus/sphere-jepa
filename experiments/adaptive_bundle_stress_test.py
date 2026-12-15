@@ -473,10 +473,11 @@ def _eval_cross_room_and_adaptation(
                     mx.eval(b_cur, Z_cur)
 
                     # 1-Shot Fisher-Rao Fast-Weight Adaptation on Surprise! (Gap #4)
+                    # Note: surp = -log_ev > 0.35 means predicted state is >1.4x worse than uninformative prior.
                     if use_fast_adapt and fast_basis is not None:
                         fast_basis, adapted = model.adapt_on_surprise(
                             fast_basis, b_prev, a_mx[:, 0], b_obs, surp,
-                            surprise_thresh=1.35, adapt_lr=0.90,
+                            surprise_thresh=0.35, adapt_lr=0.90,
                         )
                         if adapted:
                             adapt_events += 1
@@ -648,25 +649,30 @@ def run_stress_tests(args):
         "Time": dt_f,
     }
 
-    # ---- Arms 3 & 4: AdaptiveBundleSBJEPA (Frozen Myopic vs Global Bellman + 1-Shot Fisher-Rao Fast Weights!)
-    print("[3/4] Training AdaptiveBundleSBJEPA (Parallel-Transport Bundle + Streaming EMA log_Z)...")
+    # ---- Arms 3 & 4: AdaptiveBundleSBJEPA (Causal-Decoupled Parallel-Transport Bundle + Streaming EMA log_Z)
+    print("[3/4] Training AdaptiveBundleSBJEPA (Causal-Decoupled Bundle + Streaming EMA log_Z)...")
     mx.random.seed(args.seed)
     rng = np.random.default_rng(args.seed + 33)
-    bun = AdaptiveBundleSBJEPA(img_size=16, emb_dim=16, tangent_dim=4, act_dim=2, n_states=64, n_basis=12, seed=args.seed)
+    bun = AdaptiveBundleSBJEPA(
+        img_size=16, emb_dim=16, tangent_dim=4, act_dim=2, n_states=64, n_basis=12,
+        causal_enc=True, seed=args.seed,
+    )
     opt_be = optim.Adam(learning_rate=2e-3)
     opt_bt = optim.Adam(learning_rate=4e-2)
     vg_b = nn.value_and_grad(
         bun,
         lambda m, bi, ba, rs, ew: (lambda r: (r[0] + ew * r[1], r[:2]))(
-            m.forward_filter(bi, ba, update_running_log_z=True, rollout_steps=rs, align_weight=0.20)
+            m.forward_filter(
+                bi, ba, update_running_log_z=True, rollout_steps=rs,
+                align_weight=0.20, idm_weight=1.0, ac_weight=1.0,
+            )
         ),
     )
     t0 = time.perf_counter()
-    ema_p = 0.0
     for step in range(1, args.steps + 1):
         bi, ba = _sample_chunks(tr, args.batch_size, args.chunk_len, rng)
         rs = 0 if step <= int(0.2 * args.steps) else 6
-        ew = 0.0 if (step <= int(0.35 * args.steps) or ema_p < 1.5) else 0.02
+        ew = 0.0 if step <= int(0.50 * args.steps) else 0.015
         (_, (pl, ent_u)), grads = vg_b(bun, bi, ba, rs, ew)
         gt = {"basis_param": grads["basis_param"]}
         ge = {k: v for k, v in grads.items() if k != "basis_param"}
@@ -678,11 +684,23 @@ def run_stress_tests(args):
         bun.update(pt)
         bun.project_params()
         mx.eval(bun.parameters(), opt_be.state, opt_bt.state, pl, ent_u)
-        pmi_b = -float(pl.item()) / math.log(2.0)
-        ema_p = 0.9 * ema_p + 0.1 * pmi_b if step > 1 else pmi_b
         if step % max(args.steps // 4, 1) == 0 or step == args.steps:
-            print(f"    step {step:4d}/{args.steps}: pmi={pmi_b:.3f} bits H={float(ent_u.item()):.2f} ({time.perf_counter()-t0:.1f}s)")
+            print(f"    step {step:4d}/{args.steps}: loss={float(pl.item()):.3f} H={float(ent_u.item()):.2f} ({time.perf_counter()-t0:.1f}s)")
     dt_b = time.perf_counter() - t0
+
+    # Helper: compute ambient lighting leakage R^2 on encoder embeddings (0.92 AR(1) lighting trap!)
+    L_cal = cal["nuis"][:, 2:, 4:].reshape(-1, 4)
+    L_te = te["nuis"][:, 2:, 4:].reshape(-1, 4)
+
+    def _light_r2(enc_fn):
+        ec = np.asarray(enc_fn(mx.array(cal["imgs"])))[:, 2:].reshape(-1, 16)
+        et = np.asarray(enc_fn(mx.array(te["imgs"])))[:, 2:].reshape(-1, 16)
+        wb_l = _fit_ridge_cv(ec, L_cal)
+        return max(0.0, 100.0 * _r2(L_te, et @ wb_l[0] + wb_l[1]))
+
+    results["Visual GRU-JEPA"]["LightR2"] = _light_r2(gru.encode)
+    results["Fiber SB-JEPA (v1)"]["LightR2"] = _light_r2(fib.encode)
+    bun_light_r2 = _light_r2(bun.encode)
 
     # Evaluate STRICTLY with streaming EMA log_Z (ZERO ref_e calibration bank! Gap #5)
     F_cal_b, _, _ = _extract_bundle_feats(bun, cal)
@@ -709,6 +727,7 @@ def run_stress_tests(args):
         "PosR2": 100.0 * _r2(Y_te, P_te_b),
         "IntR2": 100.0 * _r2(Y_te[im_mask], P_te_b[im_mask]),
         "ColdR2": 100.0 * _r2(Y_cold, P_cold_b),
+        "LightR2": bun_light_r2,
         "CrossNav%": nav_b_frozen["CrossNav%"],
         "BrickedT1%": nav_b_frozen["BrickedT1%"],
         "BrickedT2%": nav_b_frozen["BrickedT2%"],
@@ -719,6 +738,7 @@ def run_stress_tests(args):
         "PosR2": 100.0 * _r2(Y_te, P_te_b),
         "IntR2": 100.0 * _r2(Y_te[im_mask], P_te_b[im_mask]),
         "ColdR2": 100.0 * _r2(Y_cold, P_cold_b),
+        "LightR2": bun_light_r2,
         "CrossNav%": nav_b_adapt["CrossNav%"],
         "BrickedT1%": nav_b_adapt["BrickedT1%"],
         "BrickedT2%": nav_b_adapt["BrickedT2%"],
@@ -727,13 +747,13 @@ def run_stress_tests(args):
         "Time": dt_b,
     }
 
-    hdr = f"{'Arm':<24} | {'PosR2':>6} | {'IntR2':>6} | {'ColdR2':>6} | {'Cross%':>6} | {'Brick1':>6} | {'Brick2':>6} | {'RetR2':>6} | {'Time':>5}"
+    hdr = f"{'Arm':<24} | {'PosR2':>6} | {'IntR2':>6} | {'ColdR2':>6} | {'LgtR2':>5} | {'Cross%':>6} | {'Brick1':>6} | {'Brick2':>6} | {'RetR2':>6} | {'Time':>5}"
     print("\n" + "=" * len(hdr))
     print(hdr)
     print("-" * len(hdr))
     for name, r in results.items():
         print(
-            f"{name:<24} | {r['PosR2']:5.1f}% | {r['IntR2']:5.1f}% | {r['ColdR2']:5.1f}% | "
+            f"{name:<24} | {r['PosR2']:5.1f}% | {r['IntR2']:5.1f}% | {r['ColdR2']:5.1f}% | {r['LightR2']:4.1f}% | "
             f"{r['CrossNav%']:5.1f}% | {r['BrickedT1%']:5.1f}% | {r['BrickedT2%']:5.1f}% | "
             f"{r['RetentionR2']:5.1f}% | {r['Time']:4.1f}s"
         )

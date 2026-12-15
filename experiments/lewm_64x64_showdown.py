@@ -982,14 +982,16 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
     E_cal = e_cal[:, 2:, :].reshape(-1, e_cal.shape[-1])
     E_te = e_te[:, 2:, :].reshape(-1, e_te.shape[-1])
 
-    # Nuisance leakage R^2 (on encoder latents)
+    # Nuisance leakage R^2 (on encoder latents), plus isolated ambient lighting R^2
     nuis_cal = cal_data["nuis"][:, 2:, :].reshape(-1, 8)
     nuis_te = te_data["nuis"][:, 2:, :].reshape(-1, 8)
     if float(np.std(nuis_te)) > 1e-6:
         wb_n = _fit_ridge_cv(E_cal, nuis_cal)
         nuis_r2 = max(0.0, _r2_score(nuis_te, _predict_ridge(E_te, wb_n)))
+        wb_l = _fit_ridge_cv(E_cal, nuis_cal[:, 4:])
+        light_r2 = max(0.0, _r2_score(nuis_te[:, 4:], _predict_ridge(E_te, wb_l)))
     else:
-        nuis_r2 = 0.0
+        nuis_r2, light_r2 = 0.0, 0.0
 
     if env_name == "two_room":
         Y_cal = cal_data["pos"][:, 2:, :].reshape(-1, 2)
@@ -1025,6 +1027,7 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
             "IntErr": int_err,
             "RoomAcc": room_acc,
             "NuisR2": nuis_r2,
+            "LightR2": light_r2,
             "Im@1": im_r2[1],
             "Im@5": im_r2[5],
             "Im@10": im_r2[10],
@@ -1192,11 +1195,11 @@ def run_lewm(env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=0.09, steps=
 
 
 def run_fiber(
-    env_name, env, tr, cal, te, use_sphere=True, rollout_steps=6,
+    env_name, env, tr, cal, te, use_sphere=True, causal_enc=False, rollout_steps=6,
     steps=1500, batch_size=20, chunk_len=20, n_tasks=20, seed=0,
 ):
     mx.random.seed(seed)
-    rng = np.random.default_rng(seed + (505 if use_sphere else 404))
+    rng = np.random.default_rng(seed + (606 if causal_enc else (505 if use_sphere else 404)))
     model = FiberSBJEPA(
         img_size=env.img_size,
         in_channels=3,
@@ -1213,19 +1216,22 @@ def run_fiber(
         fiber_step_scale=0.25,
         init_identity=True,
         use_sphere=use_sphere,
+        causal_enc=causal_enc,
         seed=seed,
     )
     opt_enc = optim.Adam(learning_rate=1.8e-3)
     opt_trans = optim.Adam(learning_rate=3e-2)
 
     warm_roll = max(int(0.20 * steps), 1)
-    warm_ent = max(int(0.35 * steps), 1)
+    warm_ent = max(int(0.40 * steps), 1)
     ent_target = 0.015 if use_sphere else 0.0
     align_w = 0.25
+    idm_w = 1.0 if causal_enc else 0.0
+    ac_w = 1.0 if causal_enc else 0.0
 
     def loss_fn(m, bi, ba, r_steps, cur_ent_w):
         pred_loss, ent_usage, _ = m.forward_filter(
-            bi, ba, rollout_steps=r_steps, align_weight=align_w,
+            bi, ba, rollout_steps=r_steps, align_weight=align_w, idm_weight=idm_w, ac_weight=ac_w,
         )
         return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage)
 
@@ -1234,10 +1240,8 @@ def run_fiber(
     ema_pmi = 0.0
     for step in range(1, steps + 1):
         bi, ba = _sample_chunks(tr, batch_size, chunk_len, rng)
-        # Curriculum warmup: let the 64x64 CNN learn crisp visual features before
-        # open-loop rollout unrolling & PMI-gated entropic consolidation kick in!
         cur_roll = 0 if step <= warm_roll else rollout_steps
-        if (not use_sphere) or step <= warm_ent or ema_pmi < 1.5:
+        if (not use_sphere) or step <= warm_ent or ((not causal_enc) and ema_pmi < 1.5):
             cur_ent_w = 0.0
         else:
             frac = min(1.0, float(step - warm_ent) / max(float(steps - warm_ent) * 0.5, 1.0))
@@ -1260,8 +1264,9 @@ def run_fiber(
         pmi_bits = -float(pred_loss.item()) / math.log(2.0)
         ema_pmi = 0.9 * ema_pmi + 0.1 * pmi_bits if step > 1 else pmi_bits
         if step % max(steps // 4, 1) == 0 or step == steps:
+            tag = f"loss={float(pred_loss.item()):.3f}" if causal_enc else f"pmi={pmi_bits:.3f} bits"
             print(
-                f"    step {step:4d}/{steps}: pmi={pmi_bits:.3f} bits H={float(ent_u.item()):.2f} "
+                f"    step {step:4d}/{steps}: {tag} H={float(ent_u.item()):.2f} "
                 f"(roll={cur_roll}, ent_w={cur_ent_w:.3f}, {time.perf_counter()-t0:.1f}s)"
             )
     dt = time.perf_counter() - t0
@@ -1293,7 +1298,7 @@ def _save_sample_frames(env_name, te_data, out_dir):
 
 def _save_showdown_plot(env_name, results, out_dir, rand_plan=None):
     arms = list(results.keys())
-    colors = ["#8e6c8a", "#d65f5f", "#ee854a", "#6acc64", "#1f77b4"]
+    colors = ["#8e6c8a", "#d65f5f", "#ee854a", "#6acc64", "#1f77b4", "#17becf"][: len(arms)]
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.2))
     x = np.arange(len(arms))
 
@@ -1382,50 +1387,59 @@ def run_env_showdown(env_name, args):
     _save_sample_frames(env_name, te, fig_dir)
     results = {}
 
-    print("\n[1/5] Training Pixel-Recon GRU (64x64 Conv2d + GRU + ConvTranspose2d)...")
-    results["Pixel-Recon GRU"] = run_pixel_recon(
-        env_name, env, tr, cal, te, steps=args.steps, batch_size=args.batch_size,
-        chunk_len=args.chunk_len, n_tasks=args.eval_tasks, seed=args.seed,
-    )
+    if not args.fiber_only:
+        if not args.skip_recon:
+            print("\n[1/6] Training Pixel-Recon GRU (64x64 Conv2d + GRU + ConvTranspose2d)...")
+            results["Pixel-Recon GRU"] = run_pixel_recon(
+                env_name, env, tr, cal, te, steps=args.steps, batch_size=args.batch_size,
+                chunk_len=args.chunk_len, n_tasks=args.eval_tasks, seed=args.seed,
+            )
 
-    print("\n[2/5] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: BatchNorm + Causal AdaLN + SIGReg)...")
-    results["LeWM (SIGReg)"] = run_lewm(
-        env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=args.sigreg_lambda,
-        steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
-        n_tasks=args.eval_tasks, seed=args.seed,
-    )
+        print("\n[2/6] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: BatchNorm + Causal AdaLN + SIGReg)...")
+        results["LeWM (SIGReg)"] = run_lewm(
+            env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=args.sigreg_lambda,
+            steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
+            n_tasks=args.eval_tasks, seed=args.seed,
+        )
 
-    print("\n[3/5] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026: BatchNorm + TC-SIGReg)...")
-    results["TC-LeWM (TC-SIGReg)"] = run_lewm(
-        env_name, env, tr, cal, te, tc_window=4, sigreg_lambda=args.sigreg_lambda,
-        steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
-        n_tasks=args.eval_tasks, seed=args.seed,
-    )
+        print("\n[3/6] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026: BatchNorm + TC-SIGReg)...")
+        results["TC-LeWM (TC-SIGReg)"] = run_lewm(
+            env_name, env, tr, cal, te, tc_window=4, sigreg_lambda=args.sigreg_lambda,
+            steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
+            n_tasks=args.eval_tasks, seed=args.seed,
+        )
 
-    print("\n[4/5] Training Fiber (no-sphere ablation: Kalman fiber + align + g=0 rollout, NO sphere/H_obs)...")
+    print("\n[4/6] Training Fiber (no-sphere ablation: sg_dyn align + g=0 rollout, NO sphere/H_obs)...")
     results["Fiber (no-sphere)"] = run_fiber(
-        env_name, env, tr, cal, te, use_sphere=False, rollout_steps=args.rollout_steps,
+        env_name, env, tr, cal, te, use_sphere=False, causal_enc=False, rollout_steps=args.rollout_steps,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n[5/5] Training Unified Fiber SB-JEPA (Ours: Delta^63 x R^32 + H_obs Kalman + align + g=0 rollout)...")
+    print("\n[5/6] Training Unified Fiber SB-JEPA (sg_dyn align + Delta^63 x R^32 + H_obs Kalman + g=0 rollout)...")
     results["Fiber SB-JEPA"] = run_fiber(
-        env_name, env, tr, cal, te, use_sphere=True, rollout_steps=args.rollout_steps,
+        env_name, env, tr, cal, te, use_sphere=True, causal_enc=False, rollout_steps=args.rollout_steps,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n" + "=" * 124)
+    print("\n[6/6] Training Causal Fiber SB-JEPA (Causal-Decoupled sg(e) passive + IDM(1+4) + AC-CMI)...")
+    results["Causal Fiber SB-JEPA"] = run_fiber(
+        env_name, env, tr, cal, te, use_sphere=True, causal_enc=True, rollout_steps=args.rollout_steps,
+        steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
+        n_tasks=args.eval_tasks, seed=args.seed,
+    )
+
+    print("\n" + "=" * 132)
     if env_name == "two_room":
-        hdr = f"{'Arm':<20} | {'PosR2':>6} | {'IntR2':>6} | {'Room%':>6} | {'NuisR2':>6} | {'Im@1':>6} | {'Im@5':>6} | {'Im@10':>6} | {'Plan%':>6} | {'PErr':>5} | {'St':>3} | {'Time':>5}"
+        hdr = f"{'Arm':<20} | {'PosR2':>6} | {'IntR2':>6} | {'Room%':>6} | {'NuisR2':>6} | {'LgtR2':>5} | {'Im@1':>6} | {'Im@5':>6} | {'Im@10':>6} | {'Plan%':>6} | {'PErr':>5} | {'St':>3} | {'Time':>5}"
         print(hdr)
         print("-" * len(hdr))
-        print(f"{'Random Policy':<20} | {'--':>6} | {'--':>6} | {'50.0%':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {rand_pct:5.1f}% | {rand_err:5.2f} | {'--':>3} | {'--':>5}")
+        print(f"{'Random Policy':<20} | {'--':>6} | {'--':>6} | {'50.0%':>6} | {'--':>6} | {'--':>5} | {'--':>6} | {'--':>6} | {'--':>6} | {rand_pct:5.1f}% | {rand_err:5.2f} | {'--':>3} | {'--':>5}")
         for name, r in results.items():
             print(
                 f"{name:<20} | {r['PosR2']:5.1f}% | {r['IntR2']:5.1f}% | {r['RoomAcc']:5.1f}% | "
-                f"{r['NuisR2']:6.3f} | {r['Im@1']:5.1f}% | {r['Im@5']:5.1f}% | {r['Im@10']:5.1f}% | "
+                f"{r['NuisR2']:6.3f} | {r.get('LightR2', 0.0):5.3f} | {r['Im@1']:5.1f}% | {r['Im@5']:5.1f}% | {r['Im@10']:5.1f}% | "
                 f"{r['Plan%']:5.1f}% | {r['PlanErr']:5.2f} | {r['States']:3d} | {r['Time']:4.1f}s"
             )
     else:
@@ -1439,7 +1453,7 @@ def run_env_showdown(env_name, args):
                 f"{r['NuisR2']:6.3f} | {r['Im@1']:5.1f}% | {r['Im@5']:5.1f}% | {r['Im@10']:5.1f}% | "
                 f"{r['BlkIm@10']:5.1f}% | {r['Plan%']:5.1f}% | {r['PlanErr']:5.3f} | {r['States']:3d} | {r['Time']:4.1f}s"
             )
-    print("=" * 124)
+    print("=" * 132)
 
     _save_showdown_plot(env_name, results, fig_dir, rand_plan=rand_pct)
     payload = {
@@ -1470,7 +1484,9 @@ def main():
     ap.add_argument("--ep-len", type=int, default=32)
     ap.add_argument("--eval-tasks", type=int, default=20)
     ap.add_argument("--pusht-distractors", action="store_true")
-    ap.add_argument("--out", type=str, default="results/lewm-64x64-v2-s0")
+    ap.add_argument("--skip-recon", action="store_true")
+    ap.add_argument("--fiber-only", action="store_true")
+    ap.add_argument("--out", type=str, default="results/lewm-64x64-v3-s0")
     args = ap.parse_args()
 
     envs = ["two_room", "pusht"] if args.env == "both" else [args.env]

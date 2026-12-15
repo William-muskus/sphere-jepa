@@ -53,6 +53,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
         kappa=8.0,
         tau=2.5,
         enc_hidden=96,
+        causal_enc=False,
         seed=0,
     ):
         super().__init__()
@@ -64,17 +65,23 @@ class AdaptiveBundleSBJEPA(nn.Module):
         self.n_states = int(n_states)
         self.n_basis = int(n_basis)
         self._fixed_kappa = float(kappa)
+        self.causal_enc = bool(causal_enc)
 
         rng = np.random.default_rng(seed)
 
-        # Shared pure-pixel encoder -> [e_obs (emb_dim), y_local (tangent_dim)]
+        # Shared pure-pixel encoder: when causal_enc=True, outputs pure emb_dim and obs_fc maps e -> y
+        # so passive world-model losses can stop-grad e without starving y of gradients!
+        enc_out = emb_dim if self.causal_enc else (emb_dim + tangent_dim)
         self.enc = PixelConvEncoder(
-            emb_dim=emb_dim + tangent_dim,
+            emb_dim=enc_out,
             img_size=img_size,
             in_channels=in_channels,
             hidden_dim=int(enc_hidden),
             normalize=False,
         )
+        if self.causal_enc:
+            self.obs_fc1 = nn.Linear(emb_dim, 32)
+            self.obs_fc2 = nn.Linear(32, tangent_dim)
 
         # ---- Base Fisher-Rao sphere manifold ----
         W0 = rng.normal(size=(n_states, emb_dim)).astype(np.float32)
@@ -121,11 +128,22 @@ class AdaptiveBundleSBJEPA(nn.Module):
         self.read_fc1 = nn.Linear(tangent_dim + 8, 48)
         self.read_fc2 = nn.Linear(48, emb_dim)
 
+        # Lightweight training-only Inverse Dynamics heads (1-step & 4-step cumulative action)
+        # for Causal-Decoupled anti-nuisance training (zero inference overhead!).
+        self.idm_fc1 = nn.Linear(2 * emb_dim, 32)
+        self.idm_fc2 = nn.Linear(32, act_dim)
+        self.midm_fc1 = nn.Linear(2 * emb_dim, 32)
+        self.midm_fc2 = nn.Linear(32, act_dim)
+
     def encode_both(self, imgs):
         """imgs: (..., H, W, C) -> (e in S^{d-1}, y in (-2, 2)^f)."""
         raw = self.enc(imgs)
-        e = _l2_normalize(raw[..., : self.emb_dim])
-        y = 2.0 * mx.tanh(raw[..., self.emb_dim :])
+        if self.causal_enc:
+            e = _l2_normalize(raw)
+            y = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e))))
+        else:
+            e = _l2_normalize(raw[..., : self.emb_dim])
+            y = 2.0 * mx.tanh(raw[..., self.emb_dim :])
         return e, y
 
     def encode(self, imgs):
@@ -237,10 +255,19 @@ class AdaptiveBundleSBJEPA(nn.Module):
         return_states=False,
         rollout_steps=0,
         align_weight=0.20,
+        idm_weight=0.0,
+        ac_weight=0.0,
         fast_basis=None,
     ):
         """Joint Fisher-Rao sphere + Parallel-Transport Tangent Bundle filter (+ g=0 rollout)."""
-        e_chunks, y_chunks = self.encode_both(img_chunks)  # (B, L, d), (B, L, f)
+        if self.causal_enc:
+            e_raw = _l2_normalize(self.enc(img_chunks))
+            e_chunks = mx.stop_gradient(e_raw) if (idm_weight > 0.0 or ac_weight > 0.0) else e_raw
+            y_chunks = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e_chunks))))
+        else:
+            e_raw, y_chunks = self.encode_both(img_chunks)
+            e_chunks = e_raw
+
         log_r = self.log_density_ratios(
             e_chunks, ref_e=ref_e, use_running=use_running_log_z, update_running=update_running_log_z,
         )
@@ -262,11 +289,13 @@ class AdaptiveBundleSBJEPA(nn.Module):
         align_sum = mx.array(0.0, dtype=mx.float32)
         n_align = 0
         e_hat_list = []
-        b_list = [b] if return_states else None
-        Z_list = [Z] if return_states else None
+        need_traj = return_states or (ac_weight > 0.0)
+        b_list = [b] if need_traj else None
+        Z_list = [Z] if need_traj else None
         surp_list = [] if return_states else None
 
         for t in range(L - 1):
+            b_prev, Z_prev = b, Z
             b_pred, Z_pred = self._parallel_transport(b, Z, T_seq[:, t, :, :], act_chunks[:, t, :])
             e_hat_list.append(self._bundle_readout(b_pred, Z_pred))
 
@@ -296,8 +325,12 @@ class AdaptiveBundleSBJEPA(nn.Module):
                 ))))
                 Z = (1.0 - g) * Z_pred + g * yt
                 if align_weight > 0.0:
-                    # Belief-weighted Kalman innovation alignment (identically 0 on collapse!)
-                    diff2 = mx.mean((Z_pred - mx.stop_gradient(Z)) ** 2, axis=-1)  # (B, S)
+                    # Stop-grad inputs so alignment ONLY calibrates tangent dynamics (ZERO collapse/slowness gradient into encoder!).
+                    _, Z_pred_dyn = self._parallel_transport(
+                        mx.stop_gradient(b_prev), mx.stop_gradient(Z_prev),
+                        mx.stop_gradient(T_seq[:, t, :, :]), act_chunks[:, t, :],
+                    )
+                    diff2 = mx.mean((Z_pred_dyn - mx.stop_gradient(Z)) ** 2, axis=-1)  # (B, S)
                     align_sum = align_sum + mx.mean(mx.sum(mx.stop_gradient(b) * diff2, axis=-1))
                     n_align += 1
             else:
@@ -306,7 +339,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
                 Z = Z_pred
 
             usage = usage + mx.sum(b, axis=0)
-            if return_states:
+            if need_traj:
                 b_list.append(b)
                 Z_list.append(Z)
 
@@ -327,6 +360,39 @@ class AdaptiveBundleSBJEPA(nn.Module):
         if align_weight > 0.0 and n_align > 0:
             total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
 
+        # Optional action-causal encoder objectives (0.0 reward for autocorrelated exogenous nuisances!).
+        if idm_weight > 0.0:
+            a_hat = self.idm_fc2(nn.silu(self.idm_fc1(mx.concatenate([e_raw[:, :-1], e_raw[:, 1:]], axis=-1))))
+            a_var = mx.maximum(mx.mean(act_chunks * act_chunks), 1e-4)
+            idm_l = mx.mean((a_hat - act_chunks) ** 2) / a_var
+            if L >= 6:
+                k_m = 4
+                a_cum = (
+                    act_chunks[:, : L - k_m]
+                    + act_chunks[:, 1 : L - k_m + 1]
+                    + act_chunks[:, 2 : L - k_m + 2]
+                    + act_chunks[:, 3 : L - k_m + 3]
+                )
+                ac_hat = self.midm_fc2(nn.silu(self.midm_fc1(mx.concatenate([e_raw[:, : L - k_m], e_raw[:, k_m:]], axis=-1))))
+                ac_var = mx.maximum(mx.mean(a_cum * a_cum), 1e-4)
+                idm_l = idm_l + mx.mean((ac_hat - a_cum) ** 2) / ac_var
+            total_pred_loss = total_pred_loss + float(idm_weight) * idm_l
+
+        if ac_weight > 0.0 and B >= 2:
+            b_prev_seq = mx.stop_gradient(mx.stack(b_list[:-1], axis=1))  # (B, L-1, S)
+            Z_prev_seq = mx.stop_gradient(mx.stack(Z_list[:-1], axis=1))  # (B, L-1, S, f)
+            k_cf = min(5, B - 1)
+            a_all = mx.stack([act_chunks] + [mx.roll(act_chunks, shift=k, axis=0) for k in range(1, k_cf + 1)], axis=0)
+            T_all = self.action_transitions(a_all, fast_basis=fast_basis)  # (K+1, B, L-1, S, S)
+            n_all = (k_cf + 1) * B * (L - 1)
+            b_exp = mx.broadcast_to(b_prev_seq[None], (k_cf + 1, B, L - 1, S)).reshape(n_all, S)
+            Z_exp = mx.broadcast_to(Z_prev_seq[None], (k_cf + 1, B, L - 1, S, f)).reshape(n_all, S, f)
+            bp_all, Zp_all = self._parallel_transport(b_exp, Z_exp, T_all.reshape(n_all, S, S), a_all.reshape(n_all, self.act_dim))
+            eh_cf = self._bundle_readout(bp_all, Zp_all).reshape(k_cf + 1, B, L - 1, d)
+            logits_cf = kap * mx.sum(eh_cf * e_raw[None, :, 1:, :], axis=-1)
+            ac_loss = -mx.mean(logits_cf[0] - mx.logsumexp(logits_cf, axis=0) + math.log(float(k_cf + 1)))
+            total_pred_loss = total_pred_loss + float(ac_weight) * ac_loss
+
         p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
         ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
 
@@ -334,12 +400,12 @@ class AdaptiveBundleSBJEPA(nn.Module):
             return (
                 total_pred_loss,
                 ent_usage,
-                e_chunks,
+                e_raw,
                 mx.stack(b_list, axis=1),
                 mx.stack(Z_list, axis=1),
                 mx.stack(surp_list, axis=1),
             )
-        return total_pred_loss, ent_usage, e_chunks
+        return total_pred_loss, ent_usage, e_raw
 
     def imagine_k_steps(self, b_start, Z_start, a_future, fast_basis=None):
         """Pure open-loop (g=0) parallel-transport bundle rollout.

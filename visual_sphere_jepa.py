@@ -1122,6 +1122,7 @@ class FiberSBJEPA(nn.Module):
         fiber_step_scale=0.5,
         init_identity=False,
         use_sphere=True,
+        causal_enc=False,
         seed=0,
     ):
         super().__init__()
@@ -1137,13 +1138,19 @@ class FiberSBJEPA(nn.Module):
         self._fiber_bound = float(fiber_bound)
         self._fiber_step_scale = float(fiber_step_scale)
         self.use_sphere = bool(use_sphere)
+        self.causal_enc = bool(causal_enc)
 
         rng = np.random.default_rng(seed)
-        # Shared CNN encoder outputting [e_raw (emb_dim), y_obs (fiber_dim)].
+        # Shared CNN encoder: when causal_enc=True, outputs pure emb_dim and obs_fc maps e -> y
+        # so passive world-model losses can stop-grad e without starving y of gradients!
+        enc_out = emb_dim if self.causal_enc else (emb_dim + fiber_dim)
         self.enc = PixelConvEncoder(
-            emb_dim=emb_dim + fiber_dim, img_size=img_size, in_channels=in_channels,
+            emb_dim=enc_out, img_size=img_size, in_channels=in_channels,
             hidden_dim=int(enc_hidden), normalize=False,
         )
+        if self.causal_enc:
+            self.obs_fc1 = nn.Linear(emb_dim, 48)
+            self.obs_fc2 = nn.Linear(48, fiber_dim)
 
         # ---- Base Fisher-Rao sphere parameters ----
         W0 = rng.normal(size=(n_states, emb_dim)).astype(np.float32)
@@ -1182,11 +1189,22 @@ class FiberSBJEPA(nn.Module):
         self.read_fc1 = nn.Linear(fiber_dim + 16, 64)
         self.read_fc2 = nn.Linear(64, emb_dim)
 
+        # Lightweight training-only Inverse Dynamics heads (1-step & 4-step cumulative action)
+        # for Causal-Decoupled anti-nuisance training (never used at inference!).
+        self.idm_fc1 = nn.Linear(2 * emb_dim, 32)
+        self.idm_fc2 = nn.Linear(32, act_dim)
+        self.midm_fc1 = nn.Linear(2 * emb_dim, 32)
+        self.midm_fc2 = nn.Linear(32, act_dim)
+
     def encode_both(self, imgs):
         """imgs: (..., H, W, C) -> (e in S^{emb_dim-1}, y in (-2, 2)^{fiber_dim})."""
         raw = self.enc(imgs)
-        e = _l2_normalize(raw[..., :self.emb_dim])
-        y = 2.0 * mx.tanh(raw[..., self.emb_dim:])
+        if self.causal_enc:
+            e = _l2_normalize(raw)
+            y = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e))))
+        else:
+            e = _l2_normalize(raw[..., :self.emb_dim])
+            y = 2.0 * mx.tanh(raw[..., self.emb_dim:])
         return e, y
 
     def encode(self, imgs):
@@ -1232,22 +1250,42 @@ class FiberSBJEPA(nn.Module):
         return (scores - log_z).reshape(B, L, self.n_states)
 
     def forward_filter(
-        self, img_chunks, act_chunks, ref_e=None, return_states=False, rollout_steps=0, align_weight=0.0
+        self,
+        img_chunks,
+        act_chunks,
+        ref_e=None,
+        return_states=False,
+        rollout_steps=0,
+        align_weight=0.0,
+        idm_weight=0.0,
+        ac_weight=0.0,
     ):
         """Joint Fisher-Rao sphere + Kalman-gated continuous fiber filtering (+ missing-obs rollout).
 
         Args:
-          align_weight: if > 0, adds stop-grad Kalman innovation MSE(z_pred, sg(z_post))
+          align_weight: if > 0, adds stop-grad Kalman innovation MSE(z_pred_dyn, sg(z_post))
             on filtered steps so open-loop z_pred shares the exact coordinate scale of
-            filtered z_post (identically 0.0 on a collapsed encoder!).
+            filtered z_post without leaking collapse/slowness gradients into the encoder.
+          idm_weight: if > 0, adds normalized 1-step + 4-step inverse dynamics loss on e_raw.
+          ac_weight:  if > 0, adds vectorized Action-Counterfactual CMI (true vs rolled actions)
+            directly against e_raw (0.0 identically on collapse and on action-independent nuisances!).
 
         Returns:
-          total_pred_loss: sphere_nce + fiber_nce (+ align_weight * innov_mse)
+          total_pred_loss: sphere_nce + fiber_nce (+ optional align / IDM / AC-CMI)
           ent_usage:       marginal sphere belief entropy for state consolidation
           e_chunks:        (B, L, emb_dim) unit observation embeddings
           (optional if return_states): b_seq (B, L, S), z_seq (B, L, fiber_dim)
         """
-        e_chunks, y_chunks = self.encode_both(img_chunks)  # (B, L, d), (B, L, F)
+        if self.causal_enc:
+            e_raw = _l2_normalize(self.enc(img_chunks))
+            # Causal-Decoupled encoder: passive forward PMI trains obs_fc + sphere + fiber on sg(e_raw),
+            # while ONLY action-causal objectives (IDM + AC-CMI) shape the CNN encoder e_raw!
+            e_chunks = mx.stop_gradient(e_raw) if (idm_weight > 0.0 or ac_weight > 0.0) else e_raw
+            y_chunks = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e_chunks))))
+        else:
+            e_raw, y_chunks = self.encode_both(img_chunks)
+            e_chunks = e_raw
+
         B, L, _ = e_chunks.shape
         S = self.n_states
         inv_log_s = 1.0 / max(math.log(float(S)), 1.0)
@@ -1270,10 +1308,12 @@ class FiberSBJEPA(nn.Module):
         align_sum = mx.array(0.0, dtype=mx.float32)
         n_align = 0
         e_hat_list = []
-        b_list = [b] if return_states else None
-        z_list = [z] if return_states else None
+        need_traj = return_states or (ac_weight > 0.0)
+        b_list = [b] if need_traj else None
+        z_list = [z] if need_traj else None
 
         for t in range(L - 1):
+            b_prev, z_prev = b, z
             if self.use_sphere:
                 b_pred = mx.matmul(b[:, None, :], T_seq[:, t, :, :])[:, 0, :]
                 b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
@@ -1304,9 +1344,9 @@ class FiberSBJEPA(nn.Module):
                 g = mx.sigmoid(self.gate_fc2(nn.silu(self.gate_fc1(mx.concatenate([z_pred, yt, bp_post, h_obs], axis=-1)))))
                 z = (1.0 - g) * z_pred + g * yt
                 if align_weight > 0.0:
-                    # Pull z_pred onto the exact coordinate manifold of stop-grad filtered z_post
-                    # (never pushes encoder toward collapse; identically 0.0 if encoder collapses).
-                    align_sum = align_sum + mx.mean((z_pred - mx.stop_gradient(z)) ** 2)
+                    # Stop-grad inputs so alignment ONLY calibrates fiber dynamics (ZERO collapse/slowness gradient into encoder!).
+                    z_pred_dyn = self._fiber_predict(mx.stop_gradient(z_prev), mx.stop_gradient(b_prev), act_chunks[:, t, :])
+                    align_sum = align_sum + mx.mean((z_pred_dyn - mx.stop_gradient(z)) ** 2)
                     n_align += 1
             else:
                 # Bayesian missing-observation open-loop rollout (g = 0, zero feedback instability!).
@@ -1314,7 +1354,7 @@ class FiberSBJEPA(nn.Module):
                 z = z_pred
 
             usage = usage + mx.sum(b, axis=0)
-            if return_states:
+            if need_traj:
                 b_list.append(b)
                 z_list.append(z)
 
@@ -1334,12 +1374,51 @@ class FiberSBJEPA(nn.Module):
         total_pred_loss = (0.5 * sphere_loss + 0.5 * fiber_loss) if self.use_sphere else fiber_loss
         if align_weight > 0.0 and n_align > 0:
             total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
+
+        # Optional action-causal encoder objectives (0.0 reward for autocorrelated exogenous nuisances!).
+        if idm_weight > 0.0:
+            a_hat = self.idm_fc2(nn.silu(self.idm_fc1(mx.concatenate([e_raw[:, :-1], e_raw[:, 1:]], axis=-1))))
+            a_var = mx.maximum(mx.mean(act_chunks * act_chunks), 1e-4)
+            idm_l = mx.mean((a_hat - act_chunks) ** 2) / a_var
+            if L >= 6:
+                k_m = 4
+                a_cum = (
+                    act_chunks[:, : L - k_m]
+                    + act_chunks[:, 1 : L - k_m + 1]
+                    + act_chunks[:, 2 : L - k_m + 2]
+                    + act_chunks[:, 3 : L - k_m + 3]
+                )
+                ac_hat = self.midm_fc2(nn.silu(self.midm_fc1(mx.concatenate([e_raw[:, : L - k_m], e_raw[:, k_m:]], axis=-1))))
+                ac_var = mx.maximum(mx.mean(a_cum * a_cum), 1e-4)
+                idm_l = idm_l + mx.mean((ac_hat - a_cum) ** 2) / ac_var
+            total_pred_loss = total_pred_loss + float(idm_weight) * idm_l
+
+        if ac_weight > 0.0 and B >= 2:
+            b_prev_seq = mx.stop_gradient(mx.stack(b_list[:-1], axis=1))  # (B, L-1, S)
+            z_prev_seq = mx.stop_gradient(mx.stack(z_list[:-1], axis=1))  # (B, L-1, F)
+            k_cf = min(5, B - 1)
+            a_all = mx.stack([act_chunks] + [mx.roll(act_chunks, shift=k, axis=0) for k in range(1, k_cf + 1)], axis=0)
+            b_exp = mx.broadcast_to(b_prev_seq[None], (k_cf + 1, B, L - 1, S))
+            z_exp = mx.broadcast_to(z_prev_seq[None], (k_cf + 1, B, L - 1, self.fiber_dim))
+            n_all = (k_cf + 1) * B * (L - 1)
+            if self.use_sphere:
+                T_all = self.action_transitions(a_all)
+                bp_all = mx.matmul(b_exp.reshape(n_all, 1, S), T_all.reshape(n_all, S, S))[:, 0, :]
+                bp_all = bp_all / mx.maximum(mx.sum(bp_all, axis=-1, keepdims=True), 1e-12)
+            else:
+                bp_all = b_exp.reshape(n_all, S)
+            zp_all = self._fiber_predict(z_exp.reshape(n_all, self.fiber_dim), b_exp.reshape(n_all, S), a_all.reshape(n_all, self.act_dim))
+            eh_cf = self._fiber_readout(zp_all, bp_all).reshape(k_cf + 1, B, L - 1, d)
+            logits_cf = kap * mx.sum(eh_cf * e_raw[None, :, 1:, :], axis=-1)
+            ac_loss = -mx.mean(logits_cf[0] - mx.logsumexp(logits_cf, axis=0) + math.log(float(k_cf + 1)))
+            total_pred_loss = total_pred_loss + float(ac_weight) * ac_loss
+
         p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
         ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
 
         if return_states:
-            return total_pred_loss, ent_usage, e_chunks, mx.stack(b_list, axis=1), mx.stack(z_list, axis=1)
-        return total_pred_loss, ent_usage, e_chunks
+            return total_pred_loss, ent_usage, e_raw, mx.stack(b_list, axis=1), mx.stack(z_list, axis=1)
+        return total_pred_loss, ent_usage, e_raw
 
     def imagine_k_steps(self, b_start, z_start, a_future):
         """Pure open-loop (g=0) continuous-action rollout on Delta^{S-1} x R^{fiber_dim}.

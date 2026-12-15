@@ -813,6 +813,53 @@ def test_parallel_hmm_scan_and_factored_adaptive_bundle():
     print("[PASS] O(log L) parallel HMM scan (exact parity) & FactoredAdaptiveBundleJEPA (act_dim=14, K=8 slot gate, kappa_k, sigma_t)")
 
 
+def test_causal_decoupled_encoder_and_zero_align_leak():
+    """Verify (1) sg_dyn alignment leaks ZERO gradient into encoder, and (2) Causal-Decoupled IDM+AC-CMI."""
+    import adaptive_bundle_jepa as abj
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(61)
+    rng = np.random.default_rng(61)
+    B, L, H, W, C = 3, 7, 16, 16, 3
+    imgs = mx.array(rng.uniform(0.0, 1.0, size=(B, L, H, W, C)).astype(np.float32))
+    imgs_const = mx.full((B, L, H, W, C), 0.37, dtype=mx.float32)
+    acts = mx.array(rng.uniform(-0.3, 0.3, size=(B, L - 1, 2)).astype(np.float32))
+
+    # 1. Zero encoder gradient leak from align_weight on FiberSBJEPA (no-sphere)!
+    fib_ns = vsj.FiberSBJEPA(
+        img_size=16, emb_dim=8, fiber_dim=8, act_dim=2, n_states=8, n_basis=4,
+        init_identity=True, use_sphere=False, seed=61,
+    )
+    g0 = nn.value_and_grad(fib_ns, lambda mod: mod.forward_filter(imgs, acts, align_weight=0.0)[0])(fib_ns)[1]
+    g1 = nn.value_and_grad(fib_ns, lambda mod: mod.forward_filter(imgs, acts, align_weight=2.0)[0])(fib_ns)[1]
+    mx.eval(g0, g1)
+    enc_diff = float(mx.max(mx.abs(g1["enc"]["conv1"]["weight"] - g0["enc"]["conv1"]["weight"])).item())
+    dyn_diff = float(mx.max(mx.abs(g1["dyn_fc2"]["weight"] - g0["dyn_fc2"]["weight"])).item())
+    assert enc_diff < 1e-6, f"align_weight leaked gradient into encoder: max diff={enc_diff}"
+    assert dyn_diff > 1e-5, f"align_weight failed to train dynamics: max diff={dyn_diff}"
+
+    # 2. Causal-Decoupled FiberSBJEPA & AdaptiveBundleSBJEPA: AC-CMI collapse immunity + full causal grads!
+    for name, mod in [
+        ("FiberSBJEPA(causal)", vsj.FiberSBJEPA(img_size=16, emb_dim=8, fiber_dim=8, act_dim=2, n_states=8, n_basis=4, init_identity=True, causal_enc=True, seed=61)),
+        ("AdaptiveBundle(causal)", abj.AdaptiveBundleSBJEPA(img_size=16, emb_dim=8, tangent_dim=4, act_dim=2, n_states=8, n_basis=4, causal_enc=True, seed=61)),
+    ]:
+        # With idm_weight=0, ac_weight=1: collapsed input still has loss == 0.0 (within Metal fp32 tol)!
+        lc, _, _ = mod.forward_filter(imgs_const, acts, align_weight=0.2, idm_weight=0.0, ac_weight=1.0)
+        # With idm_weight=1, ac_weight=1: all heads (enc, obs_fc, basis_param, idm_fc, midm_fc) get nonzero grads!
+        loss_v, grads_v = nn.value_and_grad(
+            mod, lambda m: m.forward_filter(imgs, acts, rollout_steps=2, align_weight=0.2, idm_weight=1.0, ac_weight=1.0)[0]
+        )(mod)
+        mx.eval(lc, loss_v, grads_v)
+        assert abs(float(lc.item())) < 2.5e-3, f"{name} AC-CMI collapse loss={float(lc.item())}"
+        assert math.isfinite(float(loss_v.item()))
+        assert float(mx.sum(mx.abs(grads_v["enc"]["conv1"]["weight"])).item()) > 0.0, f"{name} zero enc grad"
+        assert float(mx.sum(mx.abs(grads_v["obs_fc2"]["weight"])).item()) > 0.0, f"{name} zero obs_fc grad"
+        assert float(mx.sum(mx.abs(grads_v["basis_param"])).item()) > 0.0, f"{name} zero sphere grad"
+        assert float(mx.sum(mx.abs(grads_v["idm_fc2"]["weight"])).item()) > 0.0, f"{name} zero idm grad"
+        assert float(mx.sum(mx.abs(grads_v["midm_fc2"]["weight"])).item()) > 0.0, f"{name} zero midm grad"
+    print("[PASS] Zero align_weight encoder leak & Causal-Decoupled (sg passive + IDM(1+4) + AC-CMI) on Fiber & AdaptiveBundle")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -830,4 +877,5 @@ if __name__ == "__main__":
     test_lewm_sigreg_and_64x64_envs()
     test_adaptive_bundle_parallel_transport_adapt_and_bellman()
     test_parallel_hmm_scan_and_factored_adaptive_bundle()
+    test_causal_decoupled_encoder_and_zero_align_leak()
     print("\nALL SPHERE & JEPA TESTS PASSED")
