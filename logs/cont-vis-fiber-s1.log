@@ -1,0 +1,69 @@
+Continuous 2D Aliased Visual Arena ([0, 4]^2, aliased core=28.6% of test frames)
+  Continuous actions: a_t in [-0.40, 0.40]^2 | Raw RGB: 16x16x3 + lighting + 2 moving distractors
+  rollout_steps=6, n_states=96, n_basis=12 | ZERO discrete labels/actions!
+
+[1/7] Training Pixel-Recon GRU (Cont-Act, Conv2d + GRU + ConvTranspose2d)...
+    step  150/900: mse=0.0669 (1.5s)
+    step  300/900: mse=0.0535 (3.0s)
+    step  450/900: mse=0.0476 (4.5s)
+    step  600/900: mse=0.0450 (6.0s)
+    step  750/900: mse=0.0438 (7.5s)
+    step  900/900: mse=0.0412 (9.0s)
+[2/7] Training Visual Flat JEPA (Cont-Act, no memory)...
+    step  150/900: pmi=0.008 bits (0.2s)
+    step  300/900: pmi=2.657 bits (0.4s)
+    step  450/900: pmi=3.263 bits (0.6s)
+    step  600/900: pmi=3.521 bits (0.8s)
+    step  750/900: pmi=3.635 bits (1.0s)
+    step  900/900: pmi=3.841 bits (1.2s)
+[3/7] Training Visual GRU-JEPA (Cont-Act, H=96, stable rollout=0)...
+    step  150/900: pmi=1.572 bits (0.4s)
+    step  300/900: pmi=3.062 bits (0.8s)
+    step  450/900: pmi=3.645 bits (1.2s)
+    step  600/900: pmi=3.817 bits (1.6s)
+    step  750/900: pmi=3.912 bits (1.9s)
+    step  900/900: pmi=4.113 bits (2.3s)
+[4/7] Training Visual Softmax (Cont-Act, S=96, M=12, rollout=6)...
+    step  150/900: pmi=2.466 bits, H=4.02 (1.1s)
+    step  300/900: pmi=2.849 bits, H=4.16 (2.1s)
+    step  450/900: pmi=3.151 bits, H=4.20 (3.2s)
+    step  600/900: pmi=3.179 bits, H=4.17 (4.3s)
+    step  750/900: pmi=3.053 bits, H=4.06 (5.3s)
+    step  900/900: pmi=3.271 bits, H=4.15 (6.4s)
+[5/7] Training Visual SB-JEPA (Cont-Act, S=96, M=12, Sphere + rollout)...
+    step  150/900: pmi=2.811 bits, H=4.37 (1.1s)
+    step  300/900: pmi=3.188 bits, H=4.37 (2.2s)
+    step  450/900: pmi=3.473 bits, H=4.40 (3.3s)
+    step  600/900: pmi=3.411 bits, H=4.32 (4.4s)
+    step  750/900: pmi=3.386 bits, H=4.33 (5.4s)
+    step  900/900: pmi=3.505 bits, H=4.33 (6.5s)
+[6/7] Training Factored Visual SB-JEPA (K=2, S=48 -> 2,304 states, M=12, Sphere + rollout)...
+    step  150/900: joint_pmi=2.951 bits, H=3.64 (0.7s)
+    step  300/900: joint_pmi=3.544 bits, H=3.63 (1.4s)
+    step  450/900: joint_pmi=3.891 bits, H=3.64 (2.1s)
+    step  600/900: joint_pmi=3.825 bits, H=3.62 (2.7s)
+    step  750/900: joint_pmi=3.867 bits, H=3.53 (3.4s)
+    step  900/900: joint_pmi=3.927 bits, H=3.52 (4.1s)
+[7/7] Training Unified Fiber SB-JEPA (S=64 sphere + 32D Kalman fiber, rollout=6, UNIFIED)...
+    step  150/900: pmi=2.225 bits, H=3.90 (1.3s)
+    step  300/900: pmi=3.173 bits, H=3.99 (2.6s)
+    step  450/900: pmi=3.484 bits, H=4.02 (4.0s)
+    step  600/900: pmi=3.503 bits, H=4.01 (5.3s)
+    step  750/900: pmi=3.506 bits, H=3.62 (6.6s)
+    step  900/900: pmi=3.572 bits, H=3.20 (7.9s)
+
+============================================================================================================================
+Arm                |  PosR2 | PosErr |  IntR2 | IntErr | NuisR2 |   Im@1 |   Im@5 |  Im@10 |  Nav% | States |  Time
+----------------------------------------------------------------------------------------------------------------------------
+Pixel-Recon GRU    |  96.5% |  0.227 |  82.4% |  0.264 |  0.013 |  96.0% |  91.7% |  86.8% |   77% |      0 |  9.0s
+Visual Flat JEPA   |  78.0% |  0.597 | -16.3% |  0.718 |  0.002 |  55.0% |  -0.6% | -23.1% |   67% |      0 |  1.2s
+Visual GRU-JEPA    |  97.2% |  0.203 |  89.2% |  0.208 |  0.000 |  95.2% |  92.8% |  88.8% |   83% |      0 |  2.3s
+Visual Softmax     |  88.6% |  0.399 |  33.8% |  0.526 |  0.000 |  88.7% |  83.6% |  80.5% |   60% |     89 |  6.4s
+Visual SB-JEPA     |  90.4% |  0.354 |  40.7% |  0.488 |  0.000 |  88.7% |  83.0% |  76.7% |   80% |     94 |  6.5s
+Factored SB (K=2)  |  94.0% |  0.277 |  71.3% |  0.329 |  0.000 |  92.2% |  88.6% |  85.5% |   83% |     96 |  4.1s
+Fiber SB-JEPA      |  99.1% |  0.111 |  94.6% |  0.144 |  0.000 |  98.6% |  96.9% |  95.4% |   80% |     47 |  7.9s
+============================================================================================================================
+Saved summary & figures to results/cont-vis-fiber-s1/
+real 43,11
+user 22,88
+sys 7,95
