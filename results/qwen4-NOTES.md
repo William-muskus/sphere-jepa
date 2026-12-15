@@ -57,3 +57,29 @@ The sync-floor hypothesis largely holds for Part B/D:
 - linear_attn barely changed (0.281 -> 0.258 ms x 30 = 69% of decode): its cost is real.
 - Part D: top-1 vs top-8 routed is now 1.54x (was 1.06x); rank-64 bypass still slower (0.82x).
 - Part E: k=16 gives 1.97 ms/tok, 5.52x vs batch-1 (k=1 uses the fused batch_invariant_decode path, k>=2 the normal path).
+
+## 4. Parity re-run at cfdc428 (`qwen4-wikitext-v3`): PASS for the scoring path
+
+Same 16 taps as v2 (`--layers 0-3,36-39`), 6.5 min, log line `BaseCache=mlx.core.float32` (w_bar now off on this model).
+Against the original `qwen4-wikitext` run, 320 matched entries:
+
+| subset | n | dKL p5 / p50 / p95 | max abs dKL | exactly equal | max abs dNLL |
+|---|---|---|---|---|---|
+| linear_attn + self_attn | 160 | 0 / 0 / 0 | 0 | 100% | 0 |
+| zero/mean on those taps | 16 | 0 / 0 / 0 | 0 | 100% | 0 |
+| mlp_routed | 160 | -0.0055 / +0.00002 / +0.0052 | 0.0110 | 0% | 0.023 |
+
+- The +0.009 bias is gone; attention and DeltaNet taps are bit-exact with the old code.
+- mlp_routed differences are zero-mean, as expected from be67bfd's switch to Qwen4's `_shared_expert_scale`.
+  Note the size: a last-bits change to the shared-expert gate moves per-tap KL by up to 0.011 and NLL by up to 0.023,
+  about the size of the budget. Not verified separately (would need an old-gate run on the new scoring path).
+- `qwen4-code` (be67bfd) still carries the +0.009 bias; re-run it on cfdc428 before comparing domains.
+
+## 5. Tests on the Mac Studio: 17/17 on CPU, 12/17 on the Metal GPU
+
+`mx.set_default_device(mx.cpu)` then pytest: 17 passed. Default (GPU) device: 5 fail:
+- `test_qwen4_mlx_vlm_compat`, `test_fused_kl_suffix_and_defer_parity`: assert `bc.use_wbar is True`, but on GPU the new
+  cfdc428 probe disables w_bar for the tiny model, as it now does on the real one.
+- `test_centered_rrr_nesting` (proc4 r2_emp vs r2_fit off by 1.6e-3, tol 1e-3), `test_plato_ab_invariants`
+  (scale 3.5039 vs 3.5, tol 1e-3), `test_sphere_and_jepa::test_supply_guard_frozen_rms_and_hinge` (pr 0.025 vs tol 0.01):
+  float32 tolerance misses on GPU.
