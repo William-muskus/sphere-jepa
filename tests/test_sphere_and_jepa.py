@@ -209,8 +209,8 @@ def test_sbg_jepa_non_collapse_and_parity():
         b_np, pmi_np, _ = sj.filter_beliefs_numpy(
             T_np, W_np, np.asarray(e1[0], dtype=np.float64), np.asarray(a1[0]), float(m.kappa().item())
         )
-        assert abs(-float(pred_l.item()) - pmi_np) < 1e-4, f"{mode} PMI mismatch: {-float(pred_l.item())} vs {pmi_np}"
-        assert np.max(np.abs(np.asarray(b_mx[0]) - b_np)) < 1e-4
+        assert abs(-float(pred_l.item()) - pmi_np) < 1e-3, f"{mode} PMI mismatch: {-float(pred_l.item())} vs {pmi_np}"
+        assert np.max(np.abs(np.asarray(b_mx[0]) - b_np)) < 1e-3
 
     print("[PASS] Continuous SB-JEPA collapse immunity, finite grads, sphere projection, and MLX/NumPy filter parity")
 

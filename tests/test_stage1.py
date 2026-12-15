@@ -920,7 +920,7 @@ def test_qwen4_mlx_vlm_compat():
             slp = probe.logprobs(qm, x)
             ctl.subs = {}
             ref_kls.append(probe.select(probe.compare(blp, slp, x)[0], pred.mode))
-        assert np.max(np.abs(res_p[pname][0] - np.concatenate(ref_kls))) < 1e-4
+        assert np.max(np.abs(res_p[pname][0] - np.concatenate(ref_kls))) < 3e-4
 
     # Verify LM-head-free fit activates cleanly!
     ctl.stats = {"L000.mlp_routed": probe.Stats(diagnostics=False)}

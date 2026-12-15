@@ -128,12 +128,19 @@ class FactoredSphericalBeliefJEPA(nn.Module):
             self.gate_w2 = mx.array(
                 rng.normal(scale=0.1 / math.sqrt(gate_h), size=(n_factors, gate_h, n_modes)).astype(np.float32)
             )
-            # Initialize near uniform across modes (sphere: 2/sqrt(R); softmax: 0).
+            # Default-Autonomous prior (p0=0.90 on autonomous mode 0, 0.10/(R-1) on
+            # sparse interaction modes). On the Fisher-Rao sphere, small interaction
+            # modes revive in O(log(1/p)) ONLY for genuinely coupled factors while
+            # autonomous factors (Pose, Beacon) stay unfragmented!
+            p_def = 0.90
+            p_int = (1.0 - p_def) / max(n_modes - 1, 1)
+            p_init = np.array([p_def] + [p_int] * (n_modes - 1), dtype=np.float32)
             if trans_mode == "sphere":
-                b2 = np.full((n_factors, n_modes), 2.0 / math.sqrt(n_modes), dtype=np.float32)
+                b2_row = 2.0 * np.sqrt(p_init)
             else:
-                b2 = np.zeros((n_factors, n_modes), dtype=np.float32)
-            self.gate_b2 = mx.array(b2)
+                b2_row = np.log(p_init)
+                b2_row = b2_row - b2_row.mean()
+            self.gate_b2 = mx.array(np.tile(b2_row[None, :], (n_factors, 1)).astype(np.float32))
 
     def encode(self, x):
         """Map (..., D) -> (..., K, d_k) unit-norm factor embeddings."""
@@ -205,7 +212,7 @@ class FactoredSphericalBeliefJEPA(nn.Module):
         ref_log_r = ref_scores - log_z  # (K, N_ref, S)
         return mx.transpose(log_r, (1, 0, 2)).reshape(B, L, K, self.n_states), log_r, ref_log_r
 
-    def forward_filter(self, x_chunks, act_chunks, ref_e=None, return_beliefs=False):
+    def forward_filter(self, x_chunks, act_chunks, ref_e=None, return_beliefs=False, return_gate_activity=False):
         """Run exact factored Bayes filtering + exact Joint Compositional InfoNCE in O(K M N S).
 
         Returns:
@@ -213,7 +220,8 @@ class FactoredSphericalBeliefJEPA(nn.Module):
                           strictly penalizes redundant/copied factors!).
           ent_usage:      Mean per-factor marginal belief entropy for entropic consolidation.
           e_chunks:       (B, L, K, d_k) factor embeddings.
-          beliefs:        Optional (B, L, K, S) posterior factor beliefs.
+          beliefs:        Optional (B, L, K, S) posterior factor beliefs (if return_beliefs).
+          gate_activity:  Optional (K,) mean non-default mode mass per factor (if return_gate_activity).
         """
         e_chunks = self.encode(x_chunks)  # (B, L, K, d_k)
         B, L, K, d_k = e_chunks.shape
@@ -232,12 +240,15 @@ class FactoredSphericalBeliefJEPA(nn.Module):
         b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)  # (B, K, S)
 
         usage = mx.sum(b, axis=0)  # (K, S)
+        interact_sum = mx.zeros((K,), dtype=mx.float32)
         pred_beliefs = []
         belief_list = [b] if return_beliefs else None
 
         for t in range(L - 1):
             oh_at = oh_a[:, t, :]  # (B, A)
             c_t = self._mode_weights(b, oh_at)  # (B, K, R)
+            if R > 1:
+                interact_sum = interact_sum + mx.mean(mx.sum(c_t[:, :, 1:], axis=-1), axis=0)
 
             # Single batched GEMM over K factors: (K, B, S) @ (K, S, R*A*S) -> (K, B, R, A, S)
             b_kb = mx.transpose(b, (1, 0, 2))  # (K, B, S)
@@ -297,10 +308,14 @@ class FactoredSphericalBeliefJEPA(nn.Module):
         # Mean marginal factor belief entropy H(p_bar^{(k)}) for entropic consolidation.
         p_bar = usage / mx.maximum(mx.sum(usage, axis=-1, keepdims=True), 1e-12)  # (K, S)
         ent_usage = -mx.mean(mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)), axis=-1))
+        gate_activity = interact_sum / max(L - 1, 1)  # (K,) mean non-default mode mass per factor
 
+        out = (joint_nce_loss, ent_usage, e_chunks)
         if return_beliefs:
-            return joint_nce_loss, ent_usage, e_chunks, mx.stack(belief_list, axis=1)
-        return joint_nce_loss, ent_usage, e_chunks
+            out = out + (mx.stack(belief_list, axis=1),)
+        if return_gate_activity:
+            out = out + (gate_activity,)
+        return out
 
     @staticmethod
     def cross_factor_cov_loss(e_chunks):
