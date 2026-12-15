@@ -471,6 +471,64 @@ def test_continuous_action_visual_sbg_jepa():
     print("[PASS] Continuous-Action Visual SB-JEPA (amplitude-basis T(a), collapse immunity, rollout grads, MPC imagine)")
 
 
+def test_visual_factored_and_cont_factored_sbg_jepa():
+    """Verify VisualFactoredSBJEPA (raw RGB compositional) and FactoredContinuousActionVisualSBJEPA (K=2)."""
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(31)
+    rng = np.random.default_rng(31)
+    B, L, H, W, C = 2, 8, 16, 16, 3
+    imgs_const = mx.full((B, L, H, W, C), 0.35, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B, L, H, W, C)).astype(np.float32))
+
+    # 1. VisualFactoredSBJEPA (raw RGB -> K coupled spheres + rollout + exact O(S^K) InfoNCE)
+    d_acts = mx.array(rng.integers(0, 3, size=(B, L - 1), dtype=np.int32))
+    vf = vsj.VisualFactoredSBJEPA(
+        img_size=H, in_channels=C, n_factors=3, n_states=8, factor_dim=4,
+        n_actions=3, n_modes=2, trans_mode="sphere", seed=31,
+    )
+    lc, _, _ = vf.forward_filter(imgs_const, d_acts, rollout_steps=3)
+    mx.eval(lc)
+    assert abs(float(lc.item())) < 1e-4, f"VisualFactoredSBJEPA collapse loss={float(lc.item())}"
+
+    (lv, ent_v), gv = nn.value_and_grad(
+        vf, lambda mod: mod.forward_filter(imgs_var, d_acts, rollout_steps=3)[:2]
+    )(vf)
+    mx.eval(lv, ent_v, gv)
+    assert math.isfinite(float(lv.item()))
+    assert float(mx.sum(mx.abs(gv["core"]["trans_param"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(gv["core"]["gate_w1"])).item()) > 0.0
+    vf.project_params()
+    _, _, _, bf = vf.forward_filter(imgs_var, d_acts, return_beliefs=True)
+    bf_roll = vf.imagine_k_steps(bf[:, 0], d_acts[:, :3])
+    mx.eval(bf_roll)
+    assert bf_roll.shape == (B, 3, 3, 8)
+    assert np.allclose(np.asarray(mx.sum(bf_roll, axis=-1)), 1.0, atol=1e-4)
+
+    # 2. FactoredContinuousActionVisualSBJEPA (K=2 continuous-action spheres, S^2 resolution in O(2*S))
+    c_acts = mx.array(rng.uniform(-0.4, 0.4, size=(B, L - 1, 2)).astype(np.float32))
+    fc = vsj.FactoredContinuousActionVisualSBJEPA(
+        img_size=H, in_channels=C, n_factors=2, n_states=10, factor_dim=4,
+        act_dim=2, n_basis=6, trans_mode="sphere", seed=31,
+    )
+    T_fc = fc.action_transitions(c_acts)
+    lc2, _, _ = fc.forward_filter(imgs_const, c_acts, rollout_steps=3)
+    (lv2, ent2), gv2 = nn.value_and_grad(
+        fc, lambda mod: mod.forward_filter(imgs_var, c_acts, rollout_steps=3)[:2]
+    )(fc)
+    _, _, _, bc = fc.forward_filter(imgs_var, c_acts, return_beliefs=True)
+    bc_roll = fc.imagine_k_steps(bc[:, 0], c_acts[:, :4])
+    mx.eval(T_fc, lc2, lv2, ent2, gv2, bc_roll)
+    assert T_fc.shape == (B, L - 1, 2, 10, 10)
+    assert np.allclose(np.asarray(mx.sum(T_fc, axis=-1)), 1.0, atol=1e-4)
+    assert abs(float(lc2.item())) < 1e-4, f"FactoredContVisualSBJEPA collapse loss={float(lc2.item())}"
+    assert math.isfinite(float(lv2.item()))
+    assert float(mx.sum(mx.abs(gv2["basis_param"])).item()) > 0.0
+    assert bc_roll.shape == (B, 4, 2, 10)
+    assert np.allclose(np.asarray(mx.sum(bc_roll, axis=-1)), 1.0, atol=1e-4)
+    print("[PASS] VisualFactoredSBJEPA & FactoredContinuousActionVisualSBJEPA (collapse immunity, rollout grads & simplex)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -483,4 +541,5 @@ if __name__ == "__main__":
     test_visual_sbg_jepa_pixels_and_grads()
     test_open_loop_rollout_training_fsb_and_gru()
     test_continuous_action_visual_sbg_jepa()
+    test_visual_factored_and_cont_factored_sbg_jepa()
     print("\nALL SPHERE & JEPA TESTS PASSED")

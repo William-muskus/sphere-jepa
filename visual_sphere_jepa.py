@@ -34,25 +34,26 @@ def _l2_normalize(x, eps=1e-8):
 
 
 class PixelConvEncoder(nn.Module):
-    """Lightweight pure-pixel NHWC CNN mapping (..., 16, 16, 3) -> S^{emb_dim-1}."""
+    """Lightweight pure-pixel NHWC CNN mapping (..., 16, 16, 3) -> R^{emb_dim} (or S^{emb_dim-1})."""
 
-    def __init__(self, emb_dim=16, img_size=16, in_channels=3):
+    def __init__(self, emb_dim=16, img_size=16, in_channels=3, hidden_dim=64, normalize=True):
         super().__init__()
         self.emb_dim = int(emb_dim)
         self.img_size = int(img_size)
         self.in_channels = int(in_channels)
-        # 16x16x3 -> 8x8x24 -> 4x4x48 -> global + spatial summary -> emb_dim
+        self.normalize = bool(normalize)
+        # 16x16x3 -> 8x8x24 -> 4x4x48 -> 2x2x48 -> hidden_dim -> emb_dim
         self.conv1 = nn.Conv2d(in_channels, 24, kernel_size=3, stride=2, padding=1)
         self.conv2 = nn.Conv2d(24, 48, kernel_size=3, stride=2, padding=1)
         self.conv3 = nn.Conv2d(48, 48, kernel_size=3, stride=2, padding=1)
         grid = max(img_size // 8, 1)
         flat_dim = grid * grid * 48
         self.ln = nn.LayerNorm(flat_dim)
-        self.fc1 = nn.Linear(flat_dim, 64)
-        self.fc2 = nn.Linear(64, emb_dim)
+        self.fc1 = nn.Linear(flat_dim, int(hidden_dim))
+        self.fc2 = nn.Linear(int(hidden_dim), emb_dim)
 
     def __call__(self, imgs):
-        """imgs: (..., H, W, C) float32 -> (..., emb_dim) unit-norm embeddings."""
+        """imgs: (..., H, W, C) float32 -> (..., emb_dim)."""
         lead = imgs.shape[:-3]
         H, W, C = imgs.shape[-3], imgs.shape[-2], imgs.shape[-1]
         x = imgs.reshape(-1, H, W, C)
@@ -61,8 +62,10 @@ class PixelConvEncoder(nn.Module):
         x = nn.silu(self.conv3(x))
         x = x.reshape(x.shape[0], -1)
         x = nn.silu(self.fc1(self.ln(x)))
-        e = _l2_normalize(self.fc2(x))
-        return e.reshape(lead + (self.emb_dim,))
+        out = self.fc2(x)
+        if self.normalize:
+            out = _l2_normalize(out)
+        return out.reshape(lead + (self.emb_dim,))
 
 
 class PixelConvDecoder(nn.Module):
@@ -682,4 +685,369 @@ class VisualContPixelReconGRU(nn.Module):
         if return_hidden:
             return mx.stack(preds, axis=1), mx.stack(h_list, axis=1)
         return mx.stack(preds, axis=1)
+
+
+# ========================================= Compositional Raw-RGB Visual FSB-JEPA
+
+
+class VisualFactoredSBJEPA(nn.Module):
+    """End-to-end Raw-RGB-Pixel -> Coupled Factored Spherical Belief-JEPA (Visual FSB-JEPA).
+
+    Fuses a pure-pixel NHWC Conv2d trunk with FactoredSphericalBeliefJEPA:
+      - Input: ONLY raw (B, L, H, W, 3) RGB frames + discrete actions (zero text,
+        zero bounding boxes, zero factor labels, zero pixel decoder!).
+      - Capacity: S^K joint visual states (e.g., 64^5 = 1.07B) evaluated with
+        EXACT O(S^K) compositional InfoNCE in O(K*M*N*S) via the distributive law!
+      - Default-autonomous sparse spherical cross-factor gates + open-loop rollout.
+    """
+
+    def __init__(
+        self,
+        img_size=16,
+        in_channels=3,
+        n_factors=5,
+        n_states=64,
+        factor_dim=8,
+        n_actions=3,
+        n_modes=4,
+        trans_mode="sphere",
+        kappa=6.0,
+        tau=2.5,
+        enc_hidden=96,
+        seed=0,
+    ):
+        super().__init__()
+        from factored_spherical_jepa import FactoredSphericalBeliefJEPA
+
+        self.core = FactoredSphericalBeliefJEPA(
+            obs_dim=4,  # placeholder replaced immediately by PixelConvEncoder below
+            n_factors=n_factors,
+            n_states=n_states,
+            factor_dim=factor_dim,
+            n_actions=n_actions,
+            n_modes=n_modes,
+            trans_mode=trans_mode,
+            kappa=kappa,
+            tau=tau,
+            seed=seed,
+        )
+        # Replace vector MLP encoder with pure-pixel NHWC Conv2d trunk (zero unused params).
+        self.core.enc = PixelConvEncoder(
+            emb_dim=n_factors * factor_dim,
+            img_size=img_size,
+            in_channels=in_channels,
+            hidden_dim=enc_hidden,
+            normalize=False,
+        )
+        self.img_size = int(img_size)
+        self.in_channels = int(in_channels)
+        self.n_factors = int(n_factors)
+        self.n_states = int(n_states)
+        self.factor_dim = int(factor_dim)
+        self.n_actions = int(n_actions)
+        self.n_modes = int(n_modes)
+        self.trans_mode = trans_mode
+        self._fixed_kappa = float(kappa)
+
+    def encode(self, imgs):
+        """imgs: (..., H, W, C) -> (..., K, d_k) per-factor unit-norm embeddings."""
+        lead = imgs.shape[:-3]
+        raw = self.core.enc(imgs)
+        return _l2_normalize(raw.reshape(lead + (self.n_factors, self.factor_dim)))
+
+    def project_params(self):
+        self.core.project_params()
+
+    def forward_filter(
+        self,
+        img_chunks,
+        act_chunks,
+        ref_e=None,
+        return_beliefs=False,
+        return_gate_activity=False,
+        rollout_steps=0,
+    ):
+        # Temporarily delegate encoding through PixelConvEncoder -> (B, L, K, d_k)
+        # by calling core's encode on imgs? Core's encode expects x.shape[:-1];
+        # override cleanly via a lightweight helper that mirrors core.forward_filter.
+        core = self.core
+        e_chunks = self.encode(img_chunks)  # (B, L, K, d_k)
+        B, L, K, _ = e_chunks.shape
+        S, A, R = core.n_states, core.n_actions, core.n_modes
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        roll_start = (L - 1) - roll_h
+
+        log_r, log_r_kns, bank_scores_k = core._per_factor_log_density_ratios(e_chunks, ref_e=ref_e)
+        T = core.transition_probs()
+        T_flat = mx.transpose(T, (0, 3, 1, 2, 4)).reshape(K, S, R * A * S)
+        oh_a = mx.eye(A, dtype=mx.float32)[act_chunks]
+
+        lr0 = log_r[:, 0, :, :]
+        m0 = mx.max(lr0, axis=-1, keepdims=True)
+        r0 = mx.exp(lr0 - m0)
+        b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)
+
+        usage = mx.sum(b, axis=0)
+        interact_sum = mx.zeros((K,), dtype=mx.float32)
+        pred_beliefs = []
+        belief_list = [b] if return_beliefs else None
+
+        for t in range(L - 1):
+            oh_at = oh_a[:, t, :]
+            c_t = core._mode_weights(b, oh_at)
+            if R > 1:
+                interact_sum = interact_sum + mx.mean(mx.sum(c_t[:, :, 1:], axis=-1), axis=0)
+
+            b_kb = mx.transpose(b, (1, 0, 2))
+            all_next = mx.matmul(b_kb, T_flat).reshape(K, B, R, A, S)
+            all_next = mx.transpose(all_next, (1, 0, 2, 3, 4))
+            act_next = mx.sum(all_next * oh_at[:, None, None, :, None], axis=3)
+            b_pred = mx.sum(act_next * c_t[:, :, :, None], axis=2)
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+            pred_beliefs.append(b_pred)
+
+            if t < roll_start:
+                lrt = log_r[:, t + 1, :, :]
+                mt = mx.max(lrt, axis=-1, keepdims=True)
+                rt = mx.exp(lrt - mt)
+                unnorm = b_pred * rt
+                b = unnorm / mx.maximum(mx.sum(unnorm, axis=-1, keepdims=True), 1e-12)
+            else:
+                b = b_pred
+            usage = usage + mx.sum(b, axis=0)
+            if return_beliefs:
+                belief_list.append(b)
+
+        b_pred_all = mx.stack(pred_beliefs, axis=1)
+        M = B * (L - 1)
+        bp_k = mx.transpose(b_pred_all.reshape(M, K, S), (1, 0, 2))
+
+        if ref_e is None:
+            pos_idx = (mx.arange(B, dtype=mx.int32)[:, None] * L + mx.arange(1, L, dtype=mx.int32)[None, :]).reshape(M)
+        else:
+            pos_idx = None
+
+        s_max = mx.max(bank_scores_k, axis=-1, keepdims=True)
+        exp_bank = mx.exp(bank_scores_k - s_max)
+        mix_k = mx.matmul(bp_k, mx.transpose(exp_bank, (0, 2, 1)))
+        log_p_joint = mx.sum(mx.transpose(s_max, (0, 2, 1)) + mx.log(mx.maximum(mix_k, 1e-12)), axis=0)
+
+        N_bank = float(bank_scores_k.shape[1])
+        log_z_joint = mx.logsumexp(log_p_joint, axis=-1) - math.log(max(N_bank, 1.0))
+
+        if pos_idx is not None:
+            pos_log_p = mx.take_along_axis(log_p_joint, pos_idx[:, None], axis=-1)[:, 0]
+        else:
+            pos_scores_k = log_r_kns.reshape(K, B, L, S)[:, :, 1:, :].reshape(K, M, S)
+            ps_max = mx.max(pos_scores_k, axis=-1, keepdims=True)
+            pos_mix = mx.sum(bp_k * mx.exp(pos_scores_k - ps_max), axis=-1)
+            pos_log_p = mx.sum(ps_max[:, :, 0] + mx.log(mx.maximum(pos_mix, 1e-12)), axis=0)
+
+        joint_nce_loss = -mx.mean(pos_log_p - log_z_joint)
+        p_bar = usage / mx.maximum(mx.sum(usage, axis=-1, keepdims=True), 1e-12)
+        ent_usage = -mx.mean(mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)), axis=-1))
+        gate_activity = interact_sum / max(L - 1, 1)
+
+        out = (joint_nce_loss, ent_usage, e_chunks)
+        if return_beliefs:
+            out = out + (mx.stack(belief_list, axis=1),)
+        if return_gate_activity:
+            out = out + (gate_activity,)
+        return out
+
+    def imagine_k_steps(self, b_start, a_future):
+        return self.core.imagine_k_steps(b_start, a_future)
+
+
+# ========================================= Factored Continuous-Action Visual SB-JEPA
+
+
+class FactoredContinuousActionVisualSBJEPA(nn.Module):
+    """Factored K-sphere continuous-action visual SB-JEPA (S^K resolution in O(K*S)!).
+
+    Instead of tiling a continuous 2D manifold with 1 coarse sphere (S=96 -> ~10x10),
+    factors belief space into K continuous-action amplitude-basis spheres (e.g.
+    K=2, S=48 -> 48^2 = 2,304 effective spatial states in O(96) width!), trained
+    with exact O(S^K) distributive-law compositional InfoNCE and open-loop rollouts.
+    """
+
+    def __init__(
+        self,
+        img_size=16,
+        in_channels=3,
+        n_factors=2,
+        n_states=48,
+        factor_dim=8,
+        act_dim=2,
+        n_basis=12,
+        trans_mode="sphere",
+        kappa=8.0,
+        tau=2.5,
+        seed=0,
+    ):
+        super().__init__()
+        self.img_size = int(img_size)
+        self.in_channels = int(in_channels)
+        self.n_factors = int(n_factors)
+        self.n_states = int(n_states)
+        self.factor_dim = int(factor_dim)
+        self.act_dim = int(act_dim)
+        self.n_basis = int(n_basis)
+        self.trans_mode = trans_mode
+        self._fixed_kappa = float(kappa)
+
+        rng = np.random.default_rng(seed)
+        self.enc = PixelConvEncoder(
+            emb_dim=n_factors * factor_dim, img_size=img_size, in_channels=in_channels, normalize=False,
+        )
+        W0 = rng.normal(size=(n_factors, n_states, factor_dim)).astype(np.float32)
+        W0 /= np.linalg.norm(W0, axis=-1, keepdims=True) + 1e-8
+        self.prototypes = mx.array(W0)
+
+        self.act_fc1 = nn.Linear(act_dim, 32)
+        self.act_fc2 = nn.Linear(32, n_factors * n_basis)
+
+        alpha_dir = np.full(n_states, float(tau) / n_states, dtype=np.float64)
+        P0 = np.empty((n_factors, n_basis, n_states, n_states), dtype=np.float64)
+        for k in range(n_factors):
+            for m in range(n_basis):
+                for s in range(n_states):
+                    P0[k, m, s] = rng.dirichlet(alpha_dir)
+
+        if trans_mode == "sphere":
+            u0 = 2.0 * np.sqrt(np.maximum(P0, 1e-12))
+            u0 /= np.sqrt(np.sum(u0 * u0, axis=-1, keepdims=True) + 1e-12)
+            self.basis_param = mx.array((2.0 * u0).astype(np.float32))
+        elif trans_mode == "softmax":
+            z0 = np.log(np.maximum(P0, 1e-12))
+            z0 -= z0.mean(axis=-1, keepdims=True)
+            self.basis_param = mx.array(z0.astype(np.float32))
+        else:
+            raise ValueError(f"unknown trans_mode: {trans_mode}")
+
+    def encode(self, imgs):
+        lead = imgs.shape[:-3]
+        raw = self.enc(imgs)
+        return _l2_normalize(raw.reshape(lead + (self.n_factors, self.factor_dim)))
+
+    def unit_prototypes(self):
+        return _l2_normalize(self.prototypes)  # (K, S, d_k)
+
+    def project_params(self):
+        if self.trans_mode == "sphere":
+            self.basis_param = project_to_sphere(self.basis_param, radius=2.0)
+        self.prototypes = _l2_normalize(self.prototypes)
+
+    def action_transitions(self, acts):
+        """Synthesize per-factor continuous-action transition matrices T(a) of shape (..., K, S, S)."""
+        lead = acts.shape[:-1]
+        K, M, S = self.n_factors, self.n_basis, self.n_states
+        a_flat = acts.reshape(-1, self.act_dim)
+        N = a_flat.shape[0]
+        logits = self.act_fc2(nn.silu(self.act_fc1(a_flat))).reshape(N, K, M)
+        alpha = mx.softmax(logits, axis=-1)  # (N, K, M)
+        # Batched over K: (K, N, M) @ (K, M, S*S) -> (K, N, S*S) -> (..., K, S, S)
+        alpha_k = mx.transpose(alpha, (1, 0, 2))
+        raw_k = mx.matmul(alpha_k, self.basis_param.reshape(K, M, S * S))
+        raw = mx.transpose(raw_k, (1, 0, 2)).reshape(lead + (K, S, S))
+        if self.trans_mode == "sphere":
+            u2 = raw * raw
+            return u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
+        return mx.softmax(raw, axis=-1)
+
+    def _per_factor_log_density_ratios(self, e_chunks, ref_e=None):
+        B, L, K, d_k = e_chunks.shape
+        W = self.unit_prototypes()
+        kap = self._fixed_kappa
+        e_k = mx.transpose(e_chunks.reshape(-1, K, d_k), (1, 0, 2))
+        scores = kap * mx.matmul(e_k, mx.transpose(W, (0, 2, 1)))
+        if ref_e is None:
+            ref_scores = scores
+        else:
+            ref_k = mx.transpose(ref_e.reshape(-1, K, d_k), (1, 0, 2))
+            ref_scores = kap * mx.matmul(ref_k, mx.transpose(W, (0, 2, 1)))
+        n_ref = float(ref_scores.shape[1])
+        log_z = mx.logsumexp(ref_scores, axis=1, keepdims=True) - math.log(max(n_ref, 1.0))
+        log_r = scores - log_z
+        ref_log_r = ref_scores - log_z
+        return mx.transpose(log_r, (1, 0, 2)).reshape(B, L, K, self.n_states), log_r, ref_log_r
+
+    def forward_filter(self, img_chunks, act_chunks, ref_e=None, return_beliefs=False, rollout_steps=0):
+        e_chunks = self.encode(img_chunks)  # (B, L, K, d_k)
+        B, L, K, _ = e_chunks.shape
+        S = self.n_states
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        roll_start = (L - 1) - roll_h
+
+        log_r, log_r_kns, bank_scores_k = self._per_factor_log_density_ratios(e_chunks, ref_e=ref_e)
+        T_seq = self.action_transitions(act_chunks)  # (B, L-1, K, S, S)
+
+        lr0 = log_r[:, 0, :, :]
+        m0 = mx.max(lr0, axis=-1, keepdims=True)
+        r0 = mx.exp(lr0 - m0)
+        b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)  # (B, K, S)
+
+        usage = mx.sum(b, axis=0)
+        pred_beliefs = []
+        belief_list = [b] if return_beliefs else None
+
+        for t in range(L - 1):
+            b_pred = mx.matmul(b[:, :, None, :], T_seq[:, t, :, :, :])[:, :, 0, :]  # (B, K, S)
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+            pred_beliefs.append(b_pred)
+            if t < roll_start:
+                lrt = log_r[:, t + 1, :, :]
+                mt = mx.max(lrt, axis=-1, keepdims=True)
+                rt = mx.exp(lrt - mt)
+                unnorm = b_pred * rt
+                b = unnorm / mx.maximum(mx.sum(unnorm, axis=-1, keepdims=True), 1e-12)
+            else:
+                b = b_pred
+            usage = usage + mx.sum(b, axis=0)
+            if return_beliefs:
+                belief_list.append(b)
+
+        # Exact O(S^K) compositional InfoNCE in O(K*M*N*S).
+        b_pred_all = mx.stack(pred_beliefs, axis=1)
+        M = B * (L - 1)
+        bp_k = mx.transpose(b_pred_all.reshape(M, K, S), (1, 0, 2))
+        if ref_e is None:
+            pos_idx = (mx.arange(B, dtype=mx.int32)[:, None] * L + mx.arange(1, L, dtype=mx.int32)[None, :]).reshape(M)
+        else:
+            pos_idx = None
+
+        s_max = mx.max(bank_scores_k, axis=-1, keepdims=True)
+        exp_bank = mx.exp(bank_scores_k - s_max)
+        mix_k = mx.matmul(bp_k, mx.transpose(exp_bank, (0, 2, 1)))
+        log_p_joint = mx.sum(mx.transpose(s_max, (0, 2, 1)) + mx.log(mx.maximum(mix_k, 1e-12)), axis=0)
+
+        N_bank = float(bank_scores_k.shape[1])
+        log_z_joint = mx.logsumexp(log_p_joint, axis=-1) - math.log(max(N_bank, 1.0))
+
+        if pos_idx is not None:
+            pos_log_p = mx.take_along_axis(log_p_joint, pos_idx[:, None], axis=-1)[:, 0]
+        else:
+            pos_scores_k = log_r_kns.reshape(K, B, L, S)[:, :, 1:, :].reshape(K, M, S)
+            ps_max = mx.max(pos_scores_k, axis=-1, keepdims=True)
+            pos_mix = mx.sum(bp_k * mx.exp(pos_scores_k - ps_max), axis=-1)
+            pos_log_p = mx.sum(ps_max[:, :, 0] + mx.log(mx.maximum(pos_mix, 1e-12)), axis=0)
+
+        joint_nce = -mx.mean(pos_log_p - log_z_joint)
+        p_bar = usage / mx.maximum(mx.sum(usage, axis=-1, keepdims=True), 1e-12)
+        ent_usage = -mx.mean(mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)), axis=-1))
+        if return_beliefs:
+            return joint_nce, ent_usage, e_chunks, mx.stack(belief_list, axis=1)
+        return joint_nce, ent_usage, e_chunks
+
+    def imagine_k_steps(self, b_start, a_future):
+        """Open-loop continuous-action imagination over K spheres: (M, K, S) -> (M, H, K, S)."""
+        T_seq = self.action_transitions(a_future)  # (M, H, K, S, S)
+        b = b_start
+        rolls = []
+        for step in range(int(a_future.shape[1])):
+            b = mx.matmul(b[:, :, None, :], T_seq[:, step, :, :, :])[:, :, 0, :]
+            b = b / mx.maximum(mx.sum(b, axis=-1, keepdims=True), 1e-12)
+            rolls.append(b)
+        return mx.stack(rolls, axis=1)
+
 
