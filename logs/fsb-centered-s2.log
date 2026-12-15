@@ -1,0 +1,78 @@
+Environment: 3x4 Aliased Room x Sw1(2) x Sw2(2) x Beacon(4) = 768 true joint states
+  Continuous obs: D=48 (24 nonlinear multi-factor signal + 24 distractors, Q-rotated, noise=0.2)
+  Coupled switch flip rates: Sw1=25.9%/step, Sw2=21.8%/step
+  Factored capacity: 64^5 = 1,073,741,824 joint states in O(K*S) (indep=0.0, gate_sp=0.05)!
+  ZERO discrete labels, ZERO factor boundaries, ZERO oracle masks!
+
+[1/6] Training Flat Continuous JEPA...
+    step  150/1200: pmi=3.430 bits (0.1s)
+    step  300/1200: pmi=5.037 bits (0.2s)
+    step  450/1200: pmi=5.216 bits (0.3s)
+    step  600/1200: pmi=5.271 bits (0.3s)
+    step  750/1200: pmi=5.462 bits (0.4s)
+    step  900/1200: pmi=5.302 bits (0.5s)
+    step 1050/1200: pmi=5.391 bits (0.6s)
+    step 1200/1200: pmi=5.382 bits (0.7s)
+[2/6] Training Recurrent GRU-JEPA (H=128)...
+    step  150/1200: pmi=4.079 bits (0.3s)
+    step  300/1200: pmi=4.963 bits (0.6s)
+    step  450/1200: pmi=5.463 bits (0.8s)
+    step  600/1200: pmi=5.806 bits (1.1s)
+    step  750/1200: pmi=5.995 bits (1.3s)
+    step  900/1200: pmi=5.997 bits (1.6s)
+    step 1050/1200: pmi=5.952 bits (1.8s)
+    step 1200/1200: pmi=6.066 bits (2.1s)
+[3/6] Training Flat Single-Sphere SB-JEPA (S=96, capacity wall)...
+    step  150/1200: pmi=4.621 bits (0.4s)
+    step  300/1200: pmi=4.878 bits (0.7s)
+    step  450/1200: pmi=4.890 bits (1.0s)
+    step  600/1200: pmi=4.835 bits (1.3s)
+    step  750/1200: pmi=4.764 bits (1.6s)
+    step  900/1200: pmi=4.809 bits (1.9s)
+    step 1050/1200: pmi=4.834 bits (2.2s)
+    step 1200/1200: pmi=4.829 bits (2.5s)
+[4/6] Training Factored Softmax (K=5, S=64, R=4)...
+    step  150/1200: joint_pmi=6.179 bits, H=3.76 (1.0s)
+    step  300/1200: joint_pmi=6.358 bits, H=3.77 (2.0s)
+    step  450/1200: joint_pmi=6.405 bits, H=3.75 (2.9s)
+    step  600/1200: joint_pmi=6.563 bits, H=3.80 (3.9s)
+    step  750/1200: joint_pmi=6.683 bits, H=3.76 (4.9s)
+    step  900/1200: joint_pmi=6.565 bits, H=3.78 (5.8s)
+    step 1050/1200: joint_pmi=6.466 bits, H=3.75 (6.8s)
+    step 1200/1200: joint_pmi=6.621 bits, H=3.73 (7.8s)
+[5/6] Training Uncoupled FSB-JEPA (K=5, S=64, R=1)...
+    step  150/1200: joint_pmi=6.346 bits, H=3.73 (0.4s)
+    step  300/1200: joint_pmi=6.448 bits, H=3.72 (0.8s)
+    step  450/1200: joint_pmi=6.491 bits, H=3.67 (1.2s)
+    step  600/1200: joint_pmi=6.677 bits, H=3.72 (1.6s)
+    step  750/1200: joint_pmi=6.772 bits, H=3.72 (2.0s)
+    step  900/1200: joint_pmi=6.608 bits, H=3.71 (2.4s)
+    step 1050/1200: joint_pmi=6.495 bits, H=3.43 (2.7s)
+    step 1200/1200: joint_pmi=6.686 bits, H=3.45 (3.1s)
+[6/6] Training Coupled FSB-JEPA (K=5, S=64, R=4, FULL)...
+    step  150/1200: joint_pmi=6.467 bits, H=3.68 (1.2s)
+    step  300/1200: joint_pmi=6.512 bits, H=3.70 (2.3s)
+    step  450/1200: joint_pmi=6.523 bits, H=3.70 (3.4s)
+    step  600/1200: joint_pmi=6.706 bits, H=3.77 (4.6s)
+    step  750/1200: joint_pmi=6.761 bits, H=3.74 (5.7s)
+    step  900/1200: joint_pmi=6.639 bits, H=3.78 (6.8s)
+    step 1050/1200: joint_pmi=6.535 bits, H=3.56 (8.0s)
+    step 1200/1200: joint_pmi=6.687 bits, H=3.49 (9.1s)
+
+======================================================================================================================================
+Arm                   | JState |   Pose |   Int8 | NuisR2 |  JIm@1 |  JIm@5 | JIm@10 | Room10 | Sw1@10 | Sw2@10 |  Bcn10 |  Time
+--------------------------------------------------------------------------------------------------------------------------------------
+Flat JEPA             |  27.5% |  27.5% |  11.5% |  0.041 |  78.6% |  23.9% |   9.3% |  15.7% |  70.4% |  77.5% |  94.3% |  0.7s
+GRU-JEPA              |  64.9% |  64.9% |  42.4% |  0.017 |  97.1% |  76.1% |  47.5% |  57.5% |  90.4% |  80.7% | 100.0% |  2.1s
+Flat SB-JEPA (S=96)   |  12.6% |  35.3% |  21.6% |  0.000 |  33.6% |  15.4% |   8.2% |  24.6% |  47.1% |  78.9% |  83.6% |  2.5s
+Factored Softmax      |  77.5% |  77.5% |  65.5% |  0.081 |  84.3% |  22.9% |   8.6% |  20.4% |  73.6% |  62.1% |  85.0% |  7.8s
+FSB-JEPA (Uncoupled)  |  99.2% |  99.2% |  99.3% |  0.053 |  94.6% |  53.2% |  22.5% |  37.1% |  80.4% |  73.9% | 100.0% |  3.1s
+FSB-JEPA (Coupled)    |  97.5% |  97.5% |  85.6% |  0.066 |  96.1% |  50.4% |  24.6% |  33.9% |  82.5% |  76.1% | 100.0% |  9.1s
+======================================================================================================================================
+Coupled FSB-JEPA learned factor specialization (active=[4, 60, 61, 62, 64], gate_interact=[0.0, 0.186, 0.492, 0.172, 0.166]):
+  factor_0: {'poses': 0.043, 'sw1': 0.447, 'sw2': 0.524, 'beacon': 1.0}
+  factor_1: {'poses': 0.53, 'sw1': 1.0, 'sw2': 0.483, 'beacon': 0.254}
+  factor_2: {'poses': 0.53, 'sw1': 0.468, 'sw2': 1.0, 'beacon': 0.259}
+  factor_3: {'poses': 0.633, 'sw1': 0.576, 'sw2': 0.931, 'beacon': 0.255}
+  factor_4: {'poses': 0.336, 'sw1': 0.532, 'sw2': 0.572, 'beacon': 0.889}
+Saved summary & figures to results/fsb-centered-s2/

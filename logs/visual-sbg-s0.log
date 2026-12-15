@@ -1,0 +1,51 @@
+Visual Environment: 4x5 RGB Aliased Room (80 poses, 24 identical interior poses)
+  Raw RGB pixels: 16x16x3 (768-D) + lighting/tint jitter + 2 moving 3x3 distractors + noise=0.06
+  Bayes NLL floor=0.030 bits | ZERO discrete labels, ZERO text tokens, ZERO oracle masks!
+
+[1/5] Training Pixel-Recon GRU (Conv enc + GRU + ConvTranspose2d pixel decoder)...
+    step  150/900: mse=0.0670 (2.6s)
+    step  300/900: mse=0.0508 (4.1s)
+    step  450/900: mse=0.0493 (5.6s)
+    step  600/900: mse=0.0471 (7.1s)
+    step  750/900: mse=0.0457 (8.6s)
+    step  900/900: mse=0.0453 (10.2s)
+[2/5] Training Visual Flat JEPA (Conv enc + InfoNCE, no memory)...
+    step  150/900: pmi=2.015 bits (0.2s)
+    step  300/900: pmi=2.347 bits (0.4s)
+    step  450/900: pmi=2.386 bits (0.6s)
+    step  600/900: pmi=2.439 bits (0.8s)
+    step  750/900: pmi=2.290 bits (1.0s)
+    step  900/900: pmi=2.538 bits (1.2s)
+[3/5] Training Visual GRU-JEPA (Conv enc + GRU H=144 + InfoNCE)...
+    step  150/900: pmi=1.071 bits (0.4s)
+    step  300/900: pmi=2.027 bits (0.8s)
+    step  450/900: pmi=2.555 bits (1.2s)
+    step  600/900: pmi=2.803 bits (1.6s)
+    step  750/900: pmi=2.712 bits (2.0s)
+    step  900/900: pmi=2.915 bits (2.4s)
+[4/5] Training Visual Softmax Belief-JEPA (Conv enc + S=144, unmasked Softmax)...
+    step  150/900: pmi=2.490 bits, H(b)=4.31 (0.5s)
+    step  300/900: pmi=2.531 bits, H(b)=4.49 (0.9s)
+    step  450/900: pmi=2.597 bits, H(b)=4.48 (1.4s)
+    step  600/900: pmi=2.668 bits, H(b)=4.49 (1.9s)
+    step  750/900: pmi=2.497 bits, H(b)=4.56 (2.3s)
+    step  900/900: pmi=2.730 bits, H(b)=4.54 (2.8s)
+[5/5] Training Visual SB-JEPA (Conv enc + S=144, Fisher-Rao Sphere + Consol.)...
+    step  150/900: pmi=2.908 bits, H(b)=4.28 (0.5s)
+    step  300/900: pmi=2.834 bits, H(b)=4.31 (0.9s)
+    step  450/900: pmi=2.962 bits, H(b)=4.32 (1.4s)
+    step  600/900: pmi=3.032 bits, H(b)=4.29 (1.8s)
+    step  750/900: pmi=3.033 bits, H(b)=4.25 (2.3s)
+    step  900/900: pmi=3.383 bits, H(b)=4.26 (2.7s)
+
+======================================================================================================================
+Arm                 |   NLL | ObsAcc | NuisR2 | PoseAll |  Int24 |  Im@1 |  Im@5 | Im@10 |  Nav% | States |  Time
+----------------------------------------------------------------------------------------------------------------------
+Pixel-Recon GRU     | 0.485 |  99.9% |  0.018 |   35.1% |   2.9% | 31.7% | 27.4% | 20.7% |    0% |      0 | 10.2s
+Visual Flat JEPA    | 0.900 |  99.8% |  0.001 |   20.9% |   1.2% | 65.1% | 25.3% | 19.6% |    0% |      0 |  1.2s
+Visual GRU-JEPA     | 0.361 | 100.0% |  0.003 |   46.5% |  22.9% | 85.4% | 57.3% | 37.9% |    0% |      0 |  2.4s
+Visual Softmax      | 0.498 | 100.0% |  0.022 |   43.6% |  20.8% | 87.2% | 51.6% | 30.7% |   15% |    123 |  2.8s
+Visual SB-JEPA      | 0.114 | 100.0% |  0.000 |   78.6% |  43.3% | 96.1% | 90.7% | 90.4% |   35% |     82 |  2.7s
+======================================================================================================================
+Reference: Bayes NLL floor = 0.030 bits | True poses = 80
+Saved summary & figures (incl. sample_frames.png) to results/visual-sbg-s0/
