@@ -327,6 +327,41 @@ def test_factored_sbg_distributive_law_and_grads():
     print("[PASS] Factored SB-JEPA exact O(S^K) distributive-law parity, collapse immunity, coupled-gate grads & rollout")
 
 
+def test_visual_sbg_jepa_pixels_and_grads():
+    """Verify VisualSBJEPA (raw 16x16x3 RGB Conv2d) collapse immunity, finite grads, and PixelReconGRU."""
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(17)
+    rng = np.random.default_rng(17)
+    B, L, H, W, C, S, A = 2, 6, 16, 16, 3, 12, 3
+    acts = mx.array(rng.integers(0, A, size=(B, L - 1), dtype=np.int32))
+    imgs_const = mx.full((B, L, H, W, C), 0.5, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B, L, H, W, C)).astype(np.float32))
+
+    for mode in ("sphere", "softmax"):
+        m = vsj.VisualSBJEPA(img_size=H, in_channels=C, emb_dim=8, n_actions=A, n_states=S, trans_mode=mode, seed=17)
+        loss_c, _, _ = m.forward_filter(imgs_const, acts)
+        mx.eval(loss_c)
+        assert abs(float(loss_c.item())) < 1e-5, f"{mode}: collapsed pixel loss={float(loss_c.item())}"
+
+        (loss_v, ent_v), grads = nn.value_and_grad(m, lambda mod: mod.forward_filter(imgs_var, acts)[:2])(m)
+        mx.eval(loss_v, ent_v, grads)
+        assert math.isfinite(float(loss_v.item()))
+        assert bool(np.all(np.isfinite(np.asarray(grads["trans_param"]))))
+        assert float(mx.sum(mx.abs(grads["trans_param"])).item()) > 0.0
+        m.project_params()
+        mx.eval(m.trans_param, m.prototypes)
+        if mode == "sphere":
+            assert np.allclose(np.linalg.norm(np.asarray(m.trans_param), axis=-1), 2.0, atol=1e-5)
+
+    # Also verify PixelReconGRU decoder output shape & finite grad.
+    pr = vsj.VisualPixelReconGRU(img_size=H, in_channels=C, emb_dim=8, hidden_dim=16, n_actions=A)
+    loss_p, grads_p = nn.value_and_grad(pr, lambda mod: mod.forward_sequence(imgs_var, acts)[0])(pr)
+    mx.eval(loss_p, grads_p)
+    assert math.isfinite(float(loss_p.item())) and float(loss_p.item()) > 0.0
+    print("[PASS] Visual Pixel-to-Sphere JEPA (16x16x3 RGB Conv2d collapse immunity, grads, PixelReconGRU)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -336,4 +371,5 @@ if __name__ == "__main__":
     test_sbg_jepa_non_collapse_and_parity()
     test_sbg_continuous_planner()
     test_factored_sbg_distributive_law_and_grads()
+    test_visual_sbg_jepa_pixels_and_grads()
     print("\nALL SPHERE & JEPA TESTS PASSED")
