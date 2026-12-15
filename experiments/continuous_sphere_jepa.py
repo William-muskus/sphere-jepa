@@ -751,8 +751,10 @@ def main():
     cal_disc = (calib_walk[0], calib_walk[1], calib_walk[2], calib_walk[3])
     te_disc = (test_walk[0], test_walk[1], test_walk[2], test_walk[3])
     n_clones_orc = max(24, n_int_poses + 4)
+    orc_steps = max(350, int(args.steps * 0.6))
+    orc_consol = max(100, int(args.steps * 0.2))
     t_orc = time.perf_counter()
-    m_orc = train_cscg(env, tr_disc, mode="sphere", n_clones=n_clones_orc, steps=350, consol_steps=100,
+    m_orc = train_cscg(env, tr_disc, mode="sphere", n_clones=n_clones_orc, steps=orc_steps, consol_steps=orc_consol,
                        batch_size=32, chunk_len=args.chunk_len, lr=0.4, seed=args.seed)
     orc_ev = evaluate_cscg(env, m_orc, cal_disc, te_disc, nav_tasks=40, seed=args.seed)
     r6 = {
@@ -776,8 +778,9 @@ def main():
     results.append(r6)
 
     # Print formatted results table.
+    int_col = f"Int{n_int_poses}"
     print("\n" + "=" * 124)
-    print(f"{'Arm':21s} | {'PMI':>5s} | {'NLL':>5s} | {'ObsAcc':>6s} | {'NuisR2':>6s} | {'PoseAll':>7s} | {'Int24':>6s} | {'Im@1':>5s} | {'Im@5':>5s} | {'Im@10':>5s} | {'Nav%':>5s} | {'States':>6s} | {'Time':>5s}")
+    print(f"{'Arm':21s} | {'PMI':>5s} | {'NLL':>5s} | {'ObsAcc':>6s} | {'NuisR2':>6s} | {'PoseAll':>7s} | {int_col:>6s} | {'Im@1':>5s} | {'Im@5':>5s} | {'Im@10':>5s} | {'Nav%':>5s} | {'States':>6s} | {'Time':>5s}")
     print("-" * 124)
     for r in results:
         def _p(v):

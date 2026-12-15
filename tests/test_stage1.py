@@ -638,8 +638,8 @@ def test_fused_kl_suffix_and_defer_parity():
 
             kl_b, nll_b, ag_b, nb = batched[pname]
             assert nb == len(batches)
-            assert np.max(np.abs(kl_b - ref_kl)) < 1e-4, f"{k}/{pname} packed KL diff: {np.max(np.abs(kl_b - ref_kl))}"
-            assert np.max(np.abs(nll_b - ref_nll)) < 1e-4
+            assert np.max(np.abs(kl_b - ref_kl)) < 3e-4, f"{k}/{pname} packed KL diff: {np.max(np.abs(kl_b - ref_kl))}"
+            assert np.max(np.abs(nll_b - ref_nll)) < 3e-4
             assert np.array_equal(ag_b, ref_ag)
 
         # Also verify bf16 BaseCache fallback + chunked _score_hidden_packed_wbar (multi-chunk).

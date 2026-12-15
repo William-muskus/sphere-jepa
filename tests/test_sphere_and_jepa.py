@@ -238,6 +238,92 @@ def test_sbg_continuous_planner():
     print("[PASS] Zero-shot continuous-observation shortest-path planner")
 
 
+def test_factored_sbg_distributive_law_and_grads():
+    """Verify FSB-JEPA O(K*M*N*S) Joint InfoNCE matches brute-force O(S^K) joint mixture exactly,
+    is strictly 0.0 under encoder collapse, and flows finite grads through coupled spherical gates."""
+    import factored_spherical_jepa as fsj
+
+    mx.random.seed(11)
+    rng = np.random.default_rng(11)
+    B, L, D, K, S, d_k, A, R = 2, 6, 12, 2, 4, 6, 3, 2
+
+    for mode in ("sphere", "softmax"):
+        m = fsj.FactoredSphericalBeliefJEPA(
+            obs_dim=D, n_factors=K, n_states=S, factor_dim=d_k,
+            n_actions=A, n_modes=R, trans_mode=mode, kappa=5.0, seed=11,
+        )
+        acts = mx.array(rng.integers(0, A, size=(B, L - 1), dtype=np.int32))
+
+        # 1. Exact collapse immunity: constant input -> exact 0.0 loss!
+        x_const = mx.ones((B, L, D), dtype=mx.float32)
+        loss_c, _, _ = m.forward_filter(x_const, acts)
+        mx.eval(loss_c)
+        assert abs(float(loss_c.item())) < 1e-5, f"{mode} collapsed loss={float(loss_c.item())}"
+
+        # 2. Exact distributive-law check vs. brute-force enumeration of all S^K = 16 joint states!
+        x_var = mx.array(rng.normal(size=(B, L, D)).astype(np.float32))
+        loss_fast, ent_fast, e_ch, b_ch = m.forward_filter(x_var, acts, return_beliefs=True)
+        mx.eval(loss_fast, ent_fast, e_ch, b_ch)
+
+        # Reconstruct brute-force S^K joint likelihood from predicted beliefs and per-factor log_r.
+        log_r, _, _ = m._per_factor_log_density_ratios(e_ch)
+        mx.eval(log_r)
+        log_r_np = np.asarray(log_r, dtype=np.float64)  # (B, L, K, S)
+        r_np = np.exp(log_r_np)
+        T_np = np.asarray(m.transition_probs(), dtype=np.float64)  # (K, R, A, S, S)
+        b_np = np.asarray(b_ch, dtype=np.float64)  # (B, L, K, S)
+        acts_np = np.asarray(acts)
+
+        # Compute predicted factor beliefs b_pred for each (b, t) and compare brute-force S^K sum!
+        N_bank = B * L
+        r_bank = r_np.reshape(N_bank, K, S)
+        nce_terms = []
+        for bi in range(B):
+            for t in range(L - 1):
+                oh_a = mx.eye(A, dtype=mx.float32)[acts[bi:bi + 1, t]]
+                c_t = np.asarray(m._mode_weights(b_ch[bi:bi + 1, t], oh_a)[0], dtype=np.float64)  # (K, R)
+                bp = np.zeros((K, S), dtype=np.float64)
+                for k in range(K):
+                    for r_i in range(R):
+                        bp[k] += c_t[k, r_i] * (b_np[bi, t, k] @ T_np[k, r_i, acts_np[bi, t]])
+                # Brute-force sum over all S^K = 16 joint states (s0, s1) for every bank obs j!
+                joint_p = np.zeros(N_bank, dtype=np.float64)
+                for s0 in range(S):
+                    for s1 in range(S):
+                        joint_p += (bp[0, s0] * bp[1, s1]) * (r_bank[:, 0, s0] * r_bank[:, 1, s1])
+                log_p = np.log(np.maximum(joint_p, 1e-30))
+                pos_i = bi * L + (t + 1)
+                mx_lp = np.max(log_p)
+                log_z = mx_lp + math.log(float(np.mean(np.exp(log_p - mx_lp))))
+                nce_terms.append(-(log_p[pos_i] - log_z))
+        loss_brute = float(np.mean(nce_terms))
+        assert abs(float(loss_fast.item()) - loss_brute) < 1e-4, (
+            f"{mode} distributive-law mismatch: fast={float(loss_fast.item())} vs brute={loss_brute}"
+        )
+
+        # 3. Finite non-zero gradients through encoder, prototypes, transitions, AND coupled gates!
+        (lv, _), grads = nn.value_and_grad(m, lambda mod: mod.forward_filter(x_var, acts)[:2])(m)
+        mx.eval(lv, grads)
+        assert math.isfinite(float(lv.item()))
+        for key in ("prototypes", "trans_param", "gate_w1", "gate_w2"):
+            g = np.asarray(grads[key])
+            assert bool(np.all(np.isfinite(g))) and float(np.sum(np.abs(g))) > 0.0, f"{mode} bad grad for {key}"
+
+        # 4. Projection invariants.
+        m.project_params()
+        mx.eval(m.trans_param, m.prototypes)
+        assert np.allclose(np.linalg.norm(np.asarray(m.prototypes), axis=-1), 1.0, atol=1e-5)
+        if mode == "sphere":
+            assert np.allclose(np.linalg.norm(np.asarray(m.trans_param), axis=-1), 2.0, atol=1e-5)
+
+        # 5. Open-loop imagine_k_steps preserves probability simplex.
+        fut = m.imagine_k_steps(b_ch[:, 0], acts[:, :3])
+        mx.eval(fut)
+        assert np.allclose(np.asarray(mx.sum(fut, axis=-1)), 1.0, atol=1e-5)
+
+    print("[PASS] Factored SB-JEPA exact O(S^K) distributive-law parity, collapse immunity, coupled-gate grads & rollout")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -246,4 +332,5 @@ if __name__ == "__main__":
     test_sphere_cscg_mechanics()
     test_sbg_jepa_non_collapse_and_parity()
     test_sbg_continuous_planner()
+    test_factored_sbg_distributive_law_and_grads()
     print("\nALL SPHERE & JEPA TESTS PASSED")
