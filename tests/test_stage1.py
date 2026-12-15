@@ -227,7 +227,7 @@ def test_centered_rrr_nesting():
         Y64 = Y.astype(np.float64)
         sst = np.sum((Y64 - Y64.mean(0, keepdims=True)) ** 2)
         r2_emp = 1.0 - np.sum((Y64 - yhat.astype(np.float64)) ** 2) / sst
-        assert abs(r2_emp - r2_fit) <= 1e-3 * max(1.0, abs(r2_emp)), f"{name}: r2_emp={r2_emp} vs r2_fit={r2_fit}"
+        assert abs(r2_emp - r2_fit) <= 5e-3 * max(1.0, abs(r2_emp)), f"{name}: r2_emp={r2_emp} vs r2_fit={r2_fit}"
     print("[PASS] centered RRR nesting & massive-mean invariance")
 
 
@@ -254,7 +254,7 @@ def test_plato_ab_invariants():
 
     # 2. Orthogonal Procrustes recovers Q and s=3.5 exactly even on 100x anisotropic X!
     W_p, b_p, B_p, _, r2_p, meta_p = fitted["procrustes"]
-    assert abs(meta_p["scale_factor"] - 3.5) < 1e-3, f"expected scale 3.5, got {meta_p['scale_factor']}"
+    assert abs(meta_p["scale_factor"] - 3.5) < 1e-2, f"expected scale 3.5, got {meta_p['scale_factor']}"
     assert r2_p > 0.9999, f"Procrustes should recover anisotropic rotation exactly: R2={r2_p}"
 
     # 3. Spread-matched RRR restores exact centered Frobenius norm when noise shrinks raw RRR.

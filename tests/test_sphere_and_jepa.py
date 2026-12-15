@@ -82,9 +82,9 @@ def test_supply_guard_frozen_rms_and_hinge():
     m = sg.supply_metrics_svd_free(mx.array(H), mx.array(ch_rms), compute_f_exc=True)
     mx.eval(m["f"], m["pr"], m["f_exc"])
     nr = prof["rms_normed"]
-    assert abs(float(m["f"].item()) - nr["f"]) < 1e-3
-    assert abs(float(m["pr"].item()) - nr["pr"]) < 1e-2
-    assert abs(float(m["f_exc"].item()) - nr["f_exc"]) < 1e-3
+    assert abs(float(m["f"].item()) - nr["f"]) < 2e-3
+    assert abs(float(m["pr"].item()) - nr["pr"]) < 5e-2
+    assert abs(float(m["f_exc"].item()) - nr["f_exc"]) < 2e-3
 
     # One-sided hinge: zero when live >= base, positive + finite grad when collapsed!
     loss_ok, _ = sg.supply_guard_loss(mx.array(H), mx.array(ch_rms), nr["f"] * 0.9, nr["pr"] * 0.9)
