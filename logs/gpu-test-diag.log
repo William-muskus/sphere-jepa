@@ -1,0 +1,13 @@
+(a) DeviceType.gpu sphere  loss_c=+6.969e-04  max|scores-scores[0]|=0.000e+00  max|log_r|=2.384e-07
+(a) DeviceType.gpu softmax loss_c=+7.292e-04  max|scores-scores[0]|=0.000e+00  max|log_r|=2.384e-07
+(a) DeviceType.cpu sphere  loss_c=-1.490e-08  max|scores-scores[0]|=0.000e+00  max|log_r|=2.384e-07
+(a) DeviceType.cpu softmax loss_c=-7.315e-08  max|scores-scores[0]|=0.000e+00  max|log_r|=2.384e-07
+(b) Device(gpu, 0) lm_head=Linear z_raw.dtype=mlx.core.float32 diff=1.396e-03 kl_err=1.396e-03 (thresholds in probe.py: < 1e-3 each)
+        input_ids arg, custom _shared_expert_scale, and fused batch_invariant_decode bypassed by capture_layer_ids."""
+            assert sr.prepare(l_idx), f"SuffixRunner failed on Qwen4ExpModel L{l_idx}"
+            assert sr.prepare_pack(l_idx), f"P-way pack failed on Qwen4ExpModel L{l_idx}"
+1 failed in 0.05s
+(c) DeviceType.gpu: fp32 matmul 64x256x256 max rel err vs float64 = 7.64e-04
+(c) DeviceType.cpu: fp32 matmul 64x256x256 max rel err vs float64 = 6.84e-07
+(c) DeviceType.gpu: max|rowsum(T)-1| = 1.19e-07; max|sum(b @ T_flat) - 1| = 3.60e-04
+(c) DeviceType.cpu: max|rowsum(T)-1| = 1.19e-07; max|sum(b @ T_flat) - 1| = 0.00e+00

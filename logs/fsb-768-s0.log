@@ -1,0 +1,64 @@
+Environment: 3x4 Aliased Room x Sw1(2) x Sw2(2) x Beacon(4) = 768 true joint states
+  Continuous obs: D=48 (24 nonlinear multi-factor signal + 24 distractors, Q-rotated, noise=0.2)
+  Coupled switch flip rates: Sw1=24.4%/step, Sw2=21.6%/step
+  Factored capacity: 64^3 = 262,144 joint states in O(K*S)!
+  ZERO discrete labels, ZERO factor boundaries, ZERO oracle masks!
+
+[1/6] Training Flat Continuous JEPA...
+    step  150/900: pmi=2.283 bits (0.1s)
+    step  300/900: pmi=3.347 bits (0.2s)
+    step  450/900: pmi=4.446 bits (0.3s)
+    step  600/900: pmi=4.560 bits (0.3s)
+    step  750/900: pmi=4.841 bits (0.4s)
+    step  900/900: pmi=4.889 bits (0.5s)
+[2/6] Training Recurrent GRU-JEPA (H=128)...
+    step  150/900: pmi=2.516 bits (0.6s)
+    step  300/900: pmi=3.473 bits (0.9s)
+    step  450/900: pmi=3.841 bits (1.1s)
+    step  600/900: pmi=4.040 bits (1.4s)
+    step  750/900: pmi=4.590 bits (1.6s)
+    step  900/900: pmi=5.570 bits (1.9s)
+[3/6] Training Flat Single-Sphere SB-JEPA (S=96, capacity wall)...
+    step  150/900: pmi=3.628 bits (0.6s)
+    step  300/900: pmi=3.749 bits (0.9s)
+    step  450/900: pmi=3.649 bits (1.1s)
+    step  600/900: pmi=3.741 bits (1.4s)
+    step  750/900: pmi=3.823 bits (1.7s)
+    step  900/900: pmi=3.849 bits (1.9s)
+[4/6] Training Factored Softmax (K=3, S=64, R=4)...
+    step  150/900: joint_pmi=3.535 bits, H=3.79 (2.6s)
+    step  300/900: joint_pmi=3.736 bits, H=3.78 (3.2s)
+    step  450/900: joint_pmi=3.707 bits, H=3.74 (3.9s)
+    step  600/900: joint_pmi=3.775 bits, H=3.81 (4.5s)
+    step  750/900: joint_pmi=3.888 bits, H=3.77 (5.2s)
+    step  900/900: joint_pmi=4.003 bits, H=3.85 (5.8s)
+[5/6] Training Uncoupled FSB-JEPA (K=3, S=64, R=1)...
+    step  150/900: joint_pmi=3.800 bits, H=3.77 (0.4s)
+    step  300/900: joint_pmi=3.923 bits, H=3.85 (0.7s)
+    step  450/900: joint_pmi=4.027 bits, H=3.85 (1.1s)
+    step  600/900: joint_pmi=4.867 bits, H=3.80 (1.4s)
+    step  750/900: joint_pmi=4.957 bits, H=3.76 (1.8s)
+    step  900/900: joint_pmi=6.314 bits, H=3.38 (2.1s)
+[6/6] Training Coupled FSB-JEPA (K=3, S=64, R=4, FULL)...
+    step  150/900: joint_pmi=3.812 bits, H=3.82 (1.3s)
+    step  300/900: joint_pmi=4.009 bits, H=3.85 (2.1s)
+    step  450/900: joint_pmi=4.711 bits, H=3.66 (2.9s)
+    step  600/900: joint_pmi=4.772 bits, H=3.69 (3.7s)
+    step  750/900: joint_pmi=4.839 bits, H=3.72 (4.5s)
+    step  900/900: joint_pmi=5.036 bits, H=3.78 (5.3s)
+
+======================================================================================================================================
+Arm                   | JState |   Pose |   Int8 | NuisR2 |  JIm@1 |  JIm@5 | JIm@10 | Room10 | Sw1@10 | Sw2@10 |  Bcn10 |  Time
+--------------------------------------------------------------------------------------------------------------------------------------
+Flat JEPA             |  25.4% |  26.6% |   7.3% |  0.009 |  57.1% |  20.4% |   6.4% |  18.2% |  77.5% |  54.6% |  83.2% |  0.5s
+GRU-JEPA              |  68.8% |  71.1% |  48.2% |  0.001 |  79.3% |  61.1% |  33.9% |  53.2% |  83.9% |  76.4% |  87.9% |  1.9s
+Flat SB-JEPA (S=96)   |   9.7% |  84.5% |  53.3% |  0.022 |  11.4% |   7.9% |   6.8% |  62.1% |  86.4% |  47.9% |  22.5% |  1.9s
+Factored Softmax      |  11.2% |  90.6% |  88.3% |  0.062 |  12.1% |   4.6% |   1.8% |  18.2% |  71.8% |  48.2% |  26.1% |  5.8s
+FSB-JEPA (Uncoupled)  |  85.8% |  85.8% |  68.6% |  0.000 |  87.5% |  47.9% |  28.6% |  34.3% |  80.0% |  82.1% | 100.0% |  2.1s
+FSB-JEPA (Coupled)    |  28.1% |  99.9% |  99.3% |  0.051 |  28.2% |  19.3% |   8.6% |  48.9% |  86.4% |  80.4% |  24.3% |  5.3s
+======================================================================================================================================
+Coupled FSB-JEPA learned factor specialization (linear probe acc per factor):
+  factor_0: {'poses': 0.332, 'sw1': 0.585, 'sw2': 1.0, 'beacon': 0.253}
+  factor_1: {'poses': 0.885, 'sw1': 0.553, 'sw2': 0.489, 'beacon': 0.254}
+  factor_2: {'poses': 0.508, 'sw1': 1.0, 'sw2': 0.462, 'beacon': 0.272}
+Saved summary & figures to results/fsb-768-s0/
