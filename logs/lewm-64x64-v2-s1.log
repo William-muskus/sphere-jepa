@@ -1,0 +1,99 @@
+
+====================================================================================================================
+ENV: Two-Room 64x64x3 RGB (aliased interior=13.9% of frames, distractors+lighting, seed=1)
+  Data: tr=220x32, cal=48x32, te=48x32 | steps=1500, B=20, L=20
+  Random Policy chance floor: Plan%=45.0%, PlanErr=1.096
+====================================================================================================================
+
+[1/5] Training Pixel-Recon GRU (64x64 Conv2d + GRU + ConvTranspose2d)...
+    step  375/1500: mse=0.0175 (33.4s)
+    step  750/1500: mse=0.0170 (66.7s)
+    step 1125/1500: mse=0.0138 (100.1s)
+    step 1500/1500: mse=0.0117 (133.5s)
+
+[2/5] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: BatchNorm + Causal AdaLN + SIGReg)...
+    step  375/1500: tot=0.2387 mse=0.0850 sigreg=1.707 (4.0s)
+    step  750/1500: tot=0.1875 mse=0.0500 sigreg=1.528 (7.9s)
+    step 1125/1500: tot=0.1800 mse=0.0466 sigreg=1.482 (11.9s)
+    step 1500/1500: tot=0.1709 mse=0.0294 sigreg=1.572 (15.9s)
+
+[3/5] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026: BatchNorm + TC-SIGReg)...
+    step  375/1500: tot=0.3759 mse=0.0654 sigreg=3.450 (4.1s)
+    step  750/1500: tot=0.3063 mse=0.0484 sigreg=2.865 (8.1s)
+    step 1125/1500: tot=0.2872 mse=0.0391 sigreg=2.758 (12.2s)
+    step 1500/1500: tot=0.2986 mse=0.0343 sigreg=2.937 (16.3s)
+
+[4/5] Training Fiber (no-sphere ablation: Kalman fiber + align + g=0 rollout, NO sphere/H_obs)...
+    step  375/1500: pmi=0.009 bits H=4.16 (roll=6, ent_w=0.000, 5.4s)
+    step  750/1500: pmi=0.008 bits H=4.16 (roll=6, ent_w=0.000, 10.6s)
+    step 1125/1500: pmi=0.231 bits H=4.16 (roll=6, ent_w=0.000, 15.7s)
+    step 1500/1500: pmi=0.911 bits H=4.16 (roll=6, ent_w=0.000, 20.9s)
+
+[5/5] Training Unified Fiber SB-JEPA (Ours: Delta^63 x R^32 + H_obs Kalman + align + g=0 rollout)...
+    step  375/1500: pmi=1.795 bits H=3.67 (roll=6, ent_w=0.000, 7.6s)
+    step  750/1500: pmi=2.646 bits H=3.92 (roll=6, ent_w=0.007, 14.8s)
+    step 1125/1500: pmi=3.245 bits H=3.87 (roll=6, ent_w=0.015, 22.0s)
+    step 1500/1500: pmi=3.631 bits H=3.78 (roll=6, ent_w=0.015, 29.3s)
+
+============================================================================================================================
+Arm                  |  PosR2 |  IntR2 |  Room% | NuisR2 |   Im@1 |   Im@5 |  Im@10 |  Plan% |  PErr |  St |  Time
+------------------------------------------------------------------------------------------------------------------
+Random Policy        |     -- |     -- |  50.0% |     -- |     -- |     -- |     -- |  45.0% |  1.10 |  -- |    --
+Pixel-Recon GRU      |  37.1% |  38.6% |  79.2% |  0.000 |  39.0% |  16.9% |  -2.3% |  70.0% |  0.92 |   0 | 133.5s
+LeWM (SIGReg)        |   8.4% |   1.7% |  57.9% |  0.810 |  12.4% |   5.9% |   2.1% |  60.0% |  0.88 |   0 | 15.9s
+TC-LeWM (TC-SIGReg)  |   8.8% |  -0.6% |  67.4% |  0.000 |  12.2% |   8.7% |  -3.7% |  45.0% |  1.24 |   0 | 16.3s
+Fiber (no-sphere)    |  -7.9% |   0.1% |  64.0% |  0.000 |  -1.0% |  -2.3% |  -6.5% |  35.0% |  1.58 |   0 | 20.9s
+Fiber SB-JEPA        |  -8.8% |  -9.5% |  40.4% |  0.430 |  -7.8% |  -7.9% | -19.6% |  45.0% |  1.50 |  64 | 29.3s
+============================================================================================================================
+Saved summary & figures to results/lewm-64x64-v2-s1/two_room/
+
+====================================================================================================================
+ENV: Push-T 64x64x3 RGB (100% CLEAN (LeWM home turf), contact_rate=72.0%, seed=1)
+  Data: tr=220x32, cal=48x32, te=48x32 | steps=1500, B=20, L=20
+  Random Policy chance floor: Plan%=25.0%, PlanErr=0.214
+====================================================================================================================
+
+[1/5] Training Pixel-Recon GRU (64x64 Conv2d + GRU + ConvTranspose2d)...
+    step  375/1500: mse=0.0097 (33.4s)
+    step  750/1500: mse=0.0097 (66.7s)
+    step 1125/1500: mse=0.0097 (100.1s)
+    step 1500/1500: mse=0.0097 (133.5s)
+
+[2/5] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: BatchNorm + Causal AdaLN + SIGReg)...
+    step  375/1500: tot=0.1650 mse=0.0169 sigreg=1.646 (4.0s)
+    step  750/1500: tot=0.1408 mse=0.0140 sigreg=1.409 (8.0s)
+    step 1125/1500: tot=0.1523 mse=0.0101 sigreg=1.580 (12.0s)
+    step 1500/1500: tot=0.1441 mse=0.0112 sigreg=1.476 (15.9s)
+
+[3/5] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026: BatchNorm + TC-SIGReg)...
+    step  375/1500: tot=0.3121 mse=0.0621 sigreg=2.778 (4.1s)
+    step  750/1500: tot=0.2682 mse=0.0400 sigreg=2.535 (8.2s)
+    step 1125/1500: tot=0.2919 mse=0.0385 sigreg=2.816 (12.3s)
+    step 1500/1500: tot=0.2465 mse=0.0395 sigreg=2.300 (16.3s)
+
+[4/5] Training Fiber (no-sphere ablation: Kalman fiber + align + g=0 rollout, NO sphere/H_obs)...
+    step  375/1500: pmi=0.009 bits H=4.16 (roll=6, ent_w=0.000, 5.4s)
+    step  750/1500: pmi=0.008 bits H=4.16 (roll=6, ent_w=0.000, 10.7s)
+    step 1125/1500: pmi=0.011 bits H=4.16 (roll=6, ent_w=0.000, 15.9s)
+    step 1500/1500: pmi=0.009 bits H=4.16 (roll=6, ent_w=0.000, 21.1s)
+
+[5/5] Training Unified Fiber SB-JEPA (Ours: Delta^63 x R^32 + H_obs Kalman + align + g=0 rollout)...
+    step  375/1500: pmi=0.197 bits H=2.76 (roll=6, ent_w=0.000, 7.6s)
+    step  750/1500: pmi=2.157 bits H=3.77 (roll=6, ent_w=0.007, 14.9s)
+    step 1125/1500: pmi=2.982 bits H=3.91 (roll=6, ent_w=0.015, 22.2s)
+    step 1500/1500: pmi=3.272 bits H=3.85 (roll=6, ent_w=0.015, 29.5s)
+
+============================================================================================================================
+Arm                  | PushR2 | BlkPos | BlkRot | NuisR2 |   Im@1 |   Im@5 |  Im@10 | BlkI10 |  Plan% |  BErr |  St |  Time
+---------------------------------------------------------------------------------------------------------------------------
+Random Policy        |     -- |     -- |     -- |     -- |     -- |     -- |     -- |     -- |  25.0% | 0.214 |  -- |    --
+Pixel-Recon GRU      |  65.4% |  65.8% |  -3.8% |  0.000 |   4.4% | -907.5% | -1363.6% | -1108.6% |  20.0% | 0.202 |   0 | 133.5s
+LeWM (SIGReg)        |  95.8% |  83.4% | -18.5% |  0.000 |   1.0% |  -1.1% |  -5.5% | -15.5% |  25.0% | 0.202 |   0 | 15.9s
+TC-LeWM (TC-SIGReg)  |  40.9% |  34.5% |  -9.7% |  0.000 | -112.1% | -270.3% | -398.1% | -408.0% |  10.0% | 0.240 |   0 | 16.3s
+Fiber (no-sphere)    |  -0.1% |  -0.2% |  -7.5% |  0.000 |  -6.3% |  -6.0% |  -5.7% |  -6.3% |  20.0% | 0.216 |   0 | 21.1s
+Fiber SB-JEPA        |  75.6% |  88.7% | -11.3% |  0.000 |   7.0% |  10.2% |   9.6% |   3.5% |  40.0% | 0.147 |  62 | 29.5s
+============================================================================================================================
+Saved summary & figures to results/lewm-64x64-v2-s1/pusht/
+real 442,77
+user 131,12
+sys 39,65
