@@ -529,6 +529,50 @@ def test_visual_factored_and_cont_factored_sbg_jepa():
     print("[PASS] VisualFactoredSBJEPA & FactoredContinuousActionVisualSBJEPA (collapse immunity, rollout grads & simplex)")
 
 
+def test_fiber_sbg_jepa_collapse_and_grads():
+    """Verify FiberSBJEPA (Delta^{S-1} x R^F) collapse immunity, Kalman-gate grads, and g=0 rollout."""
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(37)
+    rng = np.random.default_rng(37)
+    B, L, H, W, C, S, F, M = 2, 8, 16, 16, 3, 12, 8, 6
+    acts = mx.array(rng.uniform(-0.4, 0.4, size=(B, L - 1, 2)).astype(np.float32))
+    imgs_const = mx.full((B, L, H, W, C), 0.45, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B, L, H, W, C)).astype(np.float32))
+
+    m = vsj.FiberSBJEPA(
+        img_size=H, in_channels=C, emb_dim=8, fiber_dim=F, act_dim=2,
+        n_states=S, n_basis=M, seed=37,
+    )
+    # 1. Provable collapse immunity: constant frames -> total_pred_loss == 0.0!
+    lc, _, _ = m.forward_filter(imgs_const, acts, rollout_steps=3)
+    mx.eval(lc)
+    assert abs(float(lc.item())) < 1e-4, f"FiberSBJEPA collapsed loss={float(lc.item())}"
+
+    # 2. Finite nonzero gradients through sphere basis_param, fiber act_lin, and Kalman gate!
+    (lv, ent), grads = nn.value_and_grad(
+        m, lambda mod: mod.forward_filter(imgs_var, acts, rollout_steps=3)[:2]
+    )(m)
+    mx.eval(lv, ent, grads)
+    assert math.isfinite(float(lv.item()))
+    assert float(mx.sum(mx.abs(grads["basis_param"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(grads["act_lin"]["weight"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(grads["gate_fc2"]["weight"])).item()) > 0.0
+
+    m.project_params()
+    mx.eval(m.basis_param, m.prototypes)
+    assert np.allclose(np.linalg.norm(np.asarray(m.basis_param), axis=-1), 2.0, atol=1e-5)
+
+    # 3. Open-loop g=0 imagination preserves simplex and stays strictly bounded.
+    _, _, _, b_seq, z_seq = m.forward_filter(imgs_var, acts, return_states=True)
+    b_r, z_r, e_r = m.imagine_k_steps(b_seq[:, 0], z_seq[:, 0], acts[:, :4])
+    mx.eval(b_r, z_r, e_r)
+    assert b_r.shape == (B, 4, S) and z_r.shape == (B, 4, F) and e_r.shape == (B, 4, 8)
+    assert np.allclose(np.asarray(mx.sum(b_r, axis=-1)), 1.0, atol=1e-4)
+    assert float(np.max(np.abs(np.asarray(z_r)))) <= 2.51
+    print("[PASS] Unified FiberSBJEPA (collapse immunity, sphere+Kalman+fiber grads, bounded g=0 rollout)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -542,4 +586,5 @@ if __name__ == "__main__":
     test_open_loop_rollout_training_fsb_and_gru()
     test_continuous_action_visual_sbg_jepa()
     test_visual_factored_and_cont_factored_sbg_jepa()
+    test_fiber_sbg_jepa_collapse_and_grads()
     print("\nALL SPHERE & JEPA TESTS PASSED")

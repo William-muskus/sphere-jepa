@@ -1051,3 +1051,243 @@ class FactoredContinuousActionVisualSBJEPA(nn.Module):
         return mx.stack(rolls, axis=1)
 
 
+# ========================================= Unified Fiber-Bundle Spherical Belief-JEPA
+
+
+class FiberSBJEPA(nn.Module):
+    """Unified Fiber-Bundle Spherical Belief-JEPA on Delta^{S-1} x R^{fiber_dim}.
+
+    Combines BOTH worlds in one decoder-free, EMA-free, SIGReg-free JEPA:
+      1. Base Manifold (Fisher-Rao Sphere b_t in Delta^{S-1}):
+         Exact multimodal Bayes filtering + amplitude-basis continuous-action
+         spherical transitions T(a_t) = u(a_t)^2 / ||u(a_t)||^2. Handles
+         perceptual aliasing, landmarks, and supplies observation-entropy
+         confidence H_obs(e_t) to the continuous fiber!
+      2. Smooth Continuous Fiber (z_t in R^{fiber_dim}):
+         Residual continuous dynamics z_{t+1|t} = c * z_t + Delta(z_t, b_t, a_t)
+         with ZERO spatial quantization error, updated by an information-gated
+         Kalman filter z_{t+1} = (1 - g) * z_{t+1|t} + g * y(I_{t+1}).
+         Inside aliased zones, g -> 0 so z coasts smoothly on dead-reckoning;
+         at landmarks, g -> 1 to eliminate drift!
+      3. Bayesian Missing-Observation Rollouts (g = 0):
+         Unlike GRU-JEPA, open-loop rollouts NEVER feed predicted embeddings
+         e_hat back into the encoder/recurrence — they simply set g = 0 and
+         evolve (b, z) contractively!
+    """
+
+    def __init__(
+        self,
+        img_size=16,
+        in_channels=3,
+        emb_dim=16,
+        fiber_dim=32,
+        act_dim=2,
+        n_states=64,
+        n_basis=12,
+        kappa=8.0,
+        tau=2.5,
+        seed=0,
+    ):
+        super().__init__()
+        self.img_size = int(img_size)
+        self.in_channels = int(in_channels)
+        self.emb_dim = int(emb_dim)
+        self.fiber_dim = int(fiber_dim)
+        self.act_dim = int(act_dim)
+        self.n_states = int(n_states)
+        self.n_basis = int(n_basis)
+        self._fixed_kappa = float(kappa)
+
+        rng = np.random.default_rng(seed)
+        # Shared CNN encoder outputting [e_raw (emb_dim), y_obs (fiber_dim)].
+        self.enc = PixelConvEncoder(
+            emb_dim=emb_dim + fiber_dim, img_size=img_size, in_channels=in_channels,
+            hidden_dim=96, normalize=False,
+        )
+
+        # ---- Base Fisher-Rao sphere parameters ----
+        W0 = rng.normal(size=(n_states, emb_dim)).astype(np.float32)
+        W0 /= np.linalg.norm(W0, axis=-1, keepdims=True) + 1e-8
+        self.prototypes = mx.array(W0)
+
+        self.act_fc1 = nn.Linear(act_dim, 32)
+        self.act_fc2 = nn.Linear(32, n_basis)
+
+        alpha_dir = np.full(n_states, float(tau) / n_states, dtype=np.float64)
+        P0 = np.empty((n_basis, n_states, n_states), dtype=np.float64)
+        for m in range(n_basis):
+            for s in range(n_states):
+                P0[m, s] = rng.dirichlet(alpha_dir)
+        u0 = 2.0 * np.sqrt(np.maximum(P0, 1e-12))
+        u0 /= np.sqrt(np.sum(u0 * u0, axis=-1, keepdims=True) + 1e-12)
+        self.basis_param = mx.array((2.0 * u0).astype(np.float32))
+
+        # ---- Smooth continuous fiber dynamics & information-gated Kalman update ----
+        self.b_proj = nn.Linear(n_states, 16)
+        self.act_lin = nn.Linear(act_dim, fiber_dim)  # direct smooth Euclidean action integrator!
+        self.dyn_fc1 = nn.Linear(fiber_dim + 16 + act_dim, 64)
+        self.dyn_fc2 = nn.Linear(64, fiber_dim)
+
+        # Kalman gain gate conditioned on [z_pred, y_obs, b_post_proj, H_obs_norm].
+        self.gate_fc1 = nn.Linear(2 * fiber_dim + 16 + 1, 48)
+        self.gate_fc2 = nn.Linear(48, fiber_dim)
+
+        # Joint fiber + sphere predictive readout -> S^{emb_dim - 1}.
+        self.read_fc1 = nn.Linear(fiber_dim + 16, 64)
+        self.read_fc2 = nn.Linear(64, emb_dim)
+
+    def encode_both(self, imgs):
+        """imgs: (..., H, W, C) -> (e in S^{emb_dim-1}, y in (-2, 2)^{fiber_dim})."""
+        raw = self.enc(imgs)
+        e = _l2_normalize(raw[..., :self.emb_dim])
+        y = 2.0 * mx.tanh(raw[..., self.emb_dim:])
+        return e, y
+
+    def encode(self, imgs):
+        return self.encode_both(imgs)[0]
+
+    def unit_prototypes(self):
+        return _l2_normalize(self.prototypes)
+
+    def project_params(self):
+        self.basis_param = project_to_sphere(self.basis_param, radius=2.0)
+        self.prototypes = _l2_normalize(self.prototypes)
+
+    def action_transitions(self, acts):
+        lead = acts.shape[:-1]
+        M, S = self.n_basis, self.n_states
+        a_flat = acts.reshape(-1, self.act_dim)
+        alpha = mx.softmax(self.act_fc2(nn.silu(self.act_fc1(a_flat))), axis=-1)
+        raw = (alpha @ self.basis_param.reshape(M, S * S)).reshape(lead + (S, S))
+        u2 = raw * raw
+        return u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
+
+    def _fiber_predict(self, z, b, a_t):
+        """Smooth contractive continuous-fiber step conditioned on belief b and action a_t."""
+        bp = nn.silu(self.b_proj(b))
+        delta = self.act_lin(a_t) + self.dyn_fc2(nn.silu(self.dyn_fc1(mx.concatenate([z, bp, a_t], axis=-1))))
+        # Gentle contractive bound keeps open-loop rollouts strictly bounded & stable!
+        return 2.5 * mx.tanh((0.98 * z + 0.5 * delta) / 2.5)
+
+    def _fiber_readout(self, z, b):
+        bp = nn.silu(self.b_proj(b))
+        return _l2_normalize(self.read_fc2(nn.silu(self.read_fc1(mx.concatenate([z, bp], axis=-1)))))
+
+    def log_density_ratios(self, e_chunks, ref_e=None):
+        B, L, d = e_chunks.shape
+        W = self.unit_prototypes()
+        kap = self._fixed_kappa
+        e_flat = e_chunks.reshape(-1, d)
+        scores = kap * (e_flat @ W.T)
+        ref_scores = scores if ref_e is None else kap * (ref_e.reshape(-1, d) @ W.T)
+        n_ref = float(ref_scores.shape[0])
+        log_z = mx.logsumexp(ref_scores, axis=0, keepdims=True) - math.log(max(n_ref, 1.0))
+        return (scores - log_z).reshape(B, L, self.n_states)
+
+    def forward_filter(self, img_chunks, act_chunks, ref_e=None, return_states=False, rollout_steps=0):
+        """Joint Fisher-Rao sphere + Kalman-gated continuous fiber filtering (+ missing-obs rollout).
+
+        Returns:
+          total_pred_loss: sphere_nce + fiber_nce (0.0 identically if encoder collapses!)
+          ent_usage:       marginal sphere belief entropy for state consolidation
+          e_chunks:        (B, L, emb_dim) unit observation embeddings
+          (optional if return_states): b_seq (B, L, S), z_seq (B, L, fiber_dim)
+        """
+        e_chunks, y_chunks = self.encode_both(img_chunks)  # (B, L, d), (B, L, F)
+        log_r = self.log_density_ratios(e_chunks, ref_e=ref_e)
+        T_seq = self.action_transitions(act_chunks)  # (B, L-1, S, S)
+        B, L, S = log_r.shape
+        inv_log_s = 1.0 / max(math.log(float(S)), 1.0)
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        roll_start = (L - 1) - roll_h
+
+        # t = 0 initialization from x_0.
+        lr0 = log_r[:, 0, :]
+        m0 = mx.max(lr0, axis=-1, keepdims=True)
+        r0 = mx.exp(lr0 - m0)
+        b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)
+        z = y_chunks[:, 0, :]
+
+        usage = mx.sum(b, axis=0)
+        sphere_neg_pmi = mx.array(0.0, dtype=mx.float32)
+        e_hat_list = []
+        b_list = [b] if return_states else None
+        z_list = [z] if return_states else None
+
+        for t in range(L - 1):
+            # 1. Predict next sphere belief + continuous fiber state.
+            b_pred = mx.matmul(b[:, None, :], T_seq[:, t, :, :])[:, 0, :]
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+            z_pred = self._fiber_predict(z, b, act_chunks[:, t, :])
+            e_hat_list.append(self._fiber_readout(z_pred, b_pred))
+
+            # 2. Score sphere belief against observation x_{t+1}.
+            lrt = log_r[:, t + 1, :]
+            mt = mx.max(lrt, axis=-1, keepdims=True)
+            rt = mx.exp(lrt - mt)
+            unnorm = b_pred * rt
+            c_t = mx.sum(unnorm, axis=-1)
+            log_ev = mt[:, 0] + mx.log(mx.maximum(c_t, 1e-12))
+            sphere_neg_pmi = sphere_neg_pmi - mx.mean(log_ev)
+
+            if t < roll_start:
+                # Posterior sphere belief + observation-entropy-guided Kalman fiber update.
+                b = unnorm / mx.maximum(c_t[:, None], 1e-12)
+                p_obs = rt / mx.maximum(mx.sum(rt, axis=-1, keepdims=True), 1e-12)
+                h_obs = (-mx.sum(p_obs * mx.log(mx.maximum(p_obs, 1e-12)), axis=-1, keepdims=True)) * inv_log_s
+                bp_post = nn.silu(self.b_proj(b))
+                yt = y_chunks[:, t + 1, :]
+                g = mx.sigmoid(self.gate_fc2(nn.silu(self.gate_fc1(mx.concatenate([z_pred, yt, bp_post, h_obs], axis=-1)))))
+                z = (1.0 - g) * z_pred + g * yt
+            else:
+                # Bayesian missing-observation open-loop rollout (g = 0, zero feedback instability!).
+                b = b_pred
+                z = z_pred
+
+            usage = usage + mx.sum(b, axis=0)
+            if return_states:
+                b_list.append(b)
+                z_list.append(z)
+
+        sphere_loss = sphere_neg_pmi / max(L - 1, 1)
+
+        # Joint fiber + sphere InfoNCE prediction loss (provably 0.0 on collapsed encoder!).
+        e_hat = mx.stack(e_hat_list, axis=1)  # (B, L-1, d)
+        d = self.emb_dim
+        e_bank = e_chunks.reshape(-1, d) if ref_e is None else ref_e.reshape(-1, d)
+        eh_f = e_hat.reshape(-1, d)
+        et_f = e_chunks[:, 1:, :].reshape(-1, d)
+        kap = self._fixed_kappa
+        pos = kap * mx.sum(eh_f * et_f, axis=-1)
+        log_z = mx.logsumexp(kap * (eh_f @ e_bank.T), axis=-1) - math.log(float(e_bank.shape[0]))
+        fiber_loss = -mx.mean(pos - log_z)
+
+        total_pred_loss = 0.5 * sphere_loss + 0.5 * fiber_loss
+        p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
+        ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
+
+        if return_states:
+            return total_pred_loss, ent_usage, e_chunks, mx.stack(b_list, axis=1), mx.stack(z_list, axis=1)
+        return total_pred_loss, ent_usage, e_chunks
+
+    def imagine_k_steps(self, b_start, z_start, a_future):
+        """Pure open-loop (g=0) continuous-action rollout on Delta^{S-1} x R^{fiber_dim}.
+
+        Returns (b_rolls (M, H, S), z_rolls (M, H, F), e_rolls (M, H, d)).
+        """
+        T_seq = self.action_transitions(a_future)  # (M, H, S, S)
+        b, z = b_start, z_start
+        b_rolls, z_rolls, e_rolls = [], [], []
+        for step in range(int(a_future.shape[1])):
+            b_next = mx.matmul(b[:, None, :], T_seq[:, step, :, :])[:, 0, :]
+            b_next = b_next / mx.maximum(mx.sum(b_next, axis=-1, keepdims=True), 1e-12)
+            z_next = self._fiber_predict(z, b, a_future[:, step, :])
+            e_next = self._fiber_readout(z_next, b_next)
+            b, z = b_next, z_next
+            b_rolls.append(b)
+            z_rolls.append(z)
+            e_rolls.append(e_next)
+        return mx.stack(b_rolls, axis=1), mx.stack(z_rolls, axis=1), mx.stack(e_rolls, axis=1)
+
+
+

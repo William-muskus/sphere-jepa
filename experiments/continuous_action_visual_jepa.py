@@ -42,6 +42,7 @@ from experiments.continuous_sphere_jepa import _eval_nuisance_r2, _fit_ridge_pro
 from visual_sphere_jepa import (
     ContinuousActionVisualSBJEPA,
     FactoredContinuousActionVisualSBJEPA,
+    FiberSBJEPA,
     VisualContFlatJEPA,
     VisualContGRUJEPA,
     VisualContPixelReconGRU,
@@ -636,9 +637,9 @@ def _save_figures(env, results, out_dir):
     # 2. 4-panel A/B comparison figure.
     labels = [r["label"] for r in results]
     x = np.arange(len(labels))
-    colors = ["#a36a9a", "#7f7f7f", "#4c78a8", "#e45756", "#72b7b2", "#2ca02c"]
+    colors = ["#a36a9a", "#7f7f7f", "#4c78a8", "#e45756", "#72b7b2", "#f58518", "#2ca02c"]
 
-    fig, axes = plt.subplots(1, 4, figsize=(17.0, 4.3))
+    fig, axes = plt.subplots(1, 4, figsize=(17.5, 4.3))
     # Panel 1: Aliased Interior Continuous Localization R^2
     ax = axes[0]
     vals = [100 * max(r["int_r2"], 0.0) for r in results]
@@ -859,6 +860,190 @@ def run_factored_belief_arm(
     }
 
 
+def _eval_fiber_visual_mpc(model, env, e_cal_mx, n_tasks=30, horizon=6, n_cand=48,
+                           max_plan_steps=18, goal_tol=0.38, seed=123):
+    """Zero-shot continuous-action MPC on Delta^{S-1} x R^F (sphere goal likelihood + fiber cosine)."""
+    rng = np.random.default_rng(seed)
+    W_unit = model.unit_prototypes()
+    kap = model._fixed_kappa
+    ref_scores = kap * (e_cal_mx @ W_unit.T)
+    log_z = mx.logsumexp(ref_scores, axis=0, keepdims=True) - math.log(float(ref_scores.shape[0]))
+    inv_log_s = 1.0 / max(math.log(float(model.n_states)), 1.0)
+    mx.eval(W_unit, log_z)
+
+    successes = 0
+    for _ in range(n_tasks):
+        cur = rng.uniform(env.margin, env.world_size - env.margin, size=2).astype(np.float32)
+        burn_pos = [cur]
+        burn_acts = []
+        for _ in range(6):
+            ang = float(rng.uniform(0.0, 2.0 * math.pi))
+            sp = float(rng.uniform(0.18, env.max_step))
+            a = np.array([sp * math.cos(ang), sp * math.sin(ang)], dtype=np.float32)
+            cur = env.step(cur, a)
+            burn_acts.append(a)
+            burn_pos.append(cur)
+        burn_imgs, _ = env.render_frames(np.stack(burn_pos, axis=0), rng)
+
+        for _ in range(50):
+            goal_pos = rng.uniform(env.margin, env.world_size - env.margin, size=2).astype(np.float32)
+            if (not env.is_interior_aliased(goal_pos[None])[0]) and np.linalg.norm(goal_pos - cur) >= 1.8:
+                break
+        goal_img, _ = env.render_frames(goal_pos[None], rng)
+
+        _, _, _, b_burn, z_burn = model.forward_filter(
+            mx.array(burn_imgs)[None], mx.array(np.stack(burn_acts, axis=0))[None],
+            ref_e=e_cal_mx, return_states=True,
+        )
+        b_cur = b_burn[0, -1]  # (S,)
+        z_cur = z_burn[0, -1]  # (F,)
+        e_goal, _ = model.encode_both(mx.array(goal_img))  # (1, d)
+        lr_goal = kap * (e_goal @ W_unit.T) - log_z
+        r_goal = mx.exp(lr_goal[0] - mx.max(lr_goal[0]))
+        e_goal_v = e_goal[0]
+        mx.eval(b_cur, z_cur, r_goal, e_goal_v)
+
+        reached = False
+        for _ in range(max_plan_steps):
+            if float(np.linalg.norm(cur - goal_pos)) <= goal_tol:
+                reached = True
+                break
+            cands = _sample_smooth_action_candidates(rng, n_cand, horizon, env.max_step)
+            b_rep = mx.broadcast_to(b_cur[None, :], (n_cand, model.n_states))
+            z_rep = mx.broadcast_to(z_cur[None, :], (n_cand, model.fiber_dim))
+            b_rolls, _, e_rolls = model.imagine_k_steps(b_rep, z_rep, mx.array(cands))
+            # Combine global multimodal sphere match + continuous metric fiber cosine alignment!
+            s_sphere = mx.log(mx.maximum(mx.sum(b_rolls * r_goal[None, None, :], axis=-1), 1e-12))
+            s_fiber = kap * mx.sum(e_rolls * e_goal_v[None, None, :], axis=-1)
+            scores = mx.max(s_sphere + s_fiber, axis=-1)
+            best_i = int(mx.argmax(scores).item())
+            a_exec = cands[best_i, 0]
+            cur = env.step(cur, a_exec)
+
+            # One-step joint Fisher-Rao sphere + Kalman-gated continuous fiber filter update!
+            nxt_img, _ = env.render_frames(cur[None], rng)
+            a_mx = mx.array(a_exec)[None]
+            T_one = model.action_transitions(a_mx)[0]
+            b_pred = (b_cur[None, :] @ T_one)[0]
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred), 1e-12)
+            z_pred = model._fiber_predict(z_cur[None, :], b_cur[None, :], a_mx)[0]
+
+            e_nxt, y_nxt = model.encode_both(mx.array(nxt_img))
+            lr_nxt = kap * (e_nxt @ W_unit.T) - log_z
+            rt = mx.exp(lr_nxt[0] - mx.max(lr_nxt[0]))
+            unnorm = b_pred * rt
+            b_cur = unnorm / mx.maximum(mx.sum(unnorm), 1e-12)
+            p_obs = rt / mx.maximum(mx.sum(rt), 1e-12)
+            h_obs = (-mx.sum(p_obs * mx.log(mx.maximum(p_obs, 1e-12))) * inv_log_s).reshape(1, 1)
+            bp_post = nn.silu(model.b_proj(b_cur[None, :]))
+            g = mx.sigmoid(model.gate_fc2(nn.silu(model.gate_fc1(
+                mx.concatenate([z_pred[None, :], y_nxt, bp_post, h_obs], axis=-1)
+            ))))[0]
+            z_cur = (1.0 - g) * z_pred + g * y_nxt[0]
+            mx.eval(b_cur, z_cur)
+
+        if reached or float(np.linalg.norm(cur - goal_pos)) <= goal_tol:
+            successes += 1
+    return successes / max(n_tasks, 1)
+
+
+def run_fiber_belief_arm(
+    env, tr, cal, te, n_states=64, fiber_dim=32, n_basis=12, emb_dim=16,
+    kappa=8.0, ent_weight=0.10, rollout_steps=6, steps=900, batch_size=32, chunk_len=24,
+    lr_enc=2e-3, lr_trans=5e-2, seed=0, nav_tasks=30,
+):
+    mx.random.seed(seed)
+    rng = np.random.default_rng(seed)
+    model = FiberSBJEPA(
+        img_size=env.img_size, in_channels=3, emb_dim=emb_dim, fiber_dim=fiber_dim,
+        act_dim=env.act_dim, n_states=n_states, n_basis=n_basis, kappa=kappa, seed=seed,
+    )
+    opt_enc = optim.Adam(learning_rate=lr_enc)
+    opt_trans = optim.Adam(learning_rate=lr_trans)
+    roll_h = int(rollout_steps)
+
+    def loss_fn(m, xb, ab, ew):
+        pred_loss, ent, _ = m.forward_filter(xb, ab, rollout_steps=roll_h)
+        return pred_loss + ew * ent, (pred_loss, ent)
+
+    vg = nn.value_and_grad(model, loss_fn)
+    state = [model.state, opt_enc.state, opt_trans.state]
+
+    def _raw_step(xb, ab, ew):
+        (loss, (pred_loss, ent)), grads = vg(model, xb, ab, ew)
+        all_p = model.trainable_parameters()
+        g_trans = {"basis_param": grads["basis_param"]}
+        g_enc = {k: v for k, v in grads.items() if k != "basis_param"}
+        enc_p = {k: v for k, v in all_p.items() if k != "basis_param"}
+        model.update(opt_enc.apply_gradients(g_enc, enc_p))
+        model.update(opt_trans.apply_gradients(g_trans, {"basis_param": all_p["basis_param"]}))
+        model.project_params()
+        return loss, pred_loss, ent
+
+    step_fn = partial(mx.compile, inputs=state, outputs=state)(_raw_step) if mx.default_device() == mx.gpu else _raw_step
+    tr_imgs_mx = mx.array(tr["imgs"])
+    tr_acts_mx = mx.array(tr["acts"])
+    max_start = len(tr["acts"]) - chunk_len
+    consol_start = int(0.75 * steps)
+    t0 = time.perf_counter()
+
+    for step in range(1, steps + 1):
+        starts = rng.integers(0, max_start, size=batch_size, dtype=np.int32)
+        offsets = starts[:, None] + np.arange(chunk_len, dtype=np.int32)[None, :]
+        ew = mx.array(float(ent_weight) if (ent_weight > 0.0 and step > consol_start) else 0.0, dtype=mx.float32)
+        loss, pred_loss, ent = step_fn(tr_imgs_mx[mx.array(offsets)], tr_acts_mx[mx.array(offsets[:, :-1])], ew)
+        if step % 150 == 0 or step == steps:
+            mx.eval(state, loss, pred_loss, ent)
+            print(f"    step {step:4d}/{steps}: pmi={-float(pred_loss.item())/math.log(2.0):.3f} bits, H={float(ent.item()):.2f} ({time.perf_counter()-t0:.1f}s)", flush=True)
+        else:
+            mx.eval(state)
+
+    elapsed = time.perf_counter() - t0
+    e_cal = _encode_batched(model, cal["imgs"])
+    e_te = _encode_batched(model, te["imgs"])
+    e_cal_mx = mx.array(e_cal.astype(np.float32))
+    nuisance_r2 = _eval_nuisance_r2(e_cal, cal["nuis"], e_te, te["nuis"])
+
+    _, _, _, b_cal_mx, z_cal_mx = model.forward_filter(
+        mx.array(cal["imgs"])[None], mx.array(cal["acts"])[None], ref_e=e_cal_mx, return_states=True,
+    )
+    pmi_te_mx, _, _, b_te_mx, z_te_mx = model.forward_filter(
+        mx.array(te["imgs"])[None], mx.array(te["acts"])[None], ref_e=e_cal_mx, return_states=True,
+    )
+    mx.eval(b_cal_mx, z_cal_mx, b_te_mx, z_te_mx, pmi_te_mx)
+    b_cal = np.asarray(b_cal_mx[0], dtype=np.float64)
+    z_cal = np.asarray(z_cal_mx[0], dtype=np.float64)
+    b_te = np.asarray(b_te_mx[0], dtype=np.float64)
+    z_te = np.asarray(z_te_mx[0], dtype=np.float64)
+
+    # Exact 96-D state (64 sphere + 32 continuous fiber) matching all other 96-D memory arms!
+    rep_cal = np.concatenate([b_cal, z_cal], axis=-1)
+    rep_te = np.concatenate([b_te, z_te], axis=-1)
+    W_pos, pos_m = _eval_pos_metrics(rep_cal, cal["pos"], rep_te, te["pos"], env)
+
+    idxs = list(range(30, len(te["acts"]) - 12, 7))
+    b_starts = mx.array(b_te[idxs].astype(np.float32))
+    z_starts = mx.array(z_te[idxs].astype(np.float32))
+    a_fut10 = mx.array(np.stack([te["acts"][i:i + 10] for i in idxs], axis=0))
+    b_rolls, z_rolls, _ = model.imagine_k_steps(b_starts, z_starts, a_fut10)
+    mx.eval(b_rolls, z_rolls)
+    rep_rolls = np.concatenate([np.asarray(b_rolls, dtype=np.float64), np.asarray(z_rolls, dtype=np.float64)], axis=-1)
+    true_pos = {k: np.stack([te["pos"][i + k] for i in idxs], axis=0) for k in (1, 5, 10)}
+    imag = _eval_rollout_pos(W_pos, rep_rolls, true_pos)
+
+    nav = _eval_fiber_visual_mpc(model, env, e_cal_mx, n_tasks=nav_tasks, seed=seed + 777)
+    active = int(np.sum(b_cal.mean(axis=0) > 1e-3))
+    return {
+        "elapsed_s": elapsed,
+        "test_pmi_bits": -float(pmi_te_mx.item()) / math.log(2.0),
+        "nuisance_r2": nuisance_r2,
+        **pos_m,
+        "imag": imag,
+        "nav_success": nav,
+        "active_states": active,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description="Continuous-Action Raw-RGB Visual SB-JEPA Benchmark")
     ap.add_argument("--train-steps", type=int, default=20000)
@@ -891,21 +1076,21 @@ def main():
 
     results = []
 
-    print("[1/6] Training Pixel-Recon GRU (Cont-Act, Conv2d + GRU + ConvTranspose2d)...", flush=True)
+    print("[1/7] Training Pixel-Recon GRU (Cont-Act, Conv2d + GRU + ConvTranspose2d)...", flush=True)
     r1 = run_baseline_arm(env, tr, cal, te, kind="pixel_recon", emb_dim=args.emb_dim, hidden_dim=args.n_states,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
                           seed=args.seed, nav_tasks=args.nav_tasks)
     r1["label"] = "Pixel-Recon GRU"
     results.append(r1)
 
-    print("[2/6] Training Visual Flat JEPA (Cont-Act, no memory)...", flush=True)
+    print("[2/7] Training Visual Flat JEPA (Cont-Act, no memory)...", flush=True)
     r2 = run_baseline_arm(env, tr, cal, te, kind="flat", emb_dim=args.emb_dim, kappa=args.kappa,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
                           seed=args.seed, nav_tasks=args.nav_tasks)
     r2["label"] = "Visual Flat JEPA"
     results.append(r2)
 
-    print(f"[3/6] Training Visual GRU-JEPA (Cont-Act, H={args.n_states}, stable rollout=0)...", flush=True)
+    print(f"[3/7] Training Visual GRU-JEPA (Cont-Act, H={args.n_states}, stable rollout=0)...", flush=True)
     r3 = run_baseline_arm(env, tr, cal, te, kind="gru", emb_dim=args.emb_dim, hidden_dim=args.n_states,
                           kappa=args.kappa, rollout_steps=0,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
@@ -913,7 +1098,7 @@ def main():
     r3["label"] = "Visual GRU-JEPA"
     results.append(r3)
 
-    print(f"[4/6] Training Visual Softmax (Cont-Act, S={args.n_states}, M={args.n_basis}, rollout={args.rollout_steps})...", flush=True)
+    print(f"[4/7] Training Visual Softmax (Cont-Act, S={args.n_states}, M={args.n_basis}, rollout={args.rollout_steps})...", flush=True)
     r4 = run_belief_arm(env, tr, cal, te, trans_mode="softmax", n_states=args.n_states, n_basis=args.n_basis,
                         emb_dim=args.emb_dim, kappa=args.kappa, ent_weight=0.0, rollout_steps=args.rollout_steps,
                         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
@@ -921,7 +1106,7 @@ def main():
     r4["label"] = "Visual Softmax"
     results.append(r4)
 
-    print(f"[5/6] Training Visual SB-JEPA (Cont-Act, S={args.n_states}, M={args.n_basis}, Sphere + rollout)...", flush=True)
+    print(f"[5/7] Training Visual SB-JEPA (Cont-Act, S={args.n_states}, M={args.n_basis}, Sphere + rollout)...", flush=True)
     r5 = run_belief_arm(env, tr, cal, te, trans_mode="sphere", n_states=args.n_states, n_basis=args.n_basis,
                         emb_dim=args.emb_dim, kappa=args.kappa, ent_weight=args.ent_weight, rollout_steps=args.rollout_steps,
                         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
@@ -930,7 +1115,7 @@ def main():
     results.append(r5)
 
     s_f = max(args.n_states // 2, 16)
-    print(f"[6/6] Training Factored Visual SB-JEPA (K=2, S={s_f} -> {s_f**2:,} states, M={args.n_basis}, Sphere + rollout)...", flush=True)
+    print(f"[6/7] Training Factored Visual SB-JEPA (K=2, S={s_f} -> {s_f**2:,} states, M={args.n_basis}, Sphere + rollout)...", flush=True)
     r6 = run_factored_belief_arm(env, tr, cal, te, trans_mode="sphere", n_factors=2, n_states=s_f,
                                  factor_dim=max(args.emb_dim // 2, 8), n_basis=args.n_basis,
                                  kappa=args.kappa, ent_weight=args.ent_weight, rollout_steps=args.rollout_steps,
@@ -938,6 +1123,16 @@ def main():
                                  seed=args.seed, nav_tasks=args.nav_tasks)
     r6["label"] = "Factored SB (K=2)"
     results.append(r6)
+
+    s_base = max(args.n_states - 32, 32)
+    f_dim = args.n_states - s_base  # 64 + 32 = 96D exact state parity!
+    print(f"[7/7] Training Unified Fiber SB-JEPA (S={s_base} sphere + {f_dim}D Kalman fiber, rollout={args.rollout_steps}, UNIFIED)...", flush=True)
+    r7 = run_fiber_belief_arm(env, tr, cal, te, n_states=s_base, fiber_dim=f_dim, n_basis=args.n_basis,
+                              emb_dim=args.emb_dim, kappa=args.kappa, ent_weight=args.ent_weight,
+                              rollout_steps=args.rollout_steps, steps=args.steps, batch_size=args.batch_size,
+                              chunk_len=args.chunk_len, seed=args.seed, nav_tasks=args.nav_tasks)
+    r7["label"] = "Fiber SB-JEPA"
+    results.append(r7)
 
     print("\n" + "=" * 124)
     print(f"{'Arm':18s} | {'PosR2':>6s} | {'PosErr':>6s} | {'IntR2':>6s} | {'IntErr':>6s} | {'NuisR2':>6s} | {'Im@1':>6s} | {'Im@5':>6s} | {'Im@10':>6s} | {'Nav%':>5s} | {'States':>6s} | {'Time':>5s}")
