@@ -115,6 +115,9 @@ class CompositionalAliasedWorld:
         W = rng.normal(scale=1.0 / math.sqrt(dim), size=(dim, 2 * dim)).astype(np.float32)
         W2 = rng.normal(scale=1.0 / math.sqrt(2 * dim), size=(2 * dim, dim)).astype(np.float32)
         feat = np.tanh(raw @ W) @ W2
+        # Center across states before normalizing so constant DC offsets never
+        # collapse state-to-state separation (especially on binary switches).
+        feat = feat - feat.mean(axis=0, keepdims=True)
         feat = feat / (np.std(feat) + 1e-6)
         return feat.astype(np.float32)
 
