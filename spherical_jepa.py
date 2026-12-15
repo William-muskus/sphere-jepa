@@ -266,8 +266,8 @@ class RecurrentContinuousJEPA(nn.Module):
     def encode(self, x):
         return _l2_normalize(self.enc(x))
 
-    def forward_sequence(self, x_chunks, act_chunks):
-        """Run action-conditioned GRU over (B, L, D) chunks.
+    def forward_sequence(self, x_chunks, act_chunks, rollout_steps=0):
+        """Run action-conditioned GRU over (B, L, D) chunks (+ optional open-loop rollout tail).
 
         Returns:
           pred_loss: InfoNCE predictive loss matching SB-JEPA's exact scale
@@ -278,9 +278,28 @@ class RecurrentContinuousJEPA(nn.Module):
         """
         e_chunks = self.encode(x_chunks)  # (B, L, d)
         a_emb = self.act_emb(act_chunks)  # (B, L-1, d)
-        gru_in = mx.concatenate([e_chunks[:, :-1, :], a_emb], axis=-1)  # (B, L-1, 2d)
-        h_seq = self.gru(gru_in)  # (B, L-1, H)
-        e_hat = _l2_normalize(self.pred_head(h_seq))  # (B, L-1, d)
+        L = int(x_chunks.shape[1])
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+
+        if roll_h == 0:
+            gru_in = mx.concatenate([e_chunks[:, :-1, :], a_emb], axis=-1)  # (B, L-1, 2d)
+            h_seq = self.gru(gru_in)  # (B, L-1, H)
+            e_hat = _l2_normalize(self.pred_head(h_seq))  # (B, L-1, d)
+        else:
+            pre = (L - 1) - roll_h
+            h_pre = self.gru(mx.concatenate([e_chunks[:, :pre, :], a_emb[:, :pre, :]], axis=-1))
+            e_pre = _l2_normalize(self.pred_head(h_pre))
+            h = h_pre[:, -1, :]
+            e_cur = e_pre[:, -1, :]
+            h_tail, e_tail = [], []
+            for t in range(pre, L - 1):
+                inp = mx.concatenate([e_cur, a_emb[:, t, :]], axis=-1)[:, None, :]
+                h = self.gru(inp, hidden=h)[:, 0, :]
+                e_cur = _l2_normalize(self.pred_head(h))
+                h_tail.append(h)
+                e_tail.append(e_cur)
+            h_seq = mx.concatenate([h_pre, mx.stack(h_tail, axis=1)], axis=1)
+            e_hat = mx.concatenate([e_pre, mx.stack(e_tail, axis=1)], axis=1)
 
         B, Lm1, d = e_hat.shape
         e_bank = e_chunks.reshape(-1, d)  # (N_bank, d)

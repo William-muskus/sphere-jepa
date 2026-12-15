@@ -341,3 +341,345 @@ class VisualPixelReconGRU(nn.Module):
             e_cur = _l2_normalize(self.pred_emb(h))
             preds.append(e_cur)
         return mx.stack(preds, axis=1)
+
+
+# ========================================= Continuous-Action Visual SB-JEPA
+
+
+class ContinuousActionVisualSBJEPA(nn.Module):
+    """Pure-pixel, continuous-action Spherical (or Softmax) Belief-JEPA.
+
+    Replaces discrete action tables T_a with an amplitude-basis Fisher-Rao
+    spherical transition operator conditioned on continuous action vectors
+    a_t in R^{act_dim}:
+
+        u(s, .; a_t) = sum_{m=1}^{M} alpha_m(a_t) U_m(s, .)
+        T(s' | s, a_t) = u(s, s'; a_t)^2 / ||u(s, .; a_t)||_2^2      (sphere)
+        T(s' | s, a_t) = softmax(sum_m alpha_m(a_t) Z_m(s, .))       (softmax)
+
+    Supports arbitrary continuous actions a_t in R^{act_dim}, batched single-GEMM
+    transition synthesis across (B, L-1), optional open-loop rollout training
+    (rollout_steps > 0), and vectorized belief-space MPC imagination!
+    """
+
+    def __init__(
+        self,
+        img_size=16,
+        in_channels=3,
+        emb_dim=16,
+        act_dim=2,
+        n_states=96,
+        n_basis=12,
+        trans_mode="sphere",
+        kappa=8.0,
+        tau=2.5,
+        seed=0,
+    ):
+        super().__init__()
+        self.img_size = int(img_size)
+        self.in_channels = int(in_channels)
+        self.emb_dim = int(emb_dim)
+        self.act_dim = int(act_dim)
+        self.n_states = int(n_states)
+        self.n_basis = int(n_basis)
+        self.trans_mode = trans_mode
+        self._fixed_kappa = float(kappa)
+
+        rng = np.random.default_rng(seed)
+        self.enc = PixelConvEncoder(emb_dim=emb_dim, img_size=img_size, in_channels=in_channels)
+
+        W0 = rng.normal(size=(n_states, emb_dim)).astype(np.float32)
+        W0 /= np.linalg.norm(W0, axis=-1, keepdims=True) + 1e-8
+        self.prototypes = mx.array(W0)
+
+        # Action-to-basis coefficient network (outputs smooth continuous weights).
+        self.act_fc1 = nn.Linear(act_dim, 32)
+        self.act_fc2 = nn.Linear(32, n_basis)
+
+        # Initialize M diverse basis transition operators (S x S each).
+        alpha_dir = np.full(n_states, float(tau) / n_states, dtype=np.float64)
+        P0 = np.empty((n_basis, n_states, n_states), dtype=np.float64)
+        for m in range(n_basis):
+            for s in range(n_states):
+                P0[m, s] = rng.dirichlet(alpha_dir)
+
+        if trans_mode == "sphere":
+            u0 = 2.0 * np.sqrt(np.maximum(P0, 1e-12))
+            u0 /= np.sqrt(np.sum(u0 * u0, axis=-1, keepdims=True) + 1e-12)
+            self.basis_param = mx.array((2.0 * u0).astype(np.float32))
+        elif trans_mode == "softmax":
+            z0 = np.log(np.maximum(P0, 1e-12))
+            z0 -= z0.mean(axis=-1, keepdims=True)
+            self.basis_param = mx.array(z0.astype(np.float32))
+        else:
+            raise ValueError(f"unknown trans_mode: {trans_mode}")
+
+    def encode(self, imgs):
+        return self.enc(imgs)
+
+    def unit_prototypes(self):
+        return _l2_normalize(self.prototypes)
+
+    def project_params(self):
+        if self.trans_mode == "sphere":
+            self.basis_param = project_to_sphere(self.basis_param, radius=2.0)
+        self.prototypes = _l2_normalize(self.prototypes)
+
+    def action_transitions(self, acts):
+        """Synthesize row-stochastic transition matrices T(a) for continuous actions.
+
+        Args:
+          acts: (..., act_dim) float32 continuous action vectors.
+
+        Returns:
+          T: (..., S, S) valid row-stochastic transition matrices.
+        """
+        lead = acts.shape[:-1]
+        M, S = self.n_basis, self.n_states
+        a_flat = acts.reshape(-1, self.act_dim)
+        # Softmax-normalized basis weights ensure the linear combination is well-scaled
+        # across the entire continuous action space while allowing rich amplitude mixing.
+        alpha = mx.softmax(self.act_fc2(nn.silu(self.act_fc1(a_flat))), axis=-1)  # (N, M)
+        raw = (alpha @ self.basis_param.reshape(M, S * S)).reshape(lead + (S, S))
+        if self.trans_mode == "sphere":
+            u2 = raw * raw
+            return u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
+        return mx.softmax(raw, axis=-1)
+
+    def log_density_ratios(self, e_chunks, ref_e=None):
+        B, L, d = e_chunks.shape
+        W = self.unit_prototypes()
+        kap = self._fixed_kappa
+        e_flat = e_chunks.reshape(-1, d)
+        scores = kap * (e_flat @ W.T)
+        ref_scores = scores if ref_e is None else kap * (ref_e.reshape(-1, d) @ W.T)
+        n_ref = float(ref_scores.shape[0])
+        log_z = mx.logsumexp(ref_scores, axis=0, keepdims=True) - math.log(max(n_ref, 1.0))
+        return (scores - log_z).reshape(B, L, self.n_states)
+
+    def forward_filter(self, img_chunks, act_chunks, ref_e=None, return_beliefs=False, rollout_steps=0):
+        """Run exact continuous-action Bayes filtering (+ optional open-loop rollout tail).
+
+        Args:
+          img_chunks:    (B, L, H, W, C) float32 RGB frames.
+          act_chunks:    (B, L-1, act_dim) float32 continuous actions.
+          ref_e:         optional (N_ref, d) reference embedding bank.
+          return_beliefs: return (B, L, S) posterior belief sequence.
+          rollout_steps: number of final transitions run open-loop (zero obs reset).
+        """
+        e_chunks = self.encode(img_chunks)  # (B, L, d)
+        log_r = self.log_density_ratios(e_chunks, ref_e=ref_e)
+        T_seq = self.action_transitions(act_chunks)  # (B, L-1, S, S)
+        B, L, S = log_r.shape
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        roll_start = (L - 1) - roll_h
+
+        lr0 = log_r[:, 0, :]
+        m0 = mx.max(lr0, axis=-1, keepdims=True)
+        r0 = mx.exp(lr0 - m0)
+        b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)
+
+        usage = mx.sum(b, axis=0)
+        total_neg_pmi = mx.array(0.0, dtype=mx.float32)
+        belief_list = [b] if return_beliefs else None
+
+        for t in range(L - 1):
+            b_pred = mx.matmul(b[:, None, :], T_seq[:, t, :, :])[:, 0, :]
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+
+            lrt = log_r[:, t + 1, :]
+            mt = mx.max(lrt, axis=-1, keepdims=True)
+            rt = mx.exp(lrt - mt)
+            unnorm = b_pred * rt
+            c_t = mx.sum(unnorm, axis=-1)
+            log_ev = mt[:, 0] + mx.log(mx.maximum(c_t, 1e-12))
+            total_neg_pmi = total_neg_pmi - mx.mean(log_ev)
+
+            if t < roll_start:
+                b = unnorm / mx.maximum(c_t[:, None], 1e-12)
+            else:
+                b = b_pred
+            usage = usage + mx.sum(b, axis=0)
+            if return_beliefs:
+                belief_list.append(b)
+
+        pred_loss = total_neg_pmi / max(L - 1, 1)
+        p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
+        ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
+        if return_beliefs:
+            return pred_loss, ent_usage, e_chunks, mx.stack(belief_list, axis=1)
+        return pred_loss, ent_usage, e_chunks
+
+    def imagine_k_steps(self, b_start, a_future):
+        """Pure open-loop continuous-action imagination in belief space.
+
+        Args:
+          b_start:  (M, S) initial belief states.
+          a_future: (M, K, act_dim) continuous action sequences.
+
+        Returns:
+          (M, K, S) imagined belief trajectory.
+        """
+        T_seq = self.action_transitions(a_future)  # (M, K, S, S)
+        b = b_start
+        rolls = []
+        for step in range(int(a_future.shape[1])):
+            b = mx.matmul(b[:, None, :], T_seq[:, step, :, :])[:, 0, :]
+            b = b / mx.maximum(mx.sum(b, axis=-1, keepdims=True), 1e-12)
+            rolls.append(b)
+        return mx.stack(rolls, axis=1)
+
+
+class VisualContFlatJEPA(nn.Module):
+    """Single-frame continuous-action pure-pixel JEPA (no memory)."""
+
+    def __init__(self, img_size=16, in_channels=3, emb_dim=16, act_dim=2, kappa=8.0):
+        super().__init__()
+        self.emb_dim = int(emb_dim)
+        self.act_dim = int(act_dim)
+        self._fixed_kappa = float(kappa)
+        self.enc = PixelConvEncoder(emb_dim=emb_dim, img_size=img_size, in_channels=in_channels)
+        self.act_proj = nn.Linear(act_dim, emb_dim)
+        self.pred = nn.Sequential(nn.Linear(2 * emb_dim, 64), nn.SiLU(), nn.Linear(64, emb_dim))
+
+    def encode(self, imgs):
+        return self.enc(imgs)
+
+    def forward_sequence(self, img_chunks, act_chunks):
+        e_chunks = self.encode(img_chunks)
+        a_emb = self.act_proj(act_chunks)
+        e_hat = _l2_normalize(self.pred(mx.concatenate([e_chunks[:, :-1, :], a_emb], axis=-1)))
+        d = self.emb_dim
+        e_bank = e_chunks.reshape(-1, d)
+        eh_f = e_hat.reshape(-1, d)
+        et_f = e_chunks[:, 1:, :].reshape(-1, d)
+        kap = self._fixed_kappa
+        pos = kap * mx.sum(eh_f * et_f, axis=-1)
+        log_z = mx.logsumexp(kap * (eh_f @ e_bank.T), axis=-1) - math.log(float(e_bank.shape[0]))
+        return -mx.mean(pos - log_z), e_chunks, e_hat
+
+    def imagine_k_steps(self, img_hist, a_hist, a_future):
+        del a_hist
+        e_cur = self.encode(img_hist[:, -1])
+        preds = []
+        for step in range(int(a_future.shape[1])):
+            e_cur = _l2_normalize(self.pred(mx.concatenate([e_cur, self.act_proj(a_future[:, step])], axis=-1)))
+            preds.append(e_cur)
+        return mx.stack(preds, axis=1)
+
+
+class VisualContGRUJEPA(nn.Module):
+    """Recurrent continuous-action pure-pixel JEPA (matched Conv2d + GRU + rollout InfoNCE)."""
+
+    def __init__(self, img_size=16, in_channels=3, emb_dim=16, hidden_dim=96, act_dim=2, kappa=8.0):
+        super().__init__()
+        self.emb_dim = int(emb_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.act_dim = int(act_dim)
+        self._fixed_kappa = float(kappa)
+        self.enc = PixelConvEncoder(emb_dim=emb_dim, img_size=img_size, in_channels=in_channels)
+        self.act_proj = nn.Linear(act_dim, emb_dim)
+        self.gru = nn.GRU(2 * emb_dim, hidden_dim)
+        self.pred_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, emb_dim))
+
+    def encode(self, imgs):
+        return self.enc(imgs)
+
+    def forward_sequence(self, img_chunks, act_chunks, rollout_steps=0):
+        e_chunks = self.encode(img_chunks)
+        a_emb = self.act_proj(act_chunks)
+        L = int(img_chunks.shape[1])
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        if roll_h == 0:
+            h_seq = self.gru(mx.concatenate([e_chunks[:, :-1, :], a_emb], axis=-1))
+            e_hat = _l2_normalize(self.pred_head(h_seq))
+        else:
+            pre = (L - 1) - roll_h
+            h_pre = self.gru(mx.concatenate([e_chunks[:, :pre, :], a_emb[:, :pre, :]], axis=-1))
+            e_pre = _l2_normalize(self.pred_head(h_pre))
+            h = h_pre[:, -1, :]
+            e_cur = e_pre[:, -1, :]
+            h_tail, e_tail = [], []
+            for t in range(pre, L - 1):
+                inp = mx.concatenate([e_cur, a_emb[:, t, :]], axis=-1)[:, None, :]
+                h = self.gru(inp, hidden=h)[:, 0, :]
+                e_cur = _l2_normalize(self.pred_head(h))
+                h_tail.append(h)
+                e_tail.append(e_cur)
+            h_seq = mx.concatenate([h_pre, mx.stack(h_tail, axis=1)], axis=1)
+            e_hat = mx.concatenate([e_pre, mx.stack(e_tail, axis=1)], axis=1)
+
+        d = self.emb_dim
+        e_bank = e_chunks.reshape(-1, d)
+        eh_f = e_hat.reshape(-1, d)
+        et_f = e_chunks[:, 1:, :].reshape(-1, d)
+        kap = self._fixed_kappa
+        pos = kap * mx.sum(eh_f * et_f, axis=-1)
+        log_z = mx.logsumexp(kap * (eh_f @ e_bank.T), axis=-1) - math.log(float(e_bank.shape[0]))
+        return -mx.mean(pos - log_z), e_chunks, h_seq, e_hat
+
+    def imagine_k_steps(self, img_hist, a_hist, a_future, return_hidden=False):
+        e_hist = self.encode(img_hist)
+        a_emb = self.act_proj(a_hist)
+        h_all = self.gru(mx.concatenate([e_hist[:, :-1, :], a_emb], axis=-1))
+        h = h_all[:, -1, :]
+        e_cur = e_hist[:, -1, :]
+        preds, h_list = [], []
+        for step in range(int(a_future.shape[1])):
+            inp = mx.concatenate([e_cur, self.act_proj(a_future[:, step])], axis=-1)[:, None, :]
+            h = self.gru(inp, hidden=h)[:, 0, :]
+            e_cur = _l2_normalize(self.pred_head(h))
+            preds.append(e_cur)
+            if return_hidden:
+                h_list.append(h)
+        if return_hidden:
+            return mx.stack(preds, axis=1), mx.stack(h_list, axis=1)
+        return mx.stack(preds, axis=1)
+
+
+class VisualContPixelReconGRU(nn.Module):
+    """Continuous-action pixel-reconstruction baseline (Conv2d + GRU + ConvTranspose2d MSE)."""
+
+    def __init__(self, img_size=16, in_channels=3, emb_dim=16, hidden_dim=96, act_dim=2):
+        super().__init__()
+        self.emb_dim = int(emb_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.act_dim = int(act_dim)
+        self.enc = PixelConvEncoder(emb_dim=emb_dim, img_size=img_size, in_channels=in_channels)
+        self.act_proj = nn.Linear(act_dim, emb_dim)
+        self.gru = nn.GRU(2 * emb_dim, hidden_dim)
+        self.pred_emb = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, emb_dim))
+        self.dec = PixelConvDecoder(emb_dim, img_size=img_size, out_channels=in_channels)
+
+    def encode(self, imgs):
+        return self.enc(imgs)
+
+    def forward_sequence(self, img_chunks, act_chunks):
+        e_chunks = self.encode(img_chunks)
+        a_emb = self.act_proj(act_chunks)
+        h_seq = self.gru(mx.concatenate([e_chunks[:, :-1, :], a_emb], axis=-1))
+        e_hat = _l2_normalize(self.pred_emb(h_seq))
+        recon_cur = self.dec(e_chunks)
+        pred_next = self.dec(e_hat)
+        mse_cur = mx.mean((recon_cur - img_chunks) ** 2)
+        mse_next = mx.mean((pred_next - img_chunks[:, 1:]) ** 2)
+        return mse_next + 0.25 * mse_cur, e_chunks, h_seq, e_hat
+
+    def imagine_k_steps(self, img_hist, a_hist, a_future, return_hidden=False):
+        e_hist = self.encode(img_hist)
+        a_emb = self.act_proj(a_hist)
+        h_all = self.gru(mx.concatenate([e_hist[:, :-1, :], a_emb], axis=-1))
+        h = h_all[:, -1, :]
+        e_cur = e_hist[:, -1, :]
+        preds, h_list = [], []
+        for step in range(int(a_future.shape[1])):
+            inp = mx.concatenate([e_cur, self.act_proj(a_future[:, step])], axis=-1)[:, None, :]
+            h = self.gru(inp, hidden=h)[:, 0, :]
+            e_cur = _l2_normalize(self.pred_emb(h))
+            preds.append(e_cur)
+            if return_hidden:
+                h_list.append(h)
+        if return_hidden:
+            return mx.stack(preds, axis=1), mx.stack(h_list, axis=1)
+        return mx.stack(preds, axis=1)
+

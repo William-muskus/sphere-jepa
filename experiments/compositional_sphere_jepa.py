@@ -241,8 +241,8 @@ def _factor_specialization(b_cal, b_te, cal_data, te_data, env):
 
 def run_factored_arm(
     env, tr, cal, te, trans_mode="sphere", n_factors=5, n_states=64, factor_dim=8,
-    n_modes=4, kappa=6.0, ent_weight=0.05, indep_weight=0.0, gate_sparsity=0.05,
-    steps=1200, batch_size=32, chunk_len=24, lr_enc=2e-3, lr_trans=5e-2, lr_gate=1e-2, seed=0,
+    n_modes=4, kappa=6.0, ent_weight=0.10, indep_weight=0.0, gate_sparsity=0.05,
+    rollout_steps=0, steps=1200, batch_size=32, chunk_len=24, lr_enc=2e-3, lr_trans=5e-2, lr_gate=1e-2, seed=0,
 ):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed)
@@ -257,9 +257,10 @@ def run_factored_arm(
     gate_keys = {"gate_w1", "gate_b1", "gate_w2", "gate_b2"}
     indep_w = float(indep_weight)
     gsp_w = float(gate_sparsity) if has_gates else 0.0
+    roll_h = int(rollout_steps)
 
     def loss_fn(m, xb, ab, ew):
-        nce, ent, e_ch, g_act = m.forward_filter(xb, ab, return_gate_activity=True)
+        nce, ent, e_ch, g_act = m.forward_filter(xb, ab, return_gate_activity=True, rollout_steps=roll_h)
         cov = m.cross_factor_cov_loss(e_ch) if indep_w > 0.0 else mx.array(0.0, dtype=mx.float32)
         g_pen = mx.mean(g_act) if gsp_w > 0.0 else mx.array(0.0, dtype=mx.float32)
         return nce + ew * ent + indep_w * cov + gsp_w * g_pen, (nce, ent)
@@ -465,15 +466,17 @@ def run_flat_sphere_arm(env, tr, cal, te, n_states=96, emb_dim=24, kappa=8.0, st
 
 
 def run_continuous_baseline_arm(env, tr, cal, te, kind="gru", emb_dim=24, hidden_dim=128,
-                                kappa=8.0, steps=650, batch_size=32, chunk_len=24, lr=2e-3, seed=0):
+                                kappa=8.0, rollout_steps=0, steps=650, batch_size=32, chunk_len=24, lr=2e-3, seed=0):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed)
+    roll_h = int(rollout_steps)
     if kind == "gru":
         model = RecurrentContinuousJEPA(env.obs_dim, emb_dim=emb_dim, hidden_dim=hidden_dim, n_actions=env.n_actions, kappa=kappa, seed=seed)
+        vg = nn.value_and_grad(model, lambda m, xb, ab: m.forward_sequence(xb, ab, rollout_steps=roll_h)[0])
     else:
         model = FlatContinuousJEPA(env.obs_dim, emb_dim=emb_dim, n_actions=env.n_actions, kappa=kappa)
+        vg = nn.value_and_grad(model, lambda m, xb, ab: m.forward_sequence(xb, ab)[0])
     opt = optim.Adam(learning_rate=lr)
-    vg = nn.value_and_grad(model, lambda m, xb, ab: m.forward_sequence(xb, ab)[0])
     state = [model.state, opt.state]
 
     def _raw_step(xb, ab):
@@ -629,9 +632,10 @@ def main():
     ap.add_argument("--n-modes", type=int, default=4)
     ap.add_argument("--factor-dim", type=int, default=8)
     ap.add_argument("--kappa", type=float, default=6.0)
-    ap.add_argument("--ent-weight", type=float, default=0.05)
+    ap.add_argument("--ent-weight", type=float, default=0.10)
     ap.add_argument("--indep-weight", type=float, default=0.0)
     ap.add_argument("--gate-sparsity", type=float, default=0.05)
+    ap.add_argument("--rollout-steps", type=int, default=8)
     ap.add_argument("--lr-gate", type=float, default=1e-2)
     ap.add_argument("--noise-std", type=float, default=0.20)
     ap.add_argument("--seed", type=int, default=0)
@@ -648,7 +652,7 @@ def main():
     print(f"Environment: 3x4 Aliased Room x Sw1(2) x Sw2(2) x Beacon(4) = {env.n_joint_states} true joint states", flush=True)
     print(f"  Continuous obs: D={env.obs_dim} (24 nonlinear multi-factor signal + 24 distractors, Q-rotated, noise={args.noise_std})", flush=True)
     print(f"  Coupled switch flip rates: Sw1={100*sw1_flips:.1f}%/step, Sw2={100*sw2_flips:.1f}%/step", flush=True)
-    print(f"  Factored capacity: {args.n_states}^{args.n_factors} = {args.n_states**args.n_factors:,} joint states in O(K*S) (indep={args.indep_weight}, gate_sp={args.gate_sparsity})!", flush=True)
+    print(f"  Factored capacity: {args.n_states}^{args.n_factors} = {args.n_states**args.n_factors:,} joint states in O(K*S) (rollout={args.rollout_steps}, ent={args.ent_weight}, gate_sp={args.gate_sparsity})!", flush=True)
     print(f"  ZERO discrete labels, ZERO factor boundaries, ZERO oracle masks!\n", flush=True)
 
     results = []
@@ -659,8 +663,9 @@ def main():
     r1["label"] = "Flat JEPA"
     results.append(r1)
 
-    print("[2/6] Training Recurrent GRU-JEPA (H=128)...", flush=True)
+    print(f"[2/6] Training Recurrent GRU-JEPA (H=128, rollout={args.rollout_steps})...", flush=True)
     r2 = run_continuous_baseline_arm(env, tr, cal, te, kind="gru", emb_dim=args.n_factors * args.factor_dim, hidden_dim=128,
+                                     rollout_steps=args.rollout_steps,
                                      steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r2["label"] = "GRU-JEPA"
     results.append(r2)
@@ -671,29 +676,29 @@ def main():
     r3["label"] = "Flat SB-JEPA (S=96)"
     results.append(r3)
 
-    print(f"[4/6] Training Factored Softmax (K={args.n_factors}, S={args.n_states}, R={args.n_modes})...", flush=True)
+    print(f"[4/6] Training Factored Softmax (K={args.n_factors}, S={args.n_states}, R={args.n_modes}, rollout={args.rollout_steps})...", flush=True)
     r4 = run_factored_arm(env, tr, cal, te, trans_mode="softmax", n_factors=args.n_factors, n_states=args.n_states,
                           factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa,
                           ent_weight=args.ent_weight, indep_weight=args.indep_weight,
-                          gate_sparsity=args.gate_sparsity, lr_gate=args.lr_gate,
+                          gate_sparsity=args.gate_sparsity, rollout_steps=args.rollout_steps, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r4["label"] = "Factored Softmax"
     results.append(r4)
 
-    print(f"[5/6] Training Uncoupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R=1)...", flush=True)
+    print(f"[5/6] Training Uncoupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R=1, rollout={args.rollout_steps})...", flush=True)
     r5 = run_factored_arm(env, tr, cal, te, trans_mode="sphere", n_factors=args.n_factors, n_states=args.n_states,
                           factor_dim=args.factor_dim, n_modes=1, kappa=args.kappa,
                           ent_weight=args.ent_weight, indep_weight=args.indep_weight,
-                          gate_sparsity=0.0, lr_gate=args.lr_gate,
+                          gate_sparsity=0.0, rollout_steps=args.rollout_steps, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r5["label"] = "FSB-JEPA (Uncoupled)"
     results.append(r5)
 
-    print(f"[6/6] Training Coupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R={args.n_modes}, FULL)...", flush=True)
+    print(f"[6/6] Training Coupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R={args.n_modes}, rollout={args.rollout_steps}, FULL)...", flush=True)
     r6 = run_factored_arm(env, tr, cal, te, trans_mode="sphere", n_factors=args.n_factors, n_states=args.n_states,
                           factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa,
                           ent_weight=args.ent_weight, indep_weight=args.indep_weight,
-                          gate_sparsity=args.gate_sparsity, lr_gate=args.lr_gate,
+                          gate_sparsity=args.gate_sparsity, rollout_steps=args.rollout_steps, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r6["label"] = "FSB-JEPA (Coupled)"
     results.append(r6)

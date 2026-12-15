@@ -362,6 +362,115 @@ def test_visual_sbg_jepa_pixels_and_grads():
     print("[PASS] Visual Pixel-to-Sphere JEPA (16x16x3 RGB Conv2d collapse immunity, grads, PixelReconGRU)")
 
 
+def test_open_loop_rollout_training_fsb_and_gru():
+    """Verify open-loop rollout_steps > 0 on FactoredSBJEPA and RecurrentContinuousJEPA."""
+    import factored_spherical_jepa as fsj
+    import spherical_jepa as sj
+
+    mx.random.seed(23)
+    rng = np.random.default_rng(23)
+    B, L, D, K, S, A, R = 3, 10, 12, 3, 6, 3, 2
+    x = mx.array(rng.normal(size=(B, L, D)).astype(np.float32))
+    acts = mx.array(rng.integers(0, A, size=(B, L - 1), dtype=np.int32))
+
+    # 1. FactoredSBJEPA rollout_steps=4: collapse immune, distinct from rollout=0, finite gate/trans grads.
+    m = fsj.FactoredSphericalBeliefJEPA(obs_dim=D, n_factors=K, n_states=S, factor_dim=4, n_actions=A, n_modes=R, seed=23)
+    x_const = mx.ones((B, L, D), dtype=mx.float32) * 0.25
+    l_const, _, _ = m.forward_filter(x_const, acts, rollout_steps=4)
+    l0, _, _, b0 = m.forward_filter(x, acts, return_beliefs=True, rollout_steps=0)
+    l4, _, _, b4 = m.forward_filter(x, acts, return_beliefs=True, rollout_steps=4)
+    mx.eval(l_const, l0, l4, b0, b4)
+    assert abs(float(l_const.item())) < 1e-4, f"rollout collapse loss={float(l_const.item())}"
+    assert b0.shape == b4.shape == (B, L, K, S)
+    # Prefix beliefs match identically while rollout tail diverges from observation-filtered beliefs.
+    assert np.allclose(np.asarray(b0)[:, :6], np.asarray(b4)[:, :6], atol=1e-5)
+    assert float(np.max(np.abs(np.asarray(b0)[:, -1] - np.asarray(b4)[:, -1]))) > 1e-3
+
+    loss_r, grads_r = nn.value_and_grad(m, lambda mod: mod.forward_filter(x, acts, rollout_steps=4)[0])(m)
+    mx.eval(loss_r, grads_r)
+    assert math.isfinite(float(loss_r.item()))
+    for key in ("trans_param", "gate_w1", "gate_w2"):
+        assert bool(np.all(np.isfinite(np.asarray(grads_r[key]))))
+        assert float(mx.sum(mx.abs(grads_r[key])).item()) > 0.0
+
+    # 2. RecurrentContinuousJEPA rollout_steps=4: matched shapes & finite grads.
+    g = sj.RecurrentContinuousJEPA(obs_dim=D, emb_dim=8, hidden_dim=16, n_actions=A, seed=23)
+    lg0, _, h0, e0 = g.forward_sequence(x, acts, rollout_steps=0)
+    lg4, grads_g = nn.value_and_grad(g, lambda mod: mod.forward_sequence(x, acts, rollout_steps=4)[0])(g)
+    _, _, h4, e4 = g.forward_sequence(x, acts, rollout_steps=4)
+    mx.eval(lg0, lg4, h0, e0, h4, e4, grads_g)
+    assert h4.shape == h0.shape and e4.shape == e0.shape
+    assert math.isfinite(float(lg4.item()))
+    assert np.allclose(np.asarray(h0)[:, :5], np.asarray(h4)[:, :5], atol=1e-5)
+    print("[PASS] Open-loop rollout training (FSB-JEPA + GRU-JEPA prefix parity, tail divergence & finite grads)")
+
+
+def test_continuous_action_visual_sbg_jepa():
+    """Verify ContinuousActionVisualSBJEPA (amplitude-basis sphere & softmax) + continuous baselines."""
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(29)
+    rng = np.random.default_rng(29)
+    B, L, H, W, C, S, M, act_dim = 2, 8, 16, 16, 3, 12, 6, 2
+    acts = mx.array(rng.uniform(-0.4, 0.4, size=(B, L - 1, act_dim)).astype(np.float32))
+    imgs_const = mx.full((B, L, H, W, C), 0.4, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B, L, H, W, C)).astype(np.float32))
+
+    for mode in ("sphere", "softmax"):
+        m = vsj.ContinuousActionVisualSBJEPA(
+            img_size=H, in_channels=C, emb_dim=8, act_dim=act_dim,
+            n_states=S, n_basis=M, trans_mode=mode, seed=29,
+        )
+        # 1. Valid row-stochastic transitions that depend smoothly on continuous action vector.
+        T_seq = m.action_transitions(acts)
+        mx.eval(T_seq)
+        T_np = np.asarray(T_seq)
+        assert T_np.shape == (B, L - 1, S, S)
+        assert float(np.min(T_np)) >= 0.0
+        assert np.allclose(T_np.sum(axis=-1), 1.0, atol=1e-4)
+        assert float(np.max(np.abs(T_np[0, 0] - T_np[0, 1]))) > 1e-4
+
+        # 2. Collapse immunity on constant RGB frames.
+        loss_c, _, _ = m.forward_filter(imgs_const, acts, rollout_steps=3)
+        mx.eval(loss_c)
+        assert abs(float(loss_c.item())) < 1e-4, f"{mode}: collapsed cont-action loss={float(loss_c.item())}"
+
+        # 3. Finite grads through Conv2d, action MLP, basis_param, and prototypes with rollout_steps=3.
+        (loss_v, ent_v), grads = nn.value_and_grad(
+            m, lambda mod: mod.forward_filter(imgs_var, acts, rollout_steps=3)[:2]
+        )(m)
+        mx.eval(loss_v, ent_v, grads)
+        assert math.isfinite(float(loss_v.item()))
+        assert bool(np.all(np.isfinite(np.asarray(grads["basis_param"]))))
+        assert float(mx.sum(mx.abs(grads["basis_param"])).item()) > 0.0
+        assert float(mx.sum(mx.abs(grads["act_fc1"]["weight"])).item()) > 0.0
+
+        m.project_params()
+        mx.eval(m.basis_param, m.prototypes)
+        if mode == "sphere":
+            assert np.allclose(np.linalg.norm(np.asarray(m.basis_param), axis=-1), 2.0, atol=1e-5)
+
+        # 4. Open-loop continuous-action imagination preserves simplex.
+        _, _, _, b_seq = m.forward_filter(imgs_var, acts, return_beliefs=True)
+        b_roll = m.imagine_k_steps(b_seq[:, 0], acts[:, :4])
+        mx.eval(b_roll)
+        assert b_roll.shape == (B, 4, S)
+        assert np.allclose(np.asarray(mx.sum(b_roll, axis=-1)), 1.0, atol=1e-4)
+
+    # 5. Continuous-action VisualContGRUJEPA (with rollout + return_hidden) & VisualContPixelReconGRU.
+    g = vsj.VisualContGRUJEPA(img_size=H, in_channels=C, emb_dim=8, hidden_dim=16, act_dim=act_dim)
+    lg, gg = nn.value_and_grad(g, lambda mod: mod.forward_sequence(imgs_var, acts, rollout_steps=3)[0])(g)
+    e_r, h_r = g.imagine_k_steps(imgs_var[:, :4], acts[:, :3], acts[:, 3:6], return_hidden=True)
+    mx.eval(lg, gg, e_r, h_r)
+    assert math.isfinite(float(lg.item())) and e_r.shape == (B, 3, 8) and h_r.shape == (B, 3, 16)
+
+    pr = vsj.VisualContPixelReconGRU(img_size=H, in_channels=C, emb_dim=8, hidden_dim=16, act_dim=act_dim)
+    lp, gp = nn.value_and_grad(pr, lambda mod: mod.forward_sequence(imgs_var, acts)[0])(pr)
+    mx.eval(lp, gp)
+    assert math.isfinite(float(lp.item())) and float(lp.item()) > 0.0
+    print("[PASS] Continuous-Action Visual SB-JEPA (amplitude-basis T(a), collapse immunity, rollout grads, MPC imagine)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -372,4 +481,6 @@ if __name__ == "__main__":
     test_sbg_continuous_planner()
     test_factored_sbg_distributive_law_and_grads()
     test_visual_sbg_jepa_pixels_and_grads()
+    test_open_loop_rollout_training_fsb_and_gru()
+    test_continuous_action_visual_sbg_jepa()
     print("\nALL SPHERE & JEPA TESTS PASSED")

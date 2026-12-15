@@ -212,8 +212,21 @@ class FactoredSphericalBeliefJEPA(nn.Module):
         ref_log_r = ref_scores - log_z  # (K, N_ref, S)
         return mx.transpose(log_r, (1, 0, 2)).reshape(B, L, K, self.n_states), log_r, ref_log_r
 
-    def forward_filter(self, x_chunks, act_chunks, ref_e=None, return_beliefs=False, return_gate_activity=False):
-        """Run exact factored Bayes filtering + exact Joint Compositional InfoNCE in O(K M N S).
+    def forward_filter(
+        self,
+        x_chunks,
+        act_chunks,
+        ref_e=None,
+        return_beliefs=False,
+        return_gate_activity=False,
+        rollout_steps=0,
+    ):
+        """Run exact factored Bayes filtering (+ optional H-step open-loop rollout) & Joint InfoNCE.
+
+        When ``rollout_steps > 0``, the final ``rollout_steps`` transitions of each
+        chunk omit the observation posterior update (``b = b_pred``), directly
+        training multi-step open-loop transitions and cross-factor causal gates
+        through the exact same O(K*M*N*S) compositional InfoNCE objective.
 
         Returns:
           joint_nce_loss: Exact InfoNCE over the S^K joint mixture model (0.0 if collapsed;
@@ -226,6 +239,8 @@ class FactoredSphericalBeliefJEPA(nn.Module):
         e_chunks = self.encode(x_chunks)  # (B, L, K, d_k)
         B, L, K, d_k = e_chunks.shape
         S, A, R = self.n_states, self.n_actions, self.n_modes
+        roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
+        roll_start = (L - 1) - roll_h
 
         log_r, log_r_kns, bank_scores_k = self._per_factor_log_density_ratios(e_chunks, ref_e=ref_e)
         T = self.transition_probs()  # (K, R, A, S, S)
@@ -261,12 +276,16 @@ class FactoredSphericalBeliefJEPA(nn.Module):
             b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
             pred_beliefs.append(b_pred)
 
-            # Exact factored Bayes posterior update at t+1.
-            lrt = log_r[:, t + 1, :, :]  # (B, K, S)
-            mt = mx.max(lrt, axis=-1, keepdims=True)
-            rt = mx.exp(lrt - mt)
-            unnorm = b_pred * rt
-            b = unnorm / mx.maximum(mx.sum(unnorm, axis=-1, keepdims=True), 1e-12)
+            if t < roll_start:
+                # Exact factored Bayes posterior update at t+1.
+                lrt = log_r[:, t + 1, :, :]  # (B, K, S)
+                mt = mx.max(lrt, axis=-1, keepdims=True)
+                rt = mx.exp(lrt - mt)
+                unnorm = b_pred * rt
+                b = unnorm / mx.maximum(mx.sum(unnorm, axis=-1, keepdims=True), 1e-12)
+            else:
+                # Open-loop imagination step: carry predicted belief with zero obs reset!
+                b = b_pred
             usage = usage + mx.sum(b, axis=0)
             if return_beliefs:
                 belief_list.append(b)
