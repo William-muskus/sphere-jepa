@@ -1,0 +1,44 @@
+Environment: 4x5 Aliased Room (80 poses, 24 aliased interior poses)
+  Continuous obs: D=32 (16 nonlinear signal + 16 unpredictable distractors, Q-rotated, noise=0.25)
+  Exact marginal H(O)=3.123 bits | Bayes NLL floor=0.030 bits | Exact PMI ceiling=3.093 bits
+  ZERO discrete labels & ZERO oracle support mask given to any continuous arm!
+
+[1/6] Training Flat Continuous JEPA...
+    step  200/700: pmi=2.395 bits (0.1s)
+    step  400/700: pmi=2.408 bits (0.2s)
+    step  600/700: pmi=2.368 bits (0.3s)
+    step  700/700: pmi=2.443 bits (0.4s)
+[2/6] Training Recurrent GRU-JEPA (H=144)...
+    step  200/700: pmi=2.589 bits (0.4s)
+    step  400/700: pmi=2.744 bits (0.7s)
+    step  600/700: pmi=2.846 bits (1.1s)
+    step  700/700: pmi=2.887 bits (1.3s)
+[3/6] Training Softmax Belief-JEPA (S=144, unmasked, zero labels)...
+    step  200/700: pmi=2.616 bits, H(b)=4.51 (0.4s)
+    step  400/700: pmi=2.571 bits, H(b)=4.57 (0.8s)
+    step  600/700: pmi=2.622 bits, H(b)=4.56 (1.3s)
+    step  700/700: pmi=2.676 bits, H(b)=4.53 (1.5s)
+[4/6] Training Spherical Belief-JEPA (SB-JEPA, S=144, unmasked, zero labels)...
+    step  200/700: pmi=2.919 bits, H(b)=4.42 (0.4s)
+    step  400/700: pmi=2.942 bits, H(b)=4.47 (0.9s)
+    step  600/700: pmi=2.953 bits, H(b)=4.41 (1.3s)
+    step  700/700: pmi=2.967 bits, H(b)=4.27 (1.5s)
+[5/6] Training SB-JEPA + Entropic Consolidation (lambda_H=0.15)...
+    step  200/700: pmi=2.919 bits, H(b)=4.42 (0.4s)
+    step  400/700: pmi=2.942 bits, H(b)=4.47 (0.9s)
+    step  600/700: pmi=2.959 bits, H(b)=4.31 (1.3s)
+    step  700/700: pmi=2.959 bits, H(b)=4.12 (1.5s)
+[6/6] Running Oracle Discrete Sphere-CSCG ceiling (ground-truth obs IDs + mask)...
+
+============================================================================================================================
+Arm                   |   PMI |   NLL | ObsAcc | NuisR2 | PoseAll |  Int24 |  Im@1 |  Im@5 | Im@10 |  Nav% | States |  Time
+----------------------------------------------------------------------------------------------------------------------------
+Flat JEPA             | 2.456 | 0.879 | 100.0% |  0.126 |   20.5% |   5.2% |  65.8% |  22.4% |  15.4% |    0% |      0 |  0.4s
+GRU-JEPA              | 2.940 | 0.314 | 100.0% |  0.137 |   49.9% |  25.5% |  93.6% |  66.2% |  43.6% |    0% |      0 |  1.3s
+Softmax Belief-JEPA   | 2.646 | 0.455 | 100.0% |  0.092 |   41.3% |  19.2% |  89.0% |  53.7% |  32.9% |   25% |    122 |  1.5s
+SB-JEPA (Sphere)      | 2.915 | 0.100 | 100.0% |  0.055 |   82.3% |  55.1% |  97.5% |  93.6% |  92.9% |   70% |     98 |  1.5s
+SB-JEPA + Consol.     | 2.934 | 0.082 | 100.0% |  0.052 |   84.4% |  57.8% |  97.9% |  94.7% |  94.3% |   70% |     88 |  1.5s
+Oracle Disc. CSCG     | 3.058 | 0.066 | 100.0% |  0.000 |     n/a |    n/a |   n/a |   n/a |   n/a |   80% |    124 |  0.8s
+============================================================================================================================
+Reference ceiling: Bayes NLL floor = 0.030 bits | Exact PMI ceiling = 3.093 bits | True poses = 80
+Saved summary & figures to results/sbg-4x5-s2/

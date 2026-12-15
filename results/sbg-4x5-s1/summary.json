@@ -1,0 +1,326 @@
+{
+  "config": {
+    "rows": 4,
+    "cols": 5,
+    "sig_dim": 16,
+    "nuis_dim": 16,
+    "train_steps": 20000,
+    "test_steps": 2000,
+    "n_states": 144,
+    "emb_dim": 16,
+    "kappa": 8.0,
+    "steps": 700,
+    "batch_size": 32,
+    "chunk_len": 24,
+    "lr_enc": 0.002,
+    "lr_trans": 0.06,
+    "ent_weight": 0.15,
+    "noise_std": 0.25,
+    "nuis_scale": 1.0,
+    "seed": 1,
+    "out": "results/sbg-4x5-s1"
+  },
+  "bayes_nll_floor": 0.02760489766273566,
+  "marginal_H": 3.1024051849354612,
+  "pmi_ceiling": 3.0748002872727254,
+  "results": [
+    {
+      "arm": "flat_jepa",
+      "elapsed_s": 0.38785775005817413,
+      "test_pmi_bits": 2.3548173041842277,
+      "obs_nll_bits": 0.9569843546309865,
+      "obs_probe_acc": 1.0,
+      "nuisance_r2": 0.12980776858417908,
+      "enc_erank": 4.591058056518937,
+      "pose_acc_all": 0.2236118059029515,
+      "pose_acc_interior": 0.04746835443037975,
+      "pose_acc_interior_argmax": NaN,
+      "imag_acc": {
+        "k1": 0.4697508896797153,
+        "k5": 0.18149466192170818,
+        "k10": 0.11785714285714285
+      },
+      "nav_success_pct": 0.0,
+      "nav_mean_len": NaN,
+      "active_states": 0,
+      "history": [
+        {
+          "step": 100,
+          "pmi_bits": 2.2519483976342545
+        },
+        {
+          "step": 200,
+          "pmi_bits": 2.2922750615912166
+        },
+        {
+          "step": 300,
+          "pmi_bits": 2.321241583528087
+        },
+        {
+          "step": 400,
+          "pmi_bits": 2.231009681874358
+        },
+        {
+          "step": 500,
+          "pmi_bits": 2.386032435604982
+        },
+        {
+          "step": 600,
+          "pmi_bits": 2.403418505746005
+        },
+        {
+          "step": 700,
+          "pmi_bits": 2.3698925517521108
+        }
+      ],
+      "label": "Flat JEPA"
+    },
+    {
+      "arm": "gru_jepa",
+      "elapsed_s": 1.266313917003572,
+      "test_pmi_bits": 2.8298299393459505,
+      "obs_nll_bits": 0.36429217109387374,
+      "obs_probe_acc": 0.9995,
+      "nuisance_r2": 0.13141604464720402,
+      "enc_erank": 5.232236733921684,
+      "pose_acc_all": 0.4737368684342171,
+      "pose_acc_interior": 0.1962025316455696,
+      "pose_acc_interior_argmax": NaN,
+      "imag_acc": {
+        "k1": 0.8861209964412812,
+        "k5": 0.49466192170818507,
+        "k10": 0.29285714285714287
+      },
+      "nav_success_pct": 0.0,
+      "nav_mean_len": NaN,
+      "active_states": 0,
+      "history": [
+        {
+          "step": 100,
+          "pmi_bits": 1.6207055116818627
+        },
+        {
+          "step": 200,
+          "pmi_bits": 2.2307510199674607
+        },
+        {
+          "step": 300,
+          "pmi_bits": 2.548982213679174
+        },
+        {
+          "step": 400,
+          "pmi_bits": 2.5555729328255388
+        },
+        {
+          "step": 500,
+          "pmi_bits": 2.801898008228861
+        },
+        {
+          "step": 600,
+          "pmi_bits": 2.8768712651327393
+        },
+        {
+          "step": 700,
+          "pmi_bits": 2.826049531889525
+        }
+      ],
+      "label": "GRU-JEPA"
+    },
+    {
+      "arm": "softmax_ent0",
+      "elapsed_s": 1.4718731669709086,
+      "test_pmi_bits": 2.5552961466938893,
+      "obs_nll_bits": 0.4820589247232881,
+      "obs_probe_acc": 1.0,
+      "nuisance_r2": 0.0770661760690794,
+      "enc_erank": 8.823511772068516,
+      "pose_acc_all": 0.453,
+      "pose_acc_interior": 0.17721518987341772,
+      "pose_acc_interior_argmax": 0.12025316455696203,
+      "imag_acc": {
+        "k1": 0.8505338078291815,
+        "k5": 0.5551601423487544,
+        "k10": 0.37857142857142856
+      },
+      "nav_success_pct": 22.5,
+      "nav_mean_len": 3.6666666666666665,
+      "active_states": 122,
+      "history": [
+        {
+          "step": 100,
+          "pmi_bits": 2.5412001707102827,
+          "ent": 4.49366569519043
+        },
+        {
+          "step": 200,
+          "pmi_bits": 2.549107761014304,
+          "ent": 4.451014518737793
+        },
+        {
+          "step": 300,
+          "pmi_bits": 2.5949407935039406,
+          "ent": 4.471807479858398
+        },
+        {
+          "step": 400,
+          "pmi_bits": 2.500564797895022,
+          "ent": 4.497442722320557
+        },
+        {
+          "step": 500,
+          "pmi_bits": 2.7068571276917064,
+          "ent": 4.51760196685791
+        },
+        {
+          "step": 600,
+          "pmi_bits": 2.709486570440748,
+          "ent": 4.578587532043457
+        },
+        {
+          "step": 700,
+          "pmi_bits": 2.7292523645217597,
+          "ent": 4.475508213043213
+        }
+      ],
+      "label": "Softmax Belief-JEPA"
+    },
+    {
+      "arm": "sphere_ent0",
+      "elapsed_s": 1.4894356669392437,
+      "test_pmi_bits": 2.869247026032514,
+      "obs_nll_bits": 0.08816306891987932,
+      "obs_probe_acc": 1.0,
+      "nuisance_r2": 0.0649227481212763,
+      "enc_erank": 8.931111720068424,
+      "pose_acc_all": 0.7735,
+      "pose_acc_interior": 0.43354430379746833,
+      "pose_acc_interior_argmax": 0.43037974683544306,
+      "imag_acc": {
+        "k1": 0.9750889679715302,
+        "k5": 0.900355871886121,
+        "k10": 0.8964285714285715
+      },
+      "nav_success_pct": 52.5,
+      "nav_mean_len": 5.428571428571429,
+      "active_states": 102,
+      "history": [
+        {
+          "step": 100,
+          "pmi_bits": 2.8687282305796873,
+          "ent": 4.337876319885254
+        },
+        {
+          "step": 200,
+          "pmi_bits": 2.89371473001029,
+          "ent": 4.385766506195068
+        },
+        {
+          "step": 300,
+          "pmi_bits": 2.906545667660561,
+          "ent": 4.416591167449951
+        },
+        {
+          "step": 400,
+          "pmi_bits": 2.803986393558288,
+          "ent": 4.411425590515137
+        },
+        {
+          "step": 500,
+          "pmi_bits": 3.0023988222577405,
+          "ent": 4.484673500061035
+        },
+        {
+          "step": 600,
+          "pmi_bits": 3.0235354900487796,
+          "ent": 4.494606018066406
+        },
+        {
+          "step": 700,
+          "pmi_bits": 2.9765178410599997,
+          "ent": 4.407110214233398
+        }
+      ],
+      "label": "SB-JEPA (Sphere)"
+    },
+    {
+      "arm": "sphere_ent0.15",
+      "elapsed_s": 1.492136082961224,
+      "test_pmi_bits": 2.8931722622675324,
+      "obs_nll_bits": 0.08495719712990803,
+      "obs_probe_acc": 1.0,
+      "nuisance_r2": 0.06357020831523152,
+      "enc_erank": 8.803024308010235,
+      "pose_acc_all": 0.772,
+      "pose_acc_interior": 0.44936708860759494,
+      "pose_acc_interior_argmax": 0.4272151898734177,
+      "imag_acc": {
+        "k1": 0.9786476868327402,
+        "k5": 0.9039145907473309,
+        "k10": 0.9035714285714286
+      },
+      "nav_success_pct": 50.0,
+      "nav_mean_len": 4.7,
+      "active_states": 83,
+      "history": [
+        {
+          "step": 100,
+          "pmi_bits": 2.8687282305796873,
+          "ent": 4.337876319885254
+        },
+        {
+          "step": 200,
+          "pmi_bits": 2.89371473001029,
+          "ent": 4.385766506195068
+        },
+        {
+          "step": 300,
+          "pmi_bits": 2.906545667660561,
+          "ent": 4.416591167449951
+        },
+        {
+          "step": 400,
+          "pmi_bits": 2.803986393558288,
+          "ent": 4.411425590515137
+        },
+        {
+          "step": 500,
+          "pmi_bits": 3.000547944969155,
+          "ent": 4.452308177947998
+        },
+        {
+          "step": 600,
+          "pmi_bits": 2.99949850683359,
+          "ent": 4.324291229248047
+        },
+        {
+          "step": 700,
+          "pmi_bits": 2.939040413679882,
+          "ent": 4.1872758865356445
+        }
+      ],
+      "label": "SB-JEPA + Consol."
+    },
+    {
+      "arm": "oracle_sphere_cscg",
+      "label": "Oracle Disc. CSCG",
+      "elapsed_s": 0.8058090830454603,
+      "test_pmi_bits": 3.0523642180596813,
+      "obs_nll_bits": 0.05004096687578005,
+      "obs_probe_acc": 1.0,
+      "nuisance_r2": 0.0,
+      "enc_erank": NaN,
+      "pose_acc_all": NaN,
+      "pose_acc_interior": NaN,
+      "pose_acc_interior_argmax": NaN,
+      "imag_acc": {
+        "k1": NaN,
+        "k5": NaN,
+        "k10": NaN
+      },
+      "nav_success_pct": 87.5,
+      "nav_mean_len": NaN,
+      "active_states": 123,
+      "transition_recovery_pct": 63.956639566395665
+    }
+  ]
+}
