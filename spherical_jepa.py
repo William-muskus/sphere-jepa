@@ -202,6 +202,8 @@ class SphericalBeliefJEPA(nn.Module):
             # Single dense 2D GEMM -> (B, A, S) -> action select -> (B, S).
             all_next = (b @ T_flat).reshape(B, A, S)
             b_pred = mx.sum(all_next * oh_a[:, t, :, None], axis=1)
+            # Renormalize to guard against Metal GPU fp32 matmul drift (~3.6e-4/step).
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
 
             # Numerically stable log-evidence & Bayes posterior update.
             lrt = log_r[:, t + 1, :]

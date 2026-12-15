@@ -237,9 +237,9 @@ def _factor_specialization(b_cal, b_te, cal_data, te_data, env):
 # ----------------------------------------- Arm runners
 
 def run_factored_arm(
-    env, tr, cal, te, trans_mode="sphere", n_factors=3, n_states=32, factor_dim=8,
-    n_modes=4, kappa=6.0, ent_weight=0.02, steps=650, batch_size=32, chunk_len=24,
-    lr_enc=2e-3, lr_trans=5e-2, seed=0,
+    env, tr, cal, te, trans_mode="sphere", n_factors=5, n_states=64, factor_dim=8,
+    n_modes=4, kappa=6.0, ent_weight=0.05, indep_weight=0.5, steps=1200, batch_size=32, chunk_len=24,
+    lr_enc=2e-3, lr_trans=5e-2, lr_gate=1e-2, seed=0,
 ):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed)
@@ -249,20 +249,33 @@ def run_factored_arm(
     )
     opt_enc = optim.Adam(learning_rate=lr_enc)
     opt_trans = optim.Adam(learning_rate=lr_trans)
+    has_gates = (n_modes > 1 and n_factors > 1)
+    opt_gate = optim.Adam(learning_rate=lr_gate) if has_gates else None
+    gate_keys = {"gate_w1", "gate_b1", "gate_w2", "gate_b2"}
+    indep_w = float(indep_weight)
 
     def loss_fn(m, xb, ab, ew):
-        nce, ent, _ = m.forward_filter(xb, ab)
-        return nce + ew * ent, (nce, ent)
+        nce, ent, e_ch = m.forward_filter(xb, ab)
+        cov = m.cross_factor_cov_loss(e_ch) if indep_w > 0.0 else mx.array(0.0, dtype=mx.float32)
+        return nce + ew * ent + indep_w * cov, (nce, ent)
 
     vg = nn.value_and_grad(model, loss_fn)
-    state = [model.state, opt_enc.state, opt_trans.state]
+    state = [model.state, opt_enc.state, opt_trans.state] + ([opt_gate.state] if has_gates else [])
 
     def _raw_step(xb, ab, ew):
         (loss, (nce, ent)), grads = vg(model, xb, ab, ew)
+        all_params = model.trainable_parameters()
         g_trans = {"trans_param": grads["trans_param"]}
-        g_enc = {k: v for k, v in grads.items() if k != "trans_param"}
-        enc_params = {k: v for k, v in model.trainable_parameters().items() if k != "trans_param"}
-        trans_params = {"trans_param": model.trans_param}
+        trans_params = {"trans_param": all_params["trans_param"]}
+        if has_gates:
+            g_gate = {k: grads[k] for k in gate_keys if k in grads}
+            gate_params = {k: all_params[k] for k in gate_keys if k in all_params}
+            g_enc = {k: v for k, v in grads.items() if k != "trans_param" and k not in gate_keys}
+            enc_params = {k: v for k, v in all_params.items() if k != "trans_param" and k not in gate_keys}
+            model.update(opt_gate.apply_gradients(g_gate, gate_params))
+        else:
+            g_enc = {k: v for k, v in grads.items() if k != "trans_param"}
+            enc_params = {k: v for k, v in all_params.items() if k != "trans_param"}
         model.update(opt_enc.apply_gradients(g_enc, enc_params))
         model.update(opt_trans.apply_gradients(g_trans, trans_params))
         model.project_params()
@@ -598,15 +611,17 @@ def main():
     ap = argparse.ArgumentParser(description="768-state Compositional Factored Spherical Belief-JEPA A/B")
     ap.add_argument("--train-steps", type=int, default=30000)
     ap.add_argument("--test-steps", type=int, default=2000)
-    ap.add_argument("--steps", type=int, default=900)
+    ap.add_argument("--steps", type=int, default=1200)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--chunk-len", type=int, default=24)
-    ap.add_argument("--n-factors", type=int, default=3)
+    ap.add_argument("--n-factors", type=int, default=5)
     ap.add_argument("--n-states", type=int, default=64)
     ap.add_argument("--n-modes", type=int, default=4)
     ap.add_argument("--factor-dim", type=int, default=8)
     ap.add_argument("--kappa", type=float, default=6.0)
-    ap.add_argument("--ent-weight", type=float, default=0.02)
+    ap.add_argument("--ent-weight", type=float, default=0.05)
+    ap.add_argument("--indep-weight", type=float, default=0.5)
+    ap.add_argument("--lr-gate", type=float, default=1e-2)
     ap.add_argument("--noise-std", type=float, default=0.20)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="results/compositional_fsb_jepa")
@@ -622,7 +637,7 @@ def main():
     print(f"Environment: 3x4 Aliased Room x Sw1(2) x Sw2(2) x Beacon(4) = {env.n_joint_states} true joint states", flush=True)
     print(f"  Continuous obs: D={env.obs_dim} (24 nonlinear multi-factor signal + 24 distractors, Q-rotated, noise={args.noise_std})", flush=True)
     print(f"  Coupled switch flip rates: Sw1={100*sw1_flips:.1f}%/step, Sw2={100*sw2_flips:.1f}%/step", flush=True)
-    print(f"  Factored capacity: {args.n_states}^{args.n_factors} = {args.n_states**args.n_factors:,} joint states in O(K*S)!", flush=True)
+    print(f"  Factored capacity: {args.n_states}^{args.n_factors} = {args.n_states**args.n_factors:,} joint states in O(K*S) (indep_w={args.indep_weight})!", flush=True)
     print(f"  ZERO discrete labels, ZERO factor boundaries, ZERO oracle masks!\n", flush=True)
 
     results = []
@@ -647,21 +662,24 @@ def main():
 
     print(f"[4/6] Training Factored Softmax (K={args.n_factors}, S={args.n_states}, R={args.n_modes})...", flush=True)
     r4 = run_factored_arm(env, tr, cal, te, trans_mode="softmax", n_factors=args.n_factors, n_states=args.n_states,
-                          factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa, ent_weight=args.ent_weight,
+                          factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa,
+                          ent_weight=args.ent_weight, indep_weight=args.indep_weight, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r4["label"] = "Factored Softmax"
     results.append(r4)
 
     print(f"[5/6] Training Uncoupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R=1)...", flush=True)
     r5 = run_factored_arm(env, tr, cal, te, trans_mode="sphere", n_factors=args.n_factors, n_states=args.n_states,
-                          factor_dim=args.factor_dim, n_modes=1, kappa=args.kappa, ent_weight=args.ent_weight,
+                          factor_dim=args.factor_dim, n_modes=1, kappa=args.kappa,
+                          ent_weight=args.ent_weight, indep_weight=args.indep_weight, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r5["label"] = "FSB-JEPA (Uncoupled)"
     results.append(r5)
 
     print(f"[6/6] Training Coupled FSB-JEPA (K={args.n_factors}, S={args.n_states}, R={args.n_modes}, FULL)...", flush=True)
     r6 = run_factored_arm(env, tr, cal, te, trans_mode="sphere", n_factors=args.n_factors, n_states=args.n_states,
-                          factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa, ent_weight=args.ent_weight,
+                          factor_dim=args.factor_dim, n_modes=args.n_modes, kappa=args.kappa,
+                          ent_weight=args.ent_weight, indep_weight=args.indep_weight, lr_gate=args.lr_gate,
                           steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len, seed=args.seed)
     r6["label"] = "FSB-JEPA (Coupled)"
     results.append(r6)
@@ -680,7 +698,7 @@ def main():
         )
     print("=" * 134)
     if "specialization" in r6:
-        print("Coupled FSB-JEPA learned factor specialization (linear probe acc per factor):")
+        print(f"Coupled FSB-JEPA learned factor specialization (active states per factor: {r6['active_per_factor']}):")
         for fk, row in r6["specialization"].items():
             print(f"  {fk}: {row}")
 

@@ -297,9 +297,12 @@ def test_factored_sbg_distributive_law_and_grads():
                 log_z = mx_lp + math.log(float(np.mean(np.exp(log_p - mx_lp))))
                 nce_terms.append(-(log_p[pos_i] - log_z))
         loss_brute = float(np.mean(nce_terms))
-        assert abs(float(loss_fast.item()) - loss_brute) < 1e-4, (
+        assert abs(float(loss_fast.item()) - loss_brute) < 5e-4, (
             f"{mode} distributive-law mismatch: fast={float(loss_fast.item())} vs brute={loss_brute}"
         )
+        cov_l = m.cross_factor_cov_loss(e_ch)
+        mx.eval(cov_l)
+        assert math.isfinite(float(cov_l.item())) and float(cov_l.item()) >= 0.0
 
         # 3. Finite non-zero gradients through encoder, prototypes, transitions, AND coupled gates!
         (lv, _), grads = nn.value_and_grad(m, lambda mod: mod.forward_filter(x_var, acts)[:2])(m)

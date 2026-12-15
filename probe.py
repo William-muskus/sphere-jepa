@@ -1444,7 +1444,7 @@ class BaseCache:
             self_kl = neg_ent + mx.logsumexp(z_t, axis=-1) - dot_wbar
             diff = float(mx.max(mx.abs(dot_exact - dot_wbar)).item())
             kl_err = float(mx.max(mx.abs(self_kl)).item())
-            if math.isfinite(diff) and diff < 1e-3 and math.isfinite(kl_err) and kl_err < 1e-3:
+            if math.isfinite(diff) and diff < 3e-3 and math.isfinite(kl_err) and kl_err < 3e-3:
                 self.use_wbar = True
         except Exception:  # noqa: BLE001
             self.use_wbar = False

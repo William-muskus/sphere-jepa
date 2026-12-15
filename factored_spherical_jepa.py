@@ -246,6 +246,8 @@ class FactoredSphericalBeliefJEPA(nn.Module):
             # Select action a_t -> (B, K, R, S), then mix modes with c_t -> (B, K, S).
             act_next = mx.sum(all_next * oh_at[:, None, None, :, None], axis=3)  # (B, K, R, S)
             b_pred = mx.sum(act_next * c_t[:, :, :, None], axis=2)  # (B, K, S)
+            # Renormalize against Metal GPU fp32 matmul drift (~3.6e-4/step).
+            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
             pred_beliefs.append(b_pred)
 
             # Exact factored Bayes posterior update at t+1.
@@ -300,6 +302,27 @@ class FactoredSphericalBeliefJEPA(nn.Module):
             return joint_nce_loss, ent_usage, e_chunks, mx.stack(belief_list, axis=1)
         return joint_nce_loss, ent_usage, e_chunks
 
+    @staticmethod
+    def cross_factor_cov_loss(e_chunks):
+        """SVD-free cross-factor covariance penalty discouraging redundant factor copies.
+
+        Penalizes ||Cov(e^{(k)}, e^{(j)})||_F^2 averaged over all unordered pairs k != j.
+        Zero labels, O(K^2 * N * d_k^2), compatible with coupled cross-factor dynamics.
+        """
+        K, d_k = int(e_chunks.shape[-2]), int(e_chunks.shape[-1])
+        if K <= 1:
+            return mx.array(0.0, dtype=mx.float32)
+        E = e_chunks.reshape(-1, K, d_k)  # (N, K, d_k)
+        N = float(E.shape[0])
+        Ec = E - mx.mean(E, axis=0, keepdims=True)
+        # Flatten (K, d_k) -> (K*d_k), compute full Gram C = Ec^T Ec / N, zero out K diagonal blocks.
+        flat = Ec.reshape(int(N), K * d_k)
+        C = (flat.T @ flat) / max(N, 1.0)  # (K*d_k, K*d_k)
+        C_blocks = C.reshape(K, d_k, K, d_k)
+        off_mask = 1.0 - mx.eye(K, dtype=mx.float32)  # (K, K)
+        sq = mx.sum(C_blocks * C_blocks, axis=(1, 3)) * off_mask  # (K, K)
+        return mx.sum(sq) / max(float(K * (K - 1)), 1.0)
+
     def imagine_k_steps(self, b_start, act_future):
         """Open-loop coupled belief imagination for k steps with ZERO observations.
 
@@ -325,5 +348,6 @@ class FactoredSphericalBeliefJEPA(nn.Module):
             all_next = mx.transpose(mx.matmul(b_kb, T_flat).reshape(K, B, R, A, S), (1, 0, 2, 3, 4))
             act_next = mx.sum(all_next * oh_at[:, None, None, :, None], axis=3)
             b = mx.sum(act_next * c_t[:, :, :, None], axis=2)
+            b = b / mx.maximum(mx.sum(b, axis=-1, keepdims=True), 1e-12)
             out.append(b)
         return mx.stack(out, axis=1)
