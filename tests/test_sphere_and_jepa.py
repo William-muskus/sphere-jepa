@@ -726,6 +726,93 @@ def test_adaptive_bundle_parallel_transport_adapt_and_bellman():
     print("[PASS] AdaptiveBundleSBJEPA (multimodal parallel transport, streaming log_Z, 1-shot Fisher-Rao adapt, Bellman)")
 
 
+def test_parallel_hmm_scan_and_factored_adaptive_bundle():
+    """Verify O(log L) parallel prefix-scan HMM parity & FactoredAdaptiveBundleJEPA (Gaps #2, #3, #5b, #7)."""
+    import factored_bundle_jepa as fbj
+
+    mx.random.seed(61)
+    rng = np.random.default_rng(61)
+
+    # 1. Exact O(log L) parallel associative prefix-scan HMM parity vs sequential filter (L=33, S=24).
+    B, L, S = 3, 33, 24
+    T_np = rng.dirichlet(np.ones(S) * 0.5, size=(B, L - 1, S)).astype(np.float32)
+    lr_np = rng.normal(scale=2.5, size=(B, L, S)).astype(np.float32)
+    T_mx, lr_mx = mx.array(T_np), mx.array(lr_np)
+
+    b_par, ev_par = fbj.parallel_hmm_filter(T_mx, lr_mx)
+
+    # Reference sequential Bayes filter
+    lr0 = lr_mx[:, 0]
+    r0 = mx.exp(lr0 - mx.max(lr0, axis=-1, keepdims=True))
+    b = r0 / mx.sum(r0, axis=-1, keepdims=True)
+    b_seq_list, ev_seq_list = [b], []
+    for t in range(L - 1):
+        bp = mx.matmul(b[:, None, :], T_mx[:, t])[:, 0]
+        lrt = lr_mx[:, t + 1]
+        mt = mx.max(lrt, axis=-1, keepdims=True)
+        rt = mx.exp(lrt - mt)
+        un = bp * rt
+        ct = mx.sum(un, axis=-1)
+        ev_seq_list.append(mt[:, 0] + mx.log(mx.maximum(ct, 1e-30)))
+        b = un / mx.maximum(ct[:, None], 1e-30)
+        b_seq_list.append(b)
+    b_seq = mx.stack(b_seq_list, axis=1)
+    ev_seq = mx.stack(ev_seq_list, axis=1)
+
+    # Also verify exact gradients flow through parallel_hmm_filter!
+    g_T, g_lr = mx.grad(lambda t_in, lr_in: -mx.mean(fbj.parallel_hmm_filter(t_in, lr_in)[1]), argnums=(0, 1))(T_mx, lr_mx)
+    mx.eval(b_par, ev_par, b_seq, ev_seq, g_T, g_lr)
+
+    b_diff = float(mx.max(mx.abs(b_par - b_seq)).item())
+    ev_diff = float(mx.max(mx.abs(ev_par - ev_seq)).item())
+    assert b_diff < 5e-4, f"Parallel HMM belief mismatch vs sequential: {b_diff}"
+    assert ev_diff < 2e-3, f"Parallel HMM log-evidence mismatch vs sequential: {ev_diff}"
+    assert math.isfinite(float(mx.sum(mx.abs(g_T)).item())) and float(mx.sum(mx.abs(g_T)).item()) > 0.0
+    assert math.isfinite(float(mx.sum(mx.abs(g_lr)).item())) and float(mx.sum(mx.abs(g_lr)).item()) > 0.0
+
+    # 2. Grand Unified FactoredAdaptiveBundleJEPA with HIGH-DOF act_dim=14 and K=8 factors!
+    B2, L2, K, S2, f, act_dim = 2, 6, 8, 12, 4, 14
+    imgs_const = mx.full((B2, L2, 16, 16, 3), 0.37, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B2, L2, 16, 16, 3)).astype(np.float32))
+    acts_hi = mx.array(rng.uniform(-0.5, 0.5, size=(B2, L2 - 1, act_dim)).astype(np.float32))
+
+    m = fbj.FactoredAdaptiveBundleJEPA(
+        obs_dim=0, img_size=16, n_factors=K, n_states=S2, factor_dim=6, tangent_dim=f,
+        act_dim=act_dim, n_modes=3, act_rank=8, slot_dim=16, seed=61,
+    )
+
+    # Collapse immunity on constant pixels (including learnable kappa_k & Kalman alignment)
+    lc, _, cg_c = m.forward_filter(imgs_const, acts_hi, rollout_steps=2, align_weight=0.20)
+    mx.eval(lc, cg_c)
+    assert abs(float(lc.item())) < 2.5e-3, f"FactoredAdaptiveBundle collapse loss={float(lc.item())}"
+
+    # Default-autonomous O(Kd) SlotCausalGate: zero diagonal, row sums <= 1, starts autonomous (< 0.25)
+    cg_np = np.asarray(cg_c)
+    assert cg_np.shape == (K, K)
+    assert float(np.max(np.abs(np.diag(cg_np)))) < 1e-6, f"Causal graph diagonal non-zero: {np.diag(cg_np)}"
+    assert float(np.mean(cg_np.sum(axis=-1))) < 0.25, f"SlotCausalGate not default-autonomous: {cg_np.sum(axis=-1)}"
+
+    # Full forward/backward with streaming log_Z, learnable kappa_k, low-rank high-DOF actions & aleatoric sigma_t
+    (lv, ent), grads = nn.value_and_grad(
+        m, lambda mod: mod.forward_filter(imgs_var, acts_hi, update_running_log_z=True, rollout_steps=2)[:2]
+    )(m)
+    kaps = m.kappas()
+    mx.eval(lv, ent, grads, kaps)
+    assert math.isfinite(float(lv.item()))
+    assert float(mx.min(kaps).item()) >= m.kappa_min and float(mx.max(kaps).item()) <= m.kappa_max
+    for key in ("u_base", "u_P", "u_Q", "kappa_logit"):
+        assert float(mx.sum(mx.abs(grads[key])).item()) > 0.0, f"Zero grad for {key}"
+    assert float(mx.sum(mx.abs(grads["causal_gate"]["q_proj"]["weight"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(grads["dyn_sigma"]["weight"])).item()) > 0.0
+    assert m._has_running_log_z
+
+    # Streaming single-frame log_density_ratios (zero ref_e!)
+    lr1, _ = m.per_factor_log_density_ratios(m.encode(imgs_var[:1, :1]), use_running=True)
+    mx.eval(lr1)
+    assert lr1.shape == (1, 1, K, S2) and math.isfinite(float(mx.sum(mx.abs(lr1)).item()))
+    print("[PASS] O(log L) parallel HMM scan (exact parity) & FactoredAdaptiveBundleJEPA (act_dim=14, K=8 slot gate, kappa_k, sigma_t)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -742,4 +829,5 @@ if __name__ == "__main__":
     test_fiber_sbg_jepa_collapse_and_grads()
     test_lewm_sigreg_and_64x64_envs()
     test_adaptive_bundle_parallel_transport_adapt_and_bellman()
+    test_parallel_hmm_scan_and_factored_adaptive_bundle()
     print("\nALL SPHERE & JEPA TESTS PASSED")
