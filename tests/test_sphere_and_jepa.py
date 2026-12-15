@@ -1,0 +1,160 @@
+"""Verification suite for MLX Stage 2/3 primitives (sphere_gate.py) and Sphere-CSCG.
+
+    python tests/test_sphere_and_jepa.py
+"""
+
+import math
+import sys
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import probe
+import sphere_gate as sg
+from experiments.jepa_sphere_cscg import AliasedRoomEnv, DifferentiableCSCG, _build_support_mask
+
+
+def test_exact_topk_tail_kl():
+    """Verify exact (k+1)-bucket KL against brute-force coarse KL, zero at match, and finite grads."""
+    rng = np.random.default_rng(1)
+    N, V, k = 8, 64, 8
+    z_t = rng.normal(scale=2.0, size=(N, V)).astype(np.float32)
+    z_s = rng.normal(scale=2.0, size=(N, V)).astype(np.float32)
+
+    p_t = np.exp(z_t - np.log(np.sum(np.exp(z_t), axis=-1, keepdims=True)))
+    top_idx = np.argsort(-p_t, axis=-1)[:, :k].astype(np.int32)
+    top_p = np.take_along_axis(p_t, top_idx, axis=-1)
+    p_tail = np.maximum(1.0 - top_p.sum(axis=-1), 1e-12)
+
+    # Brute-force reference in float64.
+    q_s = np.exp(z_s.astype(np.float64) - np.log(np.sum(np.exp(z_s.astype(np.float64)), axis=-1, keepdims=True)))
+    top_q = np.take_along_axis(q_s, top_idx, axis=-1)
+    q_tail = np.maximum(1.0 - top_q.sum(axis=-1), 1e-12)
+    ref_kl = np.mean(np.sum(top_p * np.log(top_p / top_q), axis=-1) + p_tail * np.log(p_tail / q_tail))
+
+    kl, ce = sg.exact_topk_tail_kl(mx.array(z_s), mx.array(top_idx), mx.array(top_p), mx.array(p_tail))
+    mx.eval(kl, ce)
+    assert abs(float(kl.item()) - ref_kl) < 1e-5, f"KL mismatch: {float(kl.item())} vs {ref_kl}"
+
+    # Zero KL when student == teacher.
+    kl0, _ = sg.exact_topk_tail_kl(mx.array(z_t), mx.array(top_idx), mx.array(top_p), mx.array(p_tail))
+    mx.eval(kl0)
+    assert float(kl0.item()) < 1e-6, f"expected 0 KL when student==teacher, got {float(kl0.item())}"
+
+    # Extreme peaked student logits (no float32 cancellation in tail!).
+    z_peak = z_t * 25.0
+    grad_fn = mx.grad(lambda z: sg.exact_topk_tail_kl(z, mx.array(top_idx), mx.array(top_p), mx.array(p_tail))[1])
+    g = grad_fn(mx.array(z_peak))
+    mx.eval(g)
+    assert bool(np.all(np.isfinite(np.asarray(g)))), "gradients must stay finite under extreme logits"
+    print(f"[PASS] exact_topk_tail_kl (matches float64 ref to {abs(float(kl.item()) - ref_kl):.1e}, finite grads)")
+
+
+def test_supply_guard_frozen_rms_and_hinge():
+    """Verify SVD-free PR & F_exc match exact spectral formulas and one-sided hinge works."""
+    rng = np.random.default_rng(2)
+    N, d = 64, 24
+    H = rng.normal(size=(N, d)).astype(np.float32)
+    # Massive activations in channels 0, 1.
+    H[:, 0] = 250.0 + rng.normal(scale=40.0, size=N)
+    H[:, 1] = -180.0 + rng.normal(scale=30.0, size=N)
+
+    rs = probe.ResidualStats()
+    rs.add(mx.array(H))
+    prof, ch_rms = probe.residual_diagnostics(rs)
+
+    m = sg.supply_metrics_svd_free(mx.array(H), mx.array(ch_rms), compute_f_exc=True)
+    mx.eval(m["f"], m["pr"], m["f_exc"])
+    nr = prof["rms_normed"]
+    assert abs(float(m["f"].item()) - nr["f"]) < 1e-3
+    assert abs(float(m["pr"].item()) - nr["pr"]) < 1e-2
+    assert abs(float(m["f_exc"].item()) - nr["f_exc"]) < 1e-3
+
+    # One-sided hinge: zero when live >= base, positive + finite grad when collapsed!
+    loss_ok, _ = sg.supply_guard_loss(mx.array(H), mx.array(ch_rms), nr["f"] * 0.9, nr["pr"] * 0.9)
+    mx.eval(loss_ok)
+    assert float(loss_ok.item()) == 0.0, f"hinge must be 0 above demand, got {float(loss_ok.item())}"
+
+    H_collapsed = mx.array(H * 0.05 + H.mean(0, keepdims=True) * 0.95)
+    g_fn = mx.grad(lambda x: sg.supply_guard_loss(x, mx.array(ch_rms), nr["f"], nr["pr"])[0])
+    loss_bad, _ = sg.supply_guard_loss(H_collapsed, mx.array(ch_rms), nr["f"], nr["pr"])
+    grad_bad = g_fn(H_collapsed)
+    mx.eval(loss_bad, grad_bad)
+    assert float(loss_bad.item()) > 0.1
+    assert bool(np.all(np.isfinite(np.asarray(grad_bad)))) and float(mx.sum(mx.abs(grad_bad)).item()) > 0
+    print("[PASS] Stage 3 frozen-RMS SVD-free SupplyGuard (matches exact PR/F_exc, one-sided hinge + finite grads)")
+
+
+def test_spherical_vs_softmax_latent_credit_ratio():
+    """Verify Astera Eq. (8): under latent credit, sphere log-prob velocity beats softmax by ~1/p."""
+    rho = 1e-4
+    p0 = [1.0 - rho, rho]
+    r = mx.array([1.0, 2.0], dtype=mx.float32)  # branch 1 has 2x evidence!
+    eta = 1e-3
+
+    g_sph = sg.SphericalGate(2, init_probs=p0)
+    g_sm = sg.SoftmaxGate(2, init_probs=p0)
+
+    def latent_loss(g):
+        # Latent credit: linear in p (bounded derivative r_k = -g_k as p_k -> 0).
+        return -mx.sum(g.probs() * r)
+
+    # Single plain GD step on both.
+    _, grad_sph = nn.value_and_grad(g_sph, latent_loss)(g_sph)
+    _, grad_sm = nn.value_and_grad(g_sm, latent_loss)(g_sm)
+    g_sph.u = sg.project_to_sphere(g_sph.u - eta * grad_sph["u"], radius=2.0)
+    g_sm.logits = g_sm.logits - eta * grad_sm["logits"]
+    mx.eval(g_sph.u, g_sm.logits)
+
+    dlogp_sph = math.log(float(g_sph.probs()[1].item()) / rho)
+    dlogp_sm = math.log(float(g_sm.probs()[1].item()) / rho)
+    ratio = dlogp_sph / max(dlogp_sm, 1e-12)
+    assert ratio > 1000.0, f"expected ~1/rho={1/rho:.0f}x faster log-p velocity, got {ratio:.1f}x"
+    assert abs(float(mx.sqrt(mx.sum(g_sph.u * g_sph.u)).item()) - 2.0) < 1e-5
+    print(f"[PASS] Fisher-Rao spherical natural gradient ({ratio:.0f}x faster d(log p)/dt than softmax at p={rho:.0e})")
+
+
+def test_gate_revival_and_consolidation_ab():
+    """Verify SphericalGate revives faster than SoftmaxGate and consolidation collapses active plans to 1."""
+    res = sg.run_gate_revival_ab(n_branches=8, init_cold=1e-6, steps=200, consol_steps=120, lr=0.05, seed=0, verbose=False)
+    assert res["sphere"]["revival_step"] is not None
+    assert res["sphere"]["revival_step"] < res["softmax"]["revival_step"]
+    assert res["sphere+consol"]["active_plans"] == 1
+    assert res["sphere+consol"]["bytes_saved_pct"] > 90.0
+    print(f"[PASS] Latent-credit revival A/B (sphere={res['sphere']['revival_step']} vs softmax={res['softmax']['revival_step']} steps; "
+          f"consolidation {res['sphere']['active_plans']} -> {res['sphere+consol']['active_plans']} active plan)")
+
+
+def test_sphere_cscg_mechanics():
+    """Verify Sphere-CSCG transition normalization, support masking, and finite gradients."""
+    env = AliasedRoomEnv(rows=4, cols=5, seed=0)
+    _, obs, acts, _ = env.sample_walk(1000, seed=1)
+    sup = _build_support_mask(obs, acts, env.n_obs, env.n_actions)
+    m = DifferentiableCSCG(env.n_obs, env.n_actions, n_clones=8, support_mask=sup, mode="sphere", seed=0)
+    T = m.transition_probs()
+    row_sums = np.asarray(mx.sum(T, axis=(3, 4)))
+    # Every valid (a, o) row sums to 1.0.
+    for a in range(env.n_actions):
+        for o in range(env.n_obs):
+            if sup[a, o].any():
+                assert np.allclose(row_sums[a, o], 1.0, atol=1e-5)
+    ob = mx.array(np.stack([obs[i:i + 16] for i in range(0, 64, 16)]))
+    ac = mx.array(np.stack([acts[i:i + 15] for i in range(0, 64, 16)]))
+    (loss, _), grads = nn.value_and_grad(m, lambda mod: mod.chunk_nll_and_belief_entropy(ob, ac))(m)
+    mx.eval(loss, grads)
+    assert np.isfinite(float(loss.item())) and bool(np.all(np.isfinite(np.asarray(grads["param"]))))
+    print("[PASS] Differentiable Sphere-CSCG normalization & gradient mechanics")
+
+
+if __name__ == "__main__":
+    test_exact_topk_tail_kl()
+    test_supply_guard_frozen_rms_and_hinge()
+    test_spherical_vs_softmax_latent_credit_ratio()
+    test_gate_revival_and_consolidation_ab()
+    test_sphere_cscg_mechanics()
+    print("\nALL SPHERE & JEPA TESTS PASSED")

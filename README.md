@@ -116,7 +116,7 @@ Useful options:
 - `--stack-metric bytes|flops` (default `bytes`, requiring positive byte savings)
 - `--batch-size 2` if memory is tight
 - `--fit-text` / `--eval-text` for custom corpora (including cross-domain eval)
-- `--no-delta` / `--no-cf` to skip odd-position sweeps
+- `--no-delta` / `--no-cf` / `--no-plato-ab` to skip odd-position or Plato's Key scale/Procrustes A/B sweeps
 
 ### 4. Generate Report
 
@@ -125,6 +125,22 @@ python report.py results/qwen4-wikitext --model mlx-community/Qwen4-35B-A3B-4bit
 ```
 
 Writes `results/qwen4-wikitext/report.md` and `figures/` with separate
-stateless vs. stateful headlines and stack curves, pre-norm raw vs.
-base-RMS-normalized profiles, R²-vs-KL scatter, token-level overlap, and
-Counterfactual Residual Reuse vs. anchored delta tables.
+stateless vs. stateful headlines and stack curves, matched-cost Plato's Key
+A/B attribution (scale shrinkage & orthogonal geometry stratified by R²),
+pre-norm raw vs. base-RMS-normalized profiles, R²-vs-KL scatter, token-level
+overlap, and Counterfactual Residual Reuse vs. anchored delta tables.
+
+### 5. Stage 2/3 MLX Primitives & JEPA + Sphere-CSCG Prototypes
+
+```bash
+# Stage 3 latent-credit spherical gate revival & entropic consolidation A/B
+python sphere_gate.py --init-cold 1e-6 --steps 300
+
+# Unified JEPA + Sphere-CSCG A/B under strong perceptual aliasing
+python experiments/jepa_sphere_cscg.py --updates 450 --consol 150
+
+# Synthetic end-to-end verification suites (run on CPU or Apple Silicon)
+python tests/test_stage1.py
+python tests/test_sphere_and_jepa.py
+```
+

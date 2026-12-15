@@ -218,11 +218,13 @@ over directly—along with their exact failure modes.
 | **LeVJEPA** ([arXiv 2608.27395](https://arxiv.org/abs/2608.27395)) | Random token dropping cuts video pretraining compute 5.6–20.8× while improving accuracy. | Measured evidence of large token-level redundancy in transformers. |
 | **Seq-VCR** ([arXiv 2411.02344](https://arxiv.org/abs/2411.02344)), **MCR²** ([arXiv 2006.08558](https://arxiv.org/abs/2006.08558)) | Intermediate variance-covariance and log-det coding-rate regularization. | Basis of SADL's $F_{\text{exc}}$ and alternative Stage 3 guard baseline. |
 | **Plato's Key** ([Hazy Research, Nov 2026](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)) | Across 12 base LLMs (8 families, 1.5B–27B), a closed-form orthogonal Procrustes rotation + single global Frobenius scale transfers factual keys at 41% accuracy (73% of self-swap); chains $A \to B \to C$ retain 99%; top 256 PCs retain 74% (16 PCs: 4%, 512 PCs: 87%); unlocks 18% of dark memories. Unrescaled ridge and MLPs lose 11–1 to Procrustes; rescaling ridge to match target spread makes it competitive (4–3); **whitening hurts** (2–5); selecting swap layers by geometric mKNN yields 4.5% vs. 41% by functional transfer. | **(a)** Directly exposes **MSE scale-shrinkage**: Stage 1 runs a matched-cost A/B separating scale (`*_scaled` vs. `raw`) and orthogonal geometry (`proc*` vs. `*_scaled`), stratified by $R^2$. **(b)** Independently confirms INTACT (geometric similarity $\neq$ functional transfer) and LeWM (whitening/isotropic priors destroy useful anisotropic spectra; ~256D semantic knee). **(c)** Motivates a Stage 2/3 **cross-model Platonic donor** variant (`Qwen3-0.6B → rotate → Qwen4-35B` upper layers). |
+| **Latent Credit on the Sphere** ([Astera Institute, Dec 2026](https://thestacks.org/publications/gradient-descent-on-the-sphere-learns-cognitive-maps-under-strong-aliasing-01m88e4b9eg2g6mvyj5n4b22vr)) | Proves softmax fails on discrete **latent** variables (competing hidden explanations) because $\xi_k = r_k p_k$ leaves an uncanceled $p_k$ factor in $d\log p_k/dt = p_k(r_k - C) - \dots$, stalling small entries by $O(1/p_k)$ ($O(1/\sqrt{p_k})$ under Adam). Parameterizing $p_k = u_k^2 / \|u\|^2$ on the sphere $\|u\| = 2$ is locally isometric to the Fisher–Rao simplex (Prop. 1), making ordinary GD/Adam exact natural gradient ($d\log p_k/dt = r_k - C$, revival in $O(\log 1/\rho)$ steps). On hard aliased rooms (96/192 identical poses), sphere + entropic consolidation $\lambda H(\bar{\alpha})$ recovers **100%** transitions on 10/10 walks in 1.8 min / 1.2 GB (vs. EM 2/10 in 46 GB; softmax 0/10 at 31–48%); 3D pixel goals **76% & 62%** vs. **22% & 34%** softmax. | **(a)** **Stage 3 gating (`sphere_gate.py`):** replace softmax/sigmoid in multi-branch skip gates and virtual cheap experts with **square-root coordinates on the sphere** so cold cheap branches revive under latent credit instead of collapsing; use **entropic consolidation** $\lambda H(\bar{g})$ to collapse active skip plans into a small set of compiled MLX graphs. **(b)** **Unified JEPA stack (`experiments/jepa_sphere_cscg.py`):** a differentiable Sphere-CSCG on top of continuous JEPA embeddings solves both strong perceptual aliasing and long-horizon topological planning without EM. |
 
-#### 4.2.1 Synthesis: `selfpred` as a Depth-Wise JEPA
+#### 4.2.1 Synthesis: `selfpred` as a Depth-Wise JEPA & the Unified World-Model Stack
 
-Each 2026 JEPA paper (and *Plato's Key* on LLMs) solves one piece of the same
-problem—and leaves a gap that the others fill:
+Each 2026 JEPA paper (plus *Plato's Key* and Astera's *Latent Credit on the
+Sphere*) solves one piece of the same problem—and leaves a gap that the others
+fill:
 - **Selective collapse + anisotropic scale preservation (INTACT + SADL + Plato's Key):**
   The point of a JEPA is *not* to whiten representations into an isotropic
   Gaussian (which hurts both LeWM on Two-Room and *Plato's Key* Fig. 2b), nor
@@ -237,10 +239,18 @@ problem—and leaves a gap that the others fill:
   last full-compute token's factual residual $r_{t-1} = y_{t-1} - \mu(x_{t-1})$
   transports that slow context with zero extra parameters until a
   discontinuity / gate jump triggers recomputation.
-- **Short hops anchored by waypoints (H-JEPA + Short Hops + Guarded A):**
-  Never run long open-loop skips; substitute short spans inside macro-blocks
-  and re-anchor at exact compute boundaries or batched self-speculative
-  verification (or test cross-model Platonic handoff from a tiny dense donor).
+- **Short hops anchored by topological waypoints (H-JEPA + Short Hops + Sphere-CSCG):**
+  Never run long open-loop continuous rollouts; substitute short spans inside
+  macro-blocks and re-anchor at exact compute boundaries or batched
+  self-speculative verification. For world models under strong perceptual
+  aliasing, a **Sphere-CSCG** trained with natural gradient on $\|u\| = 2$ and
+  entropic consolidation provides a differentiable, compact topological graph
+  above continuous JEPA embeddings.
+- **Latent credit on the sphere for learned routing:** Whenever a discrete
+  router/gate chooses among competing branches (`skip`, `rank64`, `top-2`,
+  `full`) under latent credit (KL only, no branch labels), spherical
+  square-root coordinates eliminate softmax's $p_k$ revival stall, and
+  entropic consolidation prunes redundant skip plans into a small compiled set.
 
 ### 4.3 LeWorldModel, full paper: what it confirms and what it changes
 
@@ -587,23 +597,38 @@ without collapsing its representations? (H3)
    path ($y^{\text{real}}$, predictors, gates, and upstream LoRA adapters),
    rewarding the adapters for shaping intermediate states so cheap predictors
    match the full model's distribution.
-3. **Explicit gate gradient path & compute-budget incentive:**
-   - Discrete skipping (`if g > tau`) has zero gradient almost everywhere.
-     During Stage 3 training, each gate outputs logits $a_{l,t}$ converted into
-     a **Hard-Concrete / Straight-Through Gumbel-Sigmoid** skip variable
-     $\tilde{g}_{l,t} \in [0, 1]$, using a straight-through binary decision
-     $g_{l,t} = \mathbb{1}[\tilde{g}_{l,t} > 0.5] + (\tilde{g}_{l,t} - \operatorname{sg}(\tilde{g}_{l,t}))$
-     in the forward pass (or soft blend during warm-up):
-     $$y^{\text{gated}}_{l,t} = (1 - g_{l,t})\, y^{\text{real}}_{l,t} + g_{l,t}\, \hat{y}_{l,t}$$
+3. **Explicit gate gradient path, spherical latent credit, & compute-budget incentive:**
+   - **Spherical / square-root gate parameterization (`sphere_gate.py`):**
+     When a gate routes among $K$ competing compute branches (e.g., `{full,
+     top-2, rank64, skip}` or a virtual cheap expert) supervised only by
+     downstream KL, credit is **latent**: any newly attached cheap branch
+     initialized at small probability $\rho$ (to avoid disrupting the
+     pretrained model at step 0) gets $O(\rho)$-damped under softmax/sigmoid
+     and stalls. Parameterizing branch probabilities in **square-root
+     coordinates on the sphere** of radius 2,
+     $$p_k = \frac{u_k^2}{\|u\|^2 + \epsilon}, \qquad \|u\| = 2$$
+     follows the Fisher–Rao natural gradient and revives newly viable cheap
+     branches in $O(\log(1/\rho))$ steps instead of $O(1/\rho)$ (verified in
+     `sphere_gate.py`).
+   - **Straight-through discrete execution:** In the forward pass, discrete
+     branch selection uses straight-through estimation
+     $g_{l,t} = \text{one\_hot}(\arg\max_k p_k) + (p - \operatorname{sg}(p))$
+     (or soft blend during warm-up):
+     $$y^{\text{gated}}_{l,t} = \sum_{k=1}^K g_{l,t,k}\, y^{(k)}_{l,t}$$
      so the model experiences exact discrete substitution forward while
-     gradients flow cleanly into both the gate parameters and LoRA adapters.
+     natural-gradient-aligned gradients flow cleanly into gate parameters,
+     predictors, and LoRA adapters.
    - **Byte-weighted skip-rate incentive ($\mathcal{L}_{\text{budget}}$):**
      Without an explicit sparsity term, gates minimize $\mathcal{L}_{\text{selfpred}}$
-     by setting $g_{l,t} \to 0$ (never skipping). Add a one-sided budget term
-     weighted by each sublayer's decode byte cost $w_l$:
-     $$\mathcal{L}_{\text{budget}} = \lambda_{\text{skip}} \cdot \operatorname{ReLU}\!\left(\rho_{\text{target}} - \frac{\sum_l w_l \bar{g}_l}{\sum_l w_l}\right)^2$$
-     (or linear $-\lambda_{\text{skip}} \sum_l w_l \bar{g}_l$ swept for the
-     quality–speed Pareto frontier).
+     by keeping $p_{\text{full}} \to 1$. Add a one-sided budget term weighted
+     by each branch's decode byte cost $w_{l,k}$:
+     $$\mathcal{L}_{\text{budget}} = \lambda_{\text{skip}} \cdot \operatorname{ReLU}\!\left(\rho_{\text{target}} - \text{saved\_byte\_frac}(\bar{p})\right)^2$$
+   - **Entropic consolidation phase ($\lambda_{\text{cons}} H(\bar{p})$):**
+     Following Astera Section 5, a brief final consolidation phase adds
+     $\lambda_{\text{cons}} H(\bar{p})$ over the marginal skip-plan usage
+     distribution $\bar{p}$ across each batch. This retires rarely used
+     redundant skip plans while preserving KL, collapsing inference to a small
+     set of compiled MLX graphs.
 4. **Supply guard ($\mathcal{L}_{\text{guard}}$, numerically fixed SADL):**
    - **The collapse hazard:** Rewarded for predictable computation, LoRA
      adapters can cheat by compressing token distinctions in the residual
@@ -738,4 +763,5 @@ safetensors header counts and NeMo AutoModel documentation.
 - Full-Stack FP4: https://arxiv.org/abs/2607.04422
 - mlx-lm: https://github.com/ml-explore/mlx-lm
 - Plato's Key (Hazy Research, Nov 2026): https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key
+- Latent Credit Assignment: Gradient Descent on the Sphere Learns Plannable Cognitive Maps under Strong Aliasing (Astera Institute, Dec 2026, DOI: 10.82153/8n6a-3y34): https://thestacks.org/publications/gradient-descent-on-the-sphere-learns-cognitive-maps-under-strong-aliasing-01m88e4b9eg2g6mvyj5n4b22vr
 - Qwen4-35B-A3B release & safetensors audit: https://huggingface.co/Qwen/Qwen4-35B-A3B, https://www.saliltrehan.com/post/qwen4-35b-a3b-architecture, https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/qwen/Qwen4-35B-A3B
