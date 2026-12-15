@@ -34,7 +34,11 @@ def _l2_normalize(x, eps=1e-8):
 
 
 class PixelConvEncoder(nn.Module):
-    """Lightweight pure-pixel NHWC CNN mapping (..., 16, 16, 3) -> R^{emb_dim} (or S^{emb_dim-1})."""
+    """Lightweight pure-pixel NHWC CNN mapping (..., H, W, 3) -> R^{emb_dim} (or S^{emb_dim-1}).
+
+    Uses 3 stride-2 convs for img_size < 64 (e.g. 16x16 -> 2x2x48) and 4 stride-2
+    convs for img_size >= 64 (e.g. 64x64 -> 4x4x64) for full spatial receptive field.
+    """
 
     def __init__(self, emb_dim=16, img_size=16, in_channels=3, hidden_dim=64, normalize=True):
         super().__init__()
@@ -42,12 +46,20 @@ class PixelConvEncoder(nn.Module):
         self.img_size = int(img_size)
         self.in_channels = int(in_channels)
         self.normalize = bool(normalize)
-        # 16x16x3 -> 8x8x24 -> 4x4x48 -> 2x2x48 -> hidden_dim -> emb_dim
+        self.use_conv4 = self.img_size >= 64
+        # 16x16x3 -> 8x8x24 -> 4x4x48 -> 2x2x48
+        # 64x64x3 -> 32x32x24 -> 16x16x48 -> 8x8x64 -> 4x4x64
+        c3 = 64 if self.use_conv4 else 48
         self.conv1 = nn.Conv2d(in_channels, 24, kernel_size=3, stride=2, padding=1)
         self.conv2 = nn.Conv2d(24, 48, kernel_size=3, stride=2, padding=1)
-        self.conv3 = nn.Conv2d(48, 48, kernel_size=3, stride=2, padding=1)
-        grid = max(img_size // 8, 1)
-        flat_dim = grid * grid * 48
+        self.conv3 = nn.Conv2d(48, c3, kernel_size=3, stride=2, padding=1)
+        if self.use_conv4:
+            self.conv4 = nn.Conv2d(c3, 64, kernel_size=3, stride=2, padding=1)
+            grid = max(self.img_size // 16, 1)
+            flat_dim = grid * grid * 64
+        else:
+            grid = max(self.img_size // 8, 1)
+            flat_dim = grid * grid * 48
         self.ln = nn.LayerNorm(flat_dim)
         self.fc1 = nn.Linear(flat_dim, int(hidden_dim))
         self.fc2 = nn.Linear(int(hidden_dim), emb_dim)
@@ -60,6 +72,8 @@ class PixelConvEncoder(nn.Module):
         x = nn.silu(self.conv1(x))
         x = nn.silu(self.conv2(x))
         x = nn.silu(self.conv3(x))
+        if self.use_conv4:
+            x = nn.silu(self.conv4(x))
         x = x.reshape(x.shape[0], -1)
         x = nn.silu(self.fc1(self.ln(x)))
         out = self.fc2(x)
@@ -73,16 +87,30 @@ class PixelConvDecoder(nn.Module):
 
     def __init__(self, in_dim, img_size=16, out_channels=3):
         super().__init__()
-        self.grid = max(img_size // 8, 1)
-        self.fc = nn.Linear(in_dim, self.grid * self.grid * 48)
-        self.deconv1 = nn.ConvTranspose2d(48, 48, kernel_size=4, stride=2, padding=1)
-        self.deconv2 = nn.ConvTranspose2d(48, 24, kernel_size=4, stride=2, padding=1)
-        self.deconv3 = nn.ConvTranspose2d(24, out_channels, kernel_size=4, stride=2, padding=1)
+        self.img_size = int(img_size)
+        self.use_deconv4 = self.img_size >= 64
+        if self.use_deconv4:
+            self.grid = max(self.img_size // 16, 1)
+            self.ch = 64
+            self.fc = nn.Linear(in_dim, self.grid * self.grid * 64)
+            self.deconv0 = nn.ConvTranspose2d(64, 64, kernel_size=4, stride=2, padding=1)
+            self.deconv1 = nn.ConvTranspose2d(64, 48, kernel_size=4, stride=2, padding=1)
+            self.deconv2 = nn.ConvTranspose2d(48, 24, kernel_size=4, stride=2, padding=1)
+            self.deconv3 = nn.ConvTranspose2d(24, out_channels, kernel_size=4, stride=2, padding=1)
+        else:
+            self.grid = max(self.img_size // 8, 1)
+            self.ch = 48
+            self.fc = nn.Linear(in_dim, self.grid * self.grid * 48)
+            self.deconv1 = nn.ConvTranspose2d(48, 48, kernel_size=4, stride=2, padding=1)
+            self.deconv2 = nn.ConvTranspose2d(48, 24, kernel_size=4, stride=2, padding=1)
+            self.deconv3 = nn.ConvTranspose2d(24, out_channels, kernel_size=4, stride=2, padding=1)
 
     def __call__(self, z):
         lead = z.shape[:-1]
         x = nn.silu(self.fc(z.reshape(-1, z.shape[-1])))
-        x = x.reshape(x.shape[0], self.grid, self.grid, 48)
+        x = x.reshape(x.shape[0], self.grid, self.grid, self.ch)
+        if self.use_deconv4:
+            x = nn.silu(self.deconv0(x))
         x = nn.silu(self.deconv1(x))
         x = nn.silu(self.deconv2(x))
         out = mx.sigmoid(self.deconv3(x))
@@ -668,12 +696,8 @@ class VisualContPixelReconGRU(nn.Module):
         mse_next = mx.mean((pred_next - img_chunks[:, 1:]) ** 2)
         return mse_next + 0.25 * mse_cur, e_chunks, h_seq, e_hat
 
-    def imagine_k_steps(self, img_hist, a_hist, a_future, return_hidden=False):
-        e_hist = self.encode(img_hist)
-        a_emb = self.act_proj(a_hist)
-        h_all = self.gru(mx.concatenate([e_hist[:, :-1, :], a_emb], axis=-1))
-        h = h_all[:, -1, :]
-        e_cur = e_hist[:, -1, :]
+    def imagine_from_state(self, h_start, e_start, a_future, return_hidden=False):
+        h, e_cur = h_start, e_start
         preds, h_list = [], []
         for step in range(int(a_future.shape[1])):
             inp = mx.concatenate([e_cur, self.act_proj(a_future[:, step])], axis=-1)[:, None, :]
@@ -685,6 +709,12 @@ class VisualContPixelReconGRU(nn.Module):
         if return_hidden:
             return mx.stack(preds, axis=1), mx.stack(h_list, axis=1)
         return mx.stack(preds, axis=1)
+
+    def imagine_k_steps(self, img_hist, a_hist, a_future, return_hidden=False):
+        e_hist = self.encode(img_hist)
+        a_emb = self.act_proj(a_hist)
+        h_all = self.gru(mx.concatenate([e_hist[:, :-1, :], a_emb], axis=-1))
+        return self.imagine_from_state(h_all[:, -1, :], e_hist[:, -1, :], a_future, return_hidden=return_hidden)
 
 
 # ========================================= Compositional Raw-RGB Visual FSB-JEPA
@@ -1086,6 +1116,10 @@ class FiberSBJEPA(nn.Module):
         n_basis=12,
         kappa=8.0,
         tau=2.5,
+        enc_hidden=96,
+        fiber_decay=0.98,
+        fiber_bound=2.5,
+        use_sphere=True,
         seed=0,
     ):
         super().__init__()
@@ -1097,12 +1131,15 @@ class FiberSBJEPA(nn.Module):
         self.n_states = int(n_states)
         self.n_basis = int(n_basis)
         self._fixed_kappa = float(kappa)
+        self._fiber_decay = float(fiber_decay)
+        self._fiber_bound = float(fiber_bound)
+        self.use_sphere = bool(use_sphere)
 
         rng = np.random.default_rng(seed)
         # Shared CNN encoder outputting [e_raw (emb_dim), y_obs (fiber_dim)].
         self.enc = PixelConvEncoder(
             emb_dim=emb_dim + fiber_dim, img_size=img_size, in_channels=in_channels,
-            hidden_dim=96, normalize=False,
+            hidden_dim=int(enc_hidden), normalize=False,
         )
 
         # ---- Base Fisher-Rao sphere parameters ----
@@ -1164,13 +1201,14 @@ class FiberSBJEPA(nn.Module):
 
     def _fiber_predict(self, z, b, a_t):
         """Smooth contractive continuous-fiber step conditioned on belief b and action a_t."""
-        bp = nn.silu(self.b_proj(b))
+        bp = nn.silu(self.b_proj(b)) if self.use_sphere else mx.zeros((z.shape[0], 16), dtype=z.dtype)
         delta = self.act_lin(a_t) + self.dyn_fc2(nn.silu(self.dyn_fc1(mx.concatenate([z, bp, a_t], axis=-1))))
         # Gentle contractive bound keeps open-loop rollouts strictly bounded & stable!
-        return 2.5 * mx.tanh((0.98 * z + 0.5 * delta) / 2.5)
+        bnd = self._fiber_bound
+        return bnd * mx.tanh((self._fiber_decay * z + 0.5 * delta) / bnd)
 
     def _fiber_readout(self, z, b):
-        bp = nn.silu(self.b_proj(b))
+        bp = nn.silu(self.b_proj(b)) if self.use_sphere else mx.zeros((z.shape[0], 16), dtype=z.dtype)
         return _l2_normalize(self.read_fc2(nn.silu(self.read_fc1(mx.concatenate([z, bp], axis=-1)))))
 
     def log_density_ratios(self, e_chunks, ref_e=None):
@@ -1194,18 +1232,21 @@ class FiberSBJEPA(nn.Module):
           (optional if return_states): b_seq (B, L, S), z_seq (B, L, fiber_dim)
         """
         e_chunks, y_chunks = self.encode_both(img_chunks)  # (B, L, d), (B, L, F)
-        log_r = self.log_density_ratios(e_chunks, ref_e=ref_e)
-        T_seq = self.action_transitions(act_chunks)  # (B, L-1, S, S)
-        B, L, S = log_r.shape
+        B, L, _ = e_chunks.shape
+        S = self.n_states
         inv_log_s = 1.0 / max(math.log(float(S)), 1.0)
         roll_h = max(0, min(int(rollout_steps), max(L - 2, 0)))
         roll_start = (L - 1) - roll_h
 
-        # t = 0 initialization from x_0.
-        lr0 = log_r[:, 0, :]
-        m0 = mx.max(lr0, axis=-1, keepdims=True)
-        r0 = mx.exp(lr0 - m0)
-        b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)
+        if self.use_sphere:
+            log_r = self.log_density_ratios(e_chunks, ref_e=ref_e)
+            T_seq = self.action_transitions(act_chunks)  # (B, L-1, S, S)
+            lr0 = log_r[:, 0, :]
+            m0 = mx.max(lr0, axis=-1, keepdims=True)
+            r0 = mx.exp(lr0 - m0)
+            b = r0 / mx.maximum(mx.sum(r0, axis=-1, keepdims=True), 1e-12)
+        else:
+            b = mx.full((B, S), 1.0 / float(S), dtype=mx.float32)
         z = y_chunks[:, 0, :]
 
         usage = mx.sum(b, axis=0)
@@ -1215,28 +1256,33 @@ class FiberSBJEPA(nn.Module):
         z_list = [z] if return_states else None
 
         for t in range(L - 1):
-            # 1. Predict next sphere belief + continuous fiber state.
-            b_pred = mx.matmul(b[:, None, :], T_seq[:, t, :, :])[:, 0, :]
-            b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+            if self.use_sphere:
+                b_pred = mx.matmul(b[:, None, :], T_seq[:, t, :, :])[:, 0, :]
+                b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
+            else:
+                b_pred = b
             z_pred = self._fiber_predict(z, b, act_chunks[:, t, :])
             e_hat_list.append(self._fiber_readout(z_pred, b_pred))
 
-            # 2. Score sphere belief against observation x_{t+1}.
-            lrt = log_r[:, t + 1, :]
-            mt = mx.max(lrt, axis=-1, keepdims=True)
-            rt = mx.exp(lrt - mt)
-            unnorm = b_pred * rt
-            c_t = mx.sum(unnorm, axis=-1)
-            log_ev = mt[:, 0] + mx.log(mx.maximum(c_t, 1e-12))
-            sphere_neg_pmi = sphere_neg_pmi - mx.mean(log_ev)
+            if self.use_sphere:
+                lrt = log_r[:, t + 1, :]
+                mt = mx.max(lrt, axis=-1, keepdims=True)
+                rt = mx.exp(lrt - mt)
+                unnorm = b_pred * rt
+                c_t = mx.sum(unnorm, axis=-1)
+                log_ev = mt[:, 0] + mx.log(mx.maximum(c_t, 1e-12))
+                sphere_neg_pmi = sphere_neg_pmi - mx.mean(log_ev)
 
             if t < roll_start:
-                # Posterior sphere belief + observation-entropy-guided Kalman fiber update.
-                b = unnorm / mx.maximum(c_t[:, None], 1e-12)
-                p_obs = rt / mx.maximum(mx.sum(rt, axis=-1, keepdims=True), 1e-12)
-                h_obs = (-mx.sum(p_obs * mx.log(mx.maximum(p_obs, 1e-12)), axis=-1, keepdims=True)) * inv_log_s
-                bp_post = nn.silu(self.b_proj(b))
                 yt = y_chunks[:, t + 1, :]
+                if self.use_sphere:
+                    b = unnorm / mx.maximum(c_t[:, None], 1e-12)
+                    p_obs = rt / mx.maximum(mx.sum(rt, axis=-1, keepdims=True), 1e-12)
+                    h_obs = (-mx.sum(p_obs * mx.log(mx.maximum(p_obs, 1e-12)), axis=-1, keepdims=True)) * inv_log_s
+                    bp_post = nn.silu(self.b_proj(b))
+                else:
+                    h_obs = mx.zeros((B, 1), dtype=mx.float32)
+                    bp_post = mx.zeros((B, 16), dtype=mx.float32)
                 g = mx.sigmoid(self.gate_fc2(nn.silu(self.gate_fc1(mx.concatenate([z_pred, yt, bp_post, h_obs], axis=-1)))))
                 z = (1.0 - g) * z_pred + g * yt
             else:
@@ -1262,7 +1308,7 @@ class FiberSBJEPA(nn.Module):
         log_z = mx.logsumexp(kap * (eh_f @ e_bank.T), axis=-1) - math.log(float(e_bank.shape[0]))
         fiber_loss = -mx.mean(pos - log_z)
 
-        total_pred_loss = 0.5 * sphere_loss + 0.5 * fiber_loss
+        total_pred_loss = (0.5 * sphere_loss + 0.5 * fiber_loss) if self.use_sphere else fiber_loss
         p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
         ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
 
@@ -1275,12 +1321,15 @@ class FiberSBJEPA(nn.Module):
 
         Returns (b_rolls (M, H, S), z_rolls (M, H, F), e_rolls (M, H, d)).
         """
-        T_seq = self.action_transitions(a_future)  # (M, H, S, S)
+        T_seq = self.action_transitions(a_future) if self.use_sphere else None  # (M, H, S, S)
         b, z = b_start, z_start
         b_rolls, z_rolls, e_rolls = [], [], []
         for step in range(int(a_future.shape[1])):
-            b_next = mx.matmul(b[:, None, :], T_seq[:, step, :, :])[:, 0, :]
-            b_next = b_next / mx.maximum(mx.sum(b_next, axis=-1, keepdims=True), 1e-12)
+            if self.use_sphere:
+                b_next = mx.matmul(b[:, None, :], T_seq[:, step, :, :])[:, 0, :]
+                b_next = b_next / mx.maximum(mx.sum(b_next, axis=-1, keepdims=True), 1e-12)
+            else:
+                b_next = b
             z_next = self._fiber_predict(z, b, a_future[:, step, :])
             e_next = self._fiber_readout(z_next, b_next)
             b, z = b_next, z_next
