@@ -215,7 +215,8 @@ def main():
 
     # heatmaps
     if kinds and layers and preds:
-        fig, axes = plt.subplots(1, len(kinds), figsize=(4 * len(kinds), max(4, len(layers) * 0.14)), squeeze=False)
+        panel_w = max(4.2, 0.36 * len(preds))
+        fig, axes = plt.subplots(1, len(kinds), figsize=(panel_w * len(kinds) + 1.2, max(4.5, len(layers) * 0.16)), squeeze=False)
         im = None
         for ax, kind in zip(axes[0], kinds):
             M = np.full((len(layers), len(preds)), np.nan)
@@ -223,7 +224,7 @@ def main():
                 if r["kind"] == kind:
                     M[layers.index(r["layer"]), preds.index(r["predictor"])] = np.log10(max(r["kl_mean"], 1e-6))
             im = ax.imshow(M, aspect="auto", cmap="viridis_r", vmin=-4, vmax=1)
-            ax.set_xticks(range(len(preds)), preds, rotation=45)
+            ax.set_xticks(range(len(preds)), preds, rotation=50, ha="right", fontsize=8)
             step_y = max(1, len(layers) // 12)
             ax.set_yticks(range(0, len(layers), step_y), [layers[i] for i in range(0, len(layers), step_y)])
             ax.set_title(f"{kind} ({kind_state[kind]})")

@@ -155,17 +155,36 @@ class _CaptureTap(_PassthroughTap):
         return self.inner(x, *args, **kwargs)
 
 
-def _time_fn(fn, iters=20, warmup=5):
+def _time_fn(fn, iters=20, warmup=5, inner_reps=1):
+    """Time fn(); when inner_reps > 1, chains inner_reps calls into 1 mx.eval to amortize Metal's ~0.17 ms sync floor."""
+    if inner_reps <= 1:
+        for _ in range(warmup):
+            y = fn()
+            mx.eval(y)
+        _sync()
+        t0 = time.perf_counter()
+        for _ in range(iters):
+            y = fn()
+            mx.eval(y)
+        _sync()
+        return 1e3 * (time.perf_counter() - t0) / iters
+
+    def _run_batch():
+        dep = mx.array(0.0, dtype=mx.float32)
+        y = None
+        for _ in range(inner_reps):
+            y = fn(dep)
+            dep = mx.mean(y.astype(mx.float32)) * 1e-9
+        return y
+
     for _ in range(warmup):
-        y = fn()
-        mx.eval(y)
+        mx.eval(_run_batch())
     _sync()
     t0 = time.perf_counter()
     for _ in range(iters):
-        y = fn()
-        mx.eval(y)
+        mx.eval(_run_batch())
     _sync()
-    return 1e3 * (time.perf_counter() - t0) / iters
+    return 1e3 * (time.perf_counter() - t0) / (iters * inner_reps)
 
 
 def _find_lm_head(model):
@@ -223,6 +242,7 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
     breakdown = []
     sample_x = None
     sample_moe = None
+    stateless_reps = 16
     for (name, cls), count, _, _, cap in installed:
         captured = cap._captured
         if captured is None:
@@ -232,6 +252,7 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
         if sample_x is None and x.ndim == 3:
             sample_x = x
         mod = cap.inner
+        state_kind = probe.classify_sublayer(name, mod)
         # Preserve KV cache offset if present so repeated isolated calls stay at prompt_len.
         kv_obj = c_kwargs.get("cache")
         if kv_obj is None:
@@ -241,20 +262,27 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
                     break
         saved_offset = getattr(kv_obj, "offset", None) if kv_obj is not None else None
 
-        def run_mod(m=mod, xx=x, ca=c_args, ck=c_kwargs, kv=kv_obj, off=saved_offset):
-            if kv is not None and off is not None:
-                kv.offset = off
-            out = m(xx, *ca, **ck)
-            return out[0] if isinstance(out, tuple) else out
+        if state_kind == "stateless" and kv_obj is None:
+            def run_mod_batched(dep, m=mod, xx=x, ca=c_args, ck=c_kwargs):
+                out = m(xx + dep.astype(xx.dtype), *ca, **ck)
+                return out[0] if isinstance(out, tuple) else out
+            try:
+                ms_each = _time_fn(run_mod_batched, iters=iters, inner_reps=stateless_reps)
+            except Exception:  # noqa: BLE001
+                continue
+        else:
+            def run_mod(m=mod, xx=x, ca=c_args, ck=c_kwargs, kv=kv_obj, off=saved_offset):
+                if kv is not None and off is not None:
+                    kv.offset = off
+                out = m(xx, *ca, **ck)
+                return out[0] if isinstance(out, tuple) else out
+            try:
+                ms_each = _time_fn(run_mod, iters=iters, inner_reps=1)
+            except Exception:  # noqa: BLE001
+                continue
+            if kv_obj is not None and saved_offset is not None:
+                kv_obj.offset = saved_offset
 
-        try:
-            ms_each = _time_fn(run_mod, iters=iters)
-        except Exception:  # noqa: BLE001
-            continue
-        if kv_obj is not None and saved_offset is not None:
-            kv_obj.offset = saved_offset
-
-        state_kind = probe.classify_sublayer(name, mod)
         breakdown.append({
             "component": f"{name} ({cls})",
             "attr": name,
@@ -264,10 +292,13 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
             "ms_total": ms_each * count,
         })
 
-        # If this is an MoE block with a shared_expert, also isolate shared_expert time.
+        # If this is an MoE block with a shared_expert, also isolate shared_expert time (sync-amortized).
         if probe.has_shared_expert(mod):
             sample_moe = (mod, x, count)
-            ms_sh = _time_fn(lambda m=mod, xx=x: probe.shared_expert_output(m, xx), iters=iters)
+            ms_sh = _time_fn(
+                lambda dep, m=mod, xx=x: probe.shared_expert_output(m, xx + dep.astype(xx.dtype)),
+                iters=iters, inner_reps=stateless_reps,
+            )
             breakdown.append({
                 "component": f"  └─ shared_expert (inside {name})",
                 "attr": f"{name}.shared_expert",
@@ -289,10 +320,13 @@ def _time_isolated_components(model, layers, vocab, prompt_len, iters):
         elif sample_moe is None and any(hasattr(mod, k) and getattr(mod, k) is not None for k in probe.EXPERT_KEYS):
             sample_moe = (mod, x, count)
 
-    # Time LM head standalone.
+    # Time LM head standalone (sync-amortized).
     lm_head = _find_lm_head(model)
     if lm_head is not None and sample_x is not None:
-        ms_lm = _time_fn(lambda: lm_head(sample_x), iters=iters)
+        ms_lm = _time_fn(
+            lambda dep, lh=lm_head, xx=sample_x: lh(xx + dep.astype(xx.dtype)),
+            iters=iters, inner_reps=stateless_reps,
+        )
         breakdown.append({
             "component": "lm_head",
             "attr": "lm_head",
@@ -367,8 +401,17 @@ def _bench_sync_overhead(model, layers, vocab, prompt_len, steps, strides=(1, 4,
     return results
 
 
-def _bench_dynamic_topk(sample_moe, a, iters=30):
-    """Cold-cache dynamic top-k benchmark on a real switch_mlp layer vs. rank-64 MLP."""
+@mx.compile
+def _rank64_bypass_compiled(xf, W1, W2, b2):
+    return nn.silu(xf @ W1) @ W2 + b2
+
+
+def _bench_dynamic_topk(sample_moe, a, iters=30, inner_reps=16):
+    """Cold-cache dynamic top-k benchmark on a real switch_mlp layer vs. compiled rank-64 MLP.
+
+    Chains `inner_reps` distinct random expert selections per Metal submission so
+    L2/SLC stays cold while amortizing Apple Silicon's ~0.17 ms sync floor by 16x.
+    """
     if sample_moe is None:
         return None
     mod, x, n_layers = sample_moe
@@ -382,39 +425,50 @@ def _bench_dynamic_topk(sample_moe, a, iters=30):
         return None
 
     ks = sorted({k for k in (k_full, 4, 2, 1) if 1 <= k <= k_full}, reverse=True)
-    # Pre-generate fresh random expert indices per iteration to prevent L2/SLC cache reuse.
     rows = []
+    n_outer = max(4, iters // 2)
+    n_warm = 3
+    total_draws = (n_outer + n_warm) * inner_reps
     for k in ks:
         idx_list = [mx.array(np.random.choice(n_exp, size=(1, 1, k), replace=False), dtype=mx.uint32)
-                    for _ in range(iters + 5)]
+                    for _ in range(total_draws)]
         scores = mx.full((1, 1, k, 1), 1.0 / k, dtype=x.dtype)
-        # Warmup
-        for w in range(5):
-            y = (sw(x, idx_list[w]) * scores).sum(axis=-2)
-            mx.eval(y)
+
+        def _run_batch(start_idx):
+            dep = mx.array(0.0, dtype=mx.float32)
+            y = None
+            for r in range(inner_reps):
+                y = (sw(x + dep.astype(x.dtype), idx_list[start_idx + r]) * scores).sum(axis=-2)
+                dep = mx.mean(y.astype(mx.float32)) * 1e-9
+            return y
+
+        for w in range(n_warm):
+            mx.eval(_run_batch(w * inner_reps))
         _sync()
         t0 = time.perf_counter()
-        for it in range(iters):
-            y = (sw(x, idx_list[5 + it]) * scores).sum(axis=-2)
-            mx.eval(y)
+        for it in range(n_outer):
+            mx.eval(_run_batch((n_warm + it) * inner_reps))
         _sync()
-        ms = 1e3 * (time.perf_counter() - t0) / iters
+        ms = 1e3 * (time.perf_counter() - t0) / (n_outer * inner_reps)
         rows.append({"label": f"top-{k} routed (cold)", "k": k, "ms_each": ms, "ms_all_layers": ms * n_layers})
 
-    # Compare against a rank-64 fp16 bypass MLP (d -> 64 -> d).
+    # Compare against a compiled rank-64 fp16 bypass MLP (d -> 64 -> d), same sync amortization.
     d = int(x.shape[-1])
     W1 = mx.random.normal((d, 64), dtype=mx.float16) * 0.02
     W2 = mx.random.normal((64, d), dtype=mx.float16) * 0.02
     b2 = mx.zeros((d,), dtype=mx.float16)
     mx.eval(W1, W2, b2)
     xf = x.astype(mx.float16)
-    ms_bypass = _time_fn(lambda: nn.silu(xf @ W1) @ W2 + b2, iters=iters)
+    ms_bypass = _time_fn(
+        lambda dep: _rank64_bypass_compiled(xf + dep.astype(mx.float16), W1, W2, b2),
+        iters=n_outer, warmup=n_warm, inner_reps=inner_reps,
+    )
     rows.append({"label": "rank-64 MLP bypass (fp16)", "k": 0, "ms_each": ms_bypass,
                  "ms_all_layers": ms_bypass * n_layers})
     return rows
 
 
-def _bench_batched_verify(model, vocab, prompt_len, ks=(1, 2, 4, 8), steps=16, warmup=3):
+def _bench_batched_verify(model, vocab, prompt_len, ks=(1, 2, 4, 8, 16), steps=16, warmup=3):
     """Measure ms/step and ms/token for verifying k draft tokens in one forward pass."""
     hi = min(vocab, 32000)
     rows = []
@@ -459,7 +513,7 @@ def main():
     ap.add_argument("--prompt-lens", default="256,2048", help="comma-separated prompt lengths for batch-1 decode")
     ap.add_argument("--steps", type=int, default=32, help="decode steps per benchmark measurement")
     ap.add_argument("--comp-iters", type=int, default=20, help="iterations per isolated component timing")
-    ap.add_argument("--verify-ks", default="1,2,4,8", help="comma-separated draft lengths for batched-verify scaling")
+    ap.add_argument("--verify-ks", default="1,2,4,8,16", help="comma-separated draft lengths for batched-verify scaling")
     ap.add_argument("--out", default=None, help="optional JSON output path")
     args = ap.parse_args()
 
