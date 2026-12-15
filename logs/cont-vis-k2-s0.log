@@ -1,0 +1,58 @@
+Continuous 2D Aliased Visual Arena ([0, 4]^2, aliased core=20.9% of test frames)
+  Continuous actions: a_t in [-0.40, 0.40]^2 | Raw RGB: 16x16x3 + lighting + 2 moving distractors
+  rollout_steps=6, n_states=96, n_basis=12 | ZERO discrete labels/actions!
+
+[1/6] Training Pixel-Recon GRU (Cont-Act, Conv2d + GRU + ConvTranspose2d)...
+    step  150/900: mse=0.0727 (1.5s)
+    step  300/900: mse=0.0553 (3.0s)
+    step  450/900: mse=0.0456 (4.5s)
+    step  600/900: mse=0.0446 (6.0s)
+    step  750/900: mse=0.0435 (7.5s)
+    step  900/900: mse=0.0412 (9.0s)
+[2/6] Training Visual Flat JEPA (Cont-Act, no memory)...
+    step  150/900: pmi=1.805 bits (0.2s)
+    step  300/900: pmi=3.085 bits (0.4s)
+    step  450/900: pmi=3.502 bits (0.6s)
+    step  600/900: pmi=3.635 bits (0.8s)
+    step  750/900: pmi=3.911 bits (1.0s)
+    step  900/900: pmi=4.005 bits (1.2s)
+[3/6] Training Visual GRU-JEPA (Cont-Act, H=96, stable rollout=0)...
+    step  150/900: pmi=1.456 bits (0.4s)
+    step  300/900: pmi=3.039 bits (0.8s)
+    step  450/900: pmi=3.448 bits (1.2s)
+    step  600/900: pmi=3.729 bits (1.5s)
+    step  750/900: pmi=4.084 bits (1.9s)
+    step  900/900: pmi=4.297 bits (2.3s)
+[4/6] Training Visual Softmax (Cont-Act, S=96, M=12, rollout=6)...
+    step  150/900: pmi=2.295 bits, H=3.66 (1.1s)
+    step  300/900: pmi=2.765 bits, H=3.84 (2.1s)
+    step  450/900: pmi=2.963 bits, H=4.03 (3.2s)
+    step  600/900: pmi=2.975 bits, H=4.04 (4.2s)
+    step  750/900: pmi=3.168 bits, H=3.99 (5.3s)
+    step  900/900: pmi=3.281 bits, H=3.99 (6.3s)
+[5/6] Training Visual SB-JEPA (Cont-Act, S=96, M=12, Sphere + rollout)...
+    step  150/900: pmi=2.596 bits, H=4.25 (1.1s)
+    step  300/900: pmi=3.195 bits, H=4.42 (2.2s)
+    step  450/900: pmi=3.282 bits, H=4.39 (3.2s)
+    step  600/900: pmi=3.411 bits, H=4.40 (4.3s)
+    step  750/900: pmi=3.523 bits, H=4.37 (5.4s)
+    step  900/900: pmi=3.677 bits, H=4.34 (6.5s)
+[6/6] Training Factored Visual SB-JEPA (K=2, S=48 -> 2,304 states, M=12, Sphere + rollout)...
+    step  150/900: joint_pmi=3.523 bits, H=3.48 (1.1s)
+    step  300/900: joint_pmi=4.073 bits, H=3.45 (1.8s)
+    step  450/900: joint_pmi=4.172 bits, H=3.49 (2.5s)
+    step  600/900: joint_pmi=4.326 bits, H=3.50 (3.1s)
+    step  750/900: joint_pmi=4.590 bits, H=3.41 (3.8s)
+    step  900/900: joint_pmi=4.668 bits, H=3.45 (4.5s)
+
+============================================================================================================================
+Arm                |  PosR2 | PosErr |  IntR2 | IntErr | NuisR2 |   Im@1 |   Im@5 |  Im@10 |  Nav% | States |  Time
+----------------------------------------------------------------------------------------------------------------------------
+Pixel-Recon GRU    |  98.1% |  0.170 |  90.3% |  0.203 |  0.011 |  97.5% |  93.7% |  87.2% |   80% |      0 |  9.0s
+Visual Flat JEPA   |  82.3% |  0.546 | -16.0% |  0.752 |  0.000 |  70.6% |  25.4% | -10.3% |   83% |      0 |  1.2s
+Visual GRU-JEPA    |  98.4% |  0.157 |  92.3% |  0.180 |  0.000 |  96.8% |  95.4% |  93.3% |   53% |      0 |  2.3s
+Visual Softmax     |  89.3% |  0.398 |  31.5% |  0.571 |  0.000 |  88.3% |  82.5% |  77.9% |   80% |     83 |  6.3s
+Visual SB-JEPA     |  91.7% |  0.340 |  46.4% |  0.498 |  0.000 |  90.6% |  85.2% |  78.3% |   83% |     96 |  6.5s
+Factored SB (K=2)  |  98.2% |  0.140 |  84.3% |  0.248 |  0.000 |  97.6% |  97.2% |  96.6% |   77% |     84 |  4.5s
+============================================================================================================================
+Saved summary & figures to results/cont-vis-k2-s0/

@@ -1,0 +1,295 @@
+{
+  "config": {
+    "train_steps": 25000,
+    "test_steps": 2000,
+    "steps": 1000,
+    "batch_size": 32,
+    "chunk_len": 24,
+    "n_factors": 5,
+    "n_states": 64,
+    "n_modes": 4,
+    "factor_dim": 8,
+    "kappa": 6.0,
+    "ent_weight": 0.1,
+    "gate_sparsity": 0.05,
+    "rollout_steps": 8,
+    "lr_gate": 0.01,
+    "noise_std": 0.05,
+    "n_distractors": 2,
+    "seed": 1,
+    "out": "results/vis-comp-s1"
+  },
+  "results": [
+    {
+      "elapsed_s": 10.077226665918715,
+      "test_pmi_bits": NaN,
+      "nuisance_r2": 0.0226210554425591,
+      "pose_acc_all": 0.7298649324662331,
+      "pose_acc_int": 0.6285714285714286,
+      "sw1_acc": 0.9994997498749375,
+      "sw2_acc": 1.0,
+      "beacon_acc": 0.31015507753876936,
+      "joint_obs_acc": 0.31015507753876936,
+      "joint_state_acc": 0.22611305652826413,
+      "imag": {
+        "joint_k1": 0.017857142857142856,
+        "joint_k5": 0.017857142857142856,
+        "joint_k10": 0.02857142857142857,
+        "room_k10": 0.16428571428571428,
+        "sw1_k10": 0.675,
+        "sw2_k10": 0.7071428571428572,
+        "beacon_k10": 0.24642857142857144
+      },
+      "label": "Pixel-Recon GRU"
+    },
+    {
+      "elapsed_s": 2.6384081670548767,
+      "test_pmi_bits": NaN,
+      "nuisance_r2": 0.0,
+      "pose_acc_all": 0.5777888944472236,
+      "pose_acc_int": 0.5,
+      "sw1_acc": 0.9994997498749375,
+      "sw2_acc": 1.0,
+      "beacon_acc": 0.39569784892446225,
+      "joint_obs_acc": 0.39569784892446225,
+      "joint_state_acc": 0.21560780390195097,
+      "imag": {
+        "joint_k1": 0.175,
+        "joint_k5": 0.12857142857142856,
+        "joint_k10": 0.03214285714285714,
+        "room_k10": 0.29285714285714287,
+        "sw1_k10": 0.6464285714285715,
+        "sw2_k10": 0.5928571428571429,
+        "beacon_k10": 0.2892857142857143
+      },
+      "label": "Visual GRU-JEPA"
+    },
+    {
+      "elapsed_s": 2.8550856249639764,
+      "test_pmi_bits": 2.7655355225024545,
+      "nuisance_r2": 0.0,
+      "pose_acc_all": 0.946,
+      "pose_acc_int": 0.8714285714285714,
+      "sw1_acc": 0.405,
+      "sw2_acc": 0.5705,
+      "beacon_acc": 0.2495,
+      "joint_obs_acc": 0.0525,
+      "joint_state_acc": 0.049,
+      "imag": {
+        "joint_k1": 0.05714285714285714,
+        "joint_k5": 0.039285714285714285,
+        "joint_k10": 0.05714285714285714,
+        "room_k10": 0.95,
+        "sw1_k10": 0.39285714285714285,
+        "sw2_k10": 0.5607142857142857,
+        "beacon_k10": 0.28214285714285714
+      },
+      "active_states": 60,
+      "label": "Flat SB-JEPA (S=96)"
+    },
+    {
+      "elapsed_s": 7.039615749963559,
+      "test_pmi_bits": 4.0799148454024605,
+      "nuisance_r2": 0.010608016023977429,
+      "pose_acc_all": 0.968,
+      "pose_acc_int": 0.8357142857142857,
+      "sw1_acc": 0.9985,
+      "sw2_acc": 0.569,
+      "beacon_acc": 0.2525,
+      "joint_obs_acc": 0.135,
+      "joint_state_acc": 0.1305,
+      "imag": {
+        "joint_k1": 0.12142857142857143,
+        "joint_k5": 0.05357142857142857,
+        "joint_k10": 0.05714285714285714,
+        "room_k10": 0.5678571428571428,
+        "sw1_k10": 0.7678571428571429,
+        "sw2_k10": 0.5035714285714286,
+        "beacon_k10": 0.2714285714285714
+      },
+      "active_per_factor": [
+        52,
+        47,
+        40,
+        56,
+        44
+      ],
+      "gate_activity_per_factor": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "specialization": {
+        "factor_0": {
+          "poses": 0.407,
+          "sw1": 0.867,
+          "sw2": 0.511,
+          "beacon": 0.257
+        },
+        "factor_1": {
+          "poses": 0.465,
+          "sw1": 0.726,
+          "sw2": 0.599,
+          "beacon": 0.233
+        },
+        "factor_2": {
+          "poses": 0.393,
+          "sw1": 0.408,
+          "sw2": 0.587,
+          "beacon": 0.254
+        },
+        "factor_3": {
+          "poses": 0.544,
+          "sw1": 0.438,
+          "sw2": 0.616,
+          "beacon": 0.258
+        },
+        "factor_4": {
+          "poses": 0.352,
+          "sw1": 0.785,
+          "sw2": 0.509,
+          "beacon": 0.249
+        }
+      },
+      "label": "Factored Softmax"
+    },
+    {
+      "elapsed_s": 3.167219458031468,
+      "test_pmi_bits": 5.038444327582446,
+      "nuisance_r2": 0.0021407201306827828,
+      "pose_acc_all": 0.994,
+      "pose_acc_int": 0.9857142857142858,
+      "sw1_acc": 1.0,
+      "sw2_acc": 1.0,
+      "beacon_acc": 0.2955,
+      "joint_obs_acc": 0.295,
+      "joint_state_acc": 0.2935,
+      "imag": {
+        "joint_k1": 0.25,
+        "joint_k5": 0.18214285714285713,
+        "joint_k10": 0.14285714285714285,
+        "room_k10": 0.7035714285714286,
+        "sw1_k10": 0.9821428571428571,
+        "sw2_k10": 0.6678571428571428,
+        "beacon_k10": 0.26071428571428573
+      },
+      "active_per_factor": [
+        37,
+        44,
+        43,
+        38,
+        55
+      ],
+      "gate_activity_per_factor": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "specialization": {
+        "factor_0": {
+          "poses": 0.491,
+          "sw1": 1.0,
+          "sw2": 0.495,
+          "beacon": 0.223
+        },
+        "factor_1": {
+          "poses": 0.258,
+          "sw1": 0.438,
+          "sw2": 1.0,
+          "beacon": 0.24
+        },
+        "factor_2": {
+          "poses": 0.76,
+          "sw1": 0.39,
+          "sw2": 0.598,
+          "beacon": 0.251
+        },
+        "factor_3": {
+          "poses": 0.549,
+          "sw1": 0.47,
+          "sw2": 0.778,
+          "beacon": 0.247
+        },
+        "factor_4": {
+          "poses": 0.413,
+          "sw1": 1.0,
+          "sw2": 0.577,
+          "beacon": 0.274
+        }
+      },
+      "label": "FSB-JEPA (Uncoupled)"
+    },
+    {
+      "elapsed_s": 8.114053500001319,
+      "test_pmi_bits": 7.129390134715576,
+      "nuisance_r2": 0.0,
+      "pose_acc_all": 0.9925,
+      "pose_acc_int": 1.0,
+      "sw1_acc": 1.0,
+      "sw2_acc": 0.9995,
+      "beacon_acc": 0.9995,
+      "joint_obs_acc": 0.9995,
+      "joint_state_acc": 0.9925,
+      "imag": {
+        "joint_k1": 0.9892857142857143,
+        "joint_k5": 0.9285714285714286,
+        "joint_k10": 0.9071428571428571,
+        "room_k10": 0.9071428571428571,
+        "sw1_k10": 1.0,
+        "sw2_k10": 0.9964285714285714,
+        "beacon_k10": 1.0
+      },
+      "active_per_factor": [
+        8,
+        6,
+        42,
+        31,
+        34
+      ],
+      "gate_activity_per_factor": [
+        0.001,
+        0.082,
+        0.101,
+        0.0,
+        0.166
+      ],
+      "specialization": {
+        "factor_0": {
+          "poses": 0.063,
+          "sw1": 0.84,
+          "sw2": 0.56,
+          "beacon": 1.0
+        },
+        "factor_1": {
+          "poses": 0.128,
+          "sw1": 0.431,
+          "sw2": 1.0,
+          "beacon": 0.24
+        },
+        "factor_2": {
+          "poses": 0.74,
+          "sw1": 0.433,
+          "sw2": 0.605,
+          "beacon": 0.256
+        },
+        "factor_3": {
+          "poses": 0.585,
+          "sw1": 0.444,
+          "sw2": 0.591,
+          "beacon": 0.273
+        },
+        "factor_4": {
+          "poses": 0.345,
+          "sw1": 1.0,
+          "sw2": 0.472,
+          "beacon": 0.23
+        }
+      },
+      "label": "FSB-JEPA (Coupled)"
+    }
+  ]
+}

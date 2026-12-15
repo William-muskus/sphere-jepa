@@ -1,0 +1,60 @@
+Visual Compositional World: 3x4 RGB Aliased Room x Sw1(2) x Sw2(2) x Beacon(4) = 768 states
+  Raw RGB: 16x16x3 (768-D) + lighting/tint + 2 moving 3x3 distractors + noise=0.05
+  Coupled switch flip rates: Sw1=26.0%/step, Sw2=22.0%/step
+  Factored capacity: 64^5 = 1,073,741,824 in O(K*S) (rollout=8)
+  ZERO text tokens, ZERO discrete labels, ZERO bounding boxes, ZERO pixel decoder!
+
+[1/6] Training Pixel-Recon GRU (Conv2d + GRU H=128 + ConvTranspose2d)...
+    step  200/1000: mse=0.0857 (2.0s)
+    step  400/1000: mse=0.0607 (4.0s)
+    step  600/1000: mse=0.0509 (6.1s)
+    step  800/1000: mse=0.0481 (8.1s)
+    step 1000/1000: mse=0.0470 (10.1s)
+[2/6] Training Visual GRU-JEPA (Conv2d + GRU H=128, stable rollout=0)...
+    step  200/1000: pmi=0.006 bits (0.5s)
+    step  400/1000: pmi=0.366 bits (1.1s)
+    step  600/1000: pmi=2.540 bits (1.6s)
+    step  800/1000: pmi=3.768 bits (2.1s)
+    step 1000/1000: pmi=4.601 bits (2.6s)
+[3/6] Training Visual Flat SB-JEPA (S=96, capacity wall)...
+    step  200/1000: pmi=3.352 bits (0.6s)
+    step  400/1000: pmi=3.397 bits (1.2s)
+    step  600/1000: pmi=3.463 bits (1.8s)
+    step  800/1000: pmi=3.627 bits (2.3s)
+    step 1000/1000: pmi=3.867 bits (2.9s)
+[4/6] Training Visual Factored Softmax (K=5, S=64, R=4, rollout=8)...
+    step  200/1000: joint_pmi=3.246 bits, H=3.59 (1.5s)
+    step  400/1000: joint_pmi=4.131 bits, H=3.56 (2.9s)
+    step  600/1000: joint_pmi=4.463 bits, H=3.55 (4.3s)
+    step  800/1000: joint_pmi=4.653 bits, H=3.44 (5.7s)
+    step 1000/1000: joint_pmi=4.846 bits, H=3.43 (7.2s)
+[5/6] Training Visual FSB-JEPA Uncoupled (K=5, S=64, R=1, rollout=8)...
+    step  200/1000: joint_pmi=3.725 bits, H=3.75 (0.7s)
+    step  400/1000: joint_pmi=4.751 bits, H=3.69 (1.3s)
+    step  600/1000: joint_pmi=4.742 bits, H=3.70 (1.9s)
+    step  800/1000: joint_pmi=6.508 bits, H=3.24 (2.5s)
+    step 1000/1000: joint_pmi=6.655 bits, H=2.99 (3.2s)
+[6/6] Training Visual FSB-JEPA Coupled (K=5, S=64, R=4, rollout=8, FULL)...
+    step  200/1000: joint_pmi=3.773 bits, H=3.59 (1.7s)
+    step  400/1000: joint_pmi=4.857 bits, H=3.62 (3.3s)
+    step  600/1000: joint_pmi=4.779 bits, H=3.55 (4.9s)
+    step  800/1000: joint_pmi=4.910 bits, H=3.41 (6.6s)
+    step 1000/1000: joint_pmi=6.613 bits, H=2.62 (8.2s)
+
+======================================================================================================================================
+Arm                   | JState |   Pose |   Int8 | NuisR2 |  JIm@1 |  JIm@5 | JIm@10 | Room10 | Sw1@10 | Sw2@10 |  Bcn10 |  Time
+--------------------------------------------------------------------------------------------------------------------------------------
+Pixel-Recon GRU       |  19.9% |  65.2% |  38.1% |  0.013 |   2.5% |   2.1% |   1.8% |  23.2% |  55.0% |  51.1% |  25.7% | 10.1s
+Visual GRU-JEPA       |  20.9% |  67.5% |  38.1% |  0.000 |  25.4% |  12.9% |  10.0% |  42.5% |  81.8% |  73.6% |  24.6% |  2.6s
+Flat SB-JEPA (S=96)   |   7.0% |  76.8% |  59.0% |  0.000 |   6.4% |   6.4% |   5.7% |  76.1% |  42.9% |  67.5% |  26.8% |  2.9s
+Factored Softmax      |  24.2% |  94.6% |  69.8% |  0.000 |  23.6% |  11.1% |   7.1% |  56.1% |  88.9% |  75.0% |  21.4% |  7.2s
+FSB-JEPA (Uncoupled)  | 100.0% | 100.0% | 100.0% |  0.000 |  97.9% |  72.1% |  57.9% |  74.3% |  91.1% |  78.9% | 100.0% |  3.2s
+FSB-JEPA (Coupled)    |  96.2% |  96.2% |  77.7% |  0.000 |  95.7% |  87.1% |  80.7% |  81.8% |  99.6% |  98.9% | 100.0% |  8.2s
+======================================================================================================================================
+Visual Coupled FSB-JEPA specialization (active=[29, 4, 39, 13, 23], gate=[0.0, 0.002, 0.0, 0.081, 0.368]):
+  factor_0: {'poses': 0.554, 'sw1': 0.447, 'sw2': 0.527, 'beacon': 0.258}
+  factor_1: {'poses': 0.045, 'sw1': 0.446, 'sw2': 0.499, 'beacon': 1.0}
+  factor_2: {'poses': 0.791, 'sw1': 0.461, 'sw2': 0.552, 'beacon': 0.256}
+  factor_3: {'poses': 0.121, 'sw1': 0.477, 'sw2': 1.0, 'beacon': 0.276}
+  factor_4: {'poses': 0.195, 'sw1': 1.0, 'sw2': 0.481, 'beacon': 0.268}
+Saved summary & figures to results/vis-comp-s2/
