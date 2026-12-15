@@ -198,23 +198,73 @@ class Controller:
     def maybe_flush(self):
         self._pending_count += 1
         if self._pending_count >= self.flush_every:
-            self.flush()
+            self.flush(commit_cpu=False)
 
-    def flush(self):
-        """Evaluate all queued GPU stat tensors in one Metal sync and accumulate into float64."""
-        arrays = []
-        owners = []
+    def flush(self, commit_cpu=True):
+        """Evaluate queued GPU stat tensors in one Metal sync; optionally commit GPU accumulators to CPU float64."""
+        fold_arrays = []
         for col in (self.stats, self.dstats, self.prenorm):
             for st in col.values():
                 if st._pending:
-                    owners.append(st)
-                    for _, parts in st._pending:
-                        arrays.extend(parts)
-        if arrays:
-            mx.eval(*arrays)
-            for st in owners:
-                st.commit_pending()
+                    fold_arrays.extend(st.fold_pending_gpu())
+        if fold_arrays:
+            mx.eval(*fold_arrays)
+        if commit_cpu:
+            for col in (self.stats, self.dstats, self.prenorm):
+                for st in col.values():
+                    st.commit_gpu_to_cpu()
         self._pending_count = 0
+
+
+def _repeat_batch_obj(obj, pack_n, orig_b):
+    """Repeat batch-indexed MLX arrays along axis 0 by pack_n; leave broadcast/2D square masks untouched."""
+    if isinstance(obj, mx.array):
+        if (obj.ndim >= 3 and obj.shape[0] == orig_b) or (
+            obj.ndim == 2 and obj.shape[0] == orig_b and obj.shape[1] != orig_b
+        ):
+            return mx.concatenate([obj] * pack_n, axis=0)
+        return obj
+    if isinstance(obj, tuple):
+        return tuple(_repeat_batch_obj(v, pack_n, orig_b) for v in obj)
+    if isinstance(obj, list):
+        return [_repeat_batch_obj(v, pack_n, orig_b) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _repeat_batch_obj(v, pack_n, orig_b) for k, v in obj.items()}
+    return obj
+
+
+def _slice_batch_obj(obj, start, end, total_b):
+    """Slice batch-indexed MLX arrays along axis 0 from [start:end]."""
+    if isinstance(obj, mx.array):
+        if (obj.ndim >= 3 and obj.shape[0] == total_b) or (
+            obj.ndim == 2 and obj.shape[0] == total_b and obj.shape[1] != total_b
+        ):
+            return obj[start:end]
+        return obj
+    if isinstance(obj, tuple):
+        return tuple(_slice_batch_obj(v, start, end, total_b) for v in obj)
+    if isinstance(obj, list):
+        return [_slice_batch_obj(v, start, end, total_b) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _slice_batch_obj(v, start, end, total_b) for k, v in obj.items()}
+    return obj
+
+
+class BatchedPredictor:
+    """Applies P predictors (or None passthrough lanes) to a packed batch (P * B, T, d).
+
+    When same_input=True (Phase 2 sweep of one sublayer), all P lanes receive
+    the identical base input x[:B], so inner(x[:B]) and shared_expert(x[:B])
+    run AT MOST ONCE across all P predictors!
+    When same_input=False (Phase 3 batched stacking), each lane has its own
+    hidden state and None lanes run the unmodified sublayer.
+    """
+
+    def __init__(self, preds, base_batch_size, same_input=True):
+        self.preds = list(preds)
+        self.base_b = int(base_batch_size)
+        self.same_input = bool(same_input)
+        self.mode = "batched"
 
 
 class Tap(nn.Module):
@@ -233,10 +283,106 @@ class Tap(nn.Module):
     def is_stateful(self):
         return self._state_kind != "stateless"
 
+    def _apply_batched(self, bp, x, args, kwargs):
+        preds = bp.preds
+        P = len(preds)
+        B = bp.base_b
+        total_b = P * B
+        routed_only = self._routed_only
+
+        if bp.same_input:
+            x_base = x[:B]
+            need_inner = any((p is None) or (p.mode != "all") for p in preds) or (self._tuple_out is not False)
+            is_tuple = False
+            aux = ()
+            main_base = None
+            if need_inner:
+                ba = _slice_batch_obj(args, 0, B, total_b)
+                bk = _slice_batch_obj(kwargs, 0, B, total_b)
+                y_base = self.inner(x_base, *ba, **bk)
+                is_tuple = isinstance(y_base, tuple)
+                if self._tuple_out is None:
+                    object.__setattr__(self, "_tuple_out", is_tuple)
+                main_base = y_base[0] if is_tuple else y_base
+                aux = tuple(y_base[1:]) if is_tuple else ()
+            y_sh = shared_expert_output(self.inner, x_base) if routed_only else None
+            target_base = ((main_base - y_sh) if (main_base is not None and y_sh is not None) else main_base)
+            out_dtype = main_base.dtype if main_base is not None else x.dtype
+            outs = []
+            for p in preds:
+                if p is None:
+                    outs.append(main_base)
+                else:
+                    new = p(x_base) if p.mode == "all" else p.apply(x_base, target_base)
+                    if y_sh is not None:
+                        new = new.astype(y_sh.dtype) + y_sh
+                    outs.append(new.astype(out_dtype))
+            packed_out = mx.concatenate(outs, axis=0)
+            if is_tuple:
+                rep_aux = tuple(_repeat_batch_obj(a, P, B) for a in aux)
+                return (packed_out,) + rep_aux
+            return packed_out
+
+        # General multi-lane path (Phase 3 batched stacking): lanes may differ in input x_j.
+        first = preds[0]
+        if first is not None and first.mode == "all" and self._tuple_out is False and all(p is first for p in preds):
+            out = first(x).astype(x.dtype)
+            if routed_only:
+                y_sh = shared_expert_output(self.inner, x)
+                if y_sh is not None:
+                    out = (out + y_sh).astype(x.dtype)
+            return out
+
+        outs = []
+        aux_lists = None
+        is_tuple = False
+        for j, p in enumerate(preds):
+            xj = x[j * B:(j + 1) * B]
+            if p is not None and p.mode == "all" and self._tuple_out is False:
+                new = p(xj).astype(xj.dtype)
+                if routed_only:
+                    y_sh = shared_expert_output(self.inner, xj)
+                    if y_sh is not None:
+                        new = (new + y_sh).astype(xj.dtype)
+                outs.append(new)
+            else:
+                aj = _slice_batch_obj(args, j * B, (j + 1) * B, total_b)
+                kj = _slice_batch_obj(kwargs, j * B, (j + 1) * B, total_b)
+                yj = self.inner(xj, *aj, **kj)
+                is_tuple = isinstance(yj, tuple)
+                if self._tuple_out is None:
+                    object.__setattr__(self, "_tuple_out", is_tuple)
+                main_j = yj[0] if is_tuple else yj
+                if is_tuple:
+                    if aux_lists is None:
+                        aux_lists = [[] for _ in range(len(yj) - 1)]
+                    for idx_a, av in enumerate(yj[1:]):
+                        aux_lists[idx_a].append(av)
+                if p is None:
+                    outs.append(main_j)
+                else:
+                    y_sh = shared_expert_output(self.inner, xj) if routed_only else None
+                    tgt_j = (main_j - y_sh) if y_sh is not None else main_j
+                    new = p(xj) if p.mode == "all" else p.apply(xj, tgt_j)
+                    if y_sh is not None:
+                        new = new.astype(y_sh.dtype) + y_sh
+                    outs.append(new.astype(main_j.dtype))
+        packed_out = mx.concatenate(outs, axis=0)
+        if is_tuple and aux_lists is not None:
+            merged_aux = tuple(
+                mx.concatenate(al, axis=0) if all(isinstance(v, mx.array) for v in al) else al[0]
+                for al in aux_lists
+            )
+            return (packed_out,) + merged_aux
+        return packed_out
+
     def __call__(self, x, *args, **kwargs):
         ctl, name = self._ctl, self._tap_name
         pred = ctl.subs.get(name)
         routed_only = self._routed_only
+
+        if isinstance(pred, BatchedPredictor):
+            return self._apply_batched(pred, x, args, kwargs)
 
         # Fast path: plain-array sublayer replaced at all positions -> skip inner.
         if pred is not None and pred.mode == "all" and self._tuple_out is False:
@@ -478,12 +624,45 @@ def _residual_kernel(xf):
     return xf.T @ xf, mx.sum(xf, axis=0), ux
 
 
+@mx.compile
+def _ns_polar_step(X, eye):
+    return 0.5 * (X @ (3.0 * eye - X.T @ X))
+
+
+def _polar_orthogonal(C_xy, gpu_min_dim=128):
+    """Exact orthogonal Procrustes factor R = U @ V^T (GPU Newton-Schulz for large square matrices, SVD fallback)."""
+    din, dout = C_xy.shape
+    if din == dout and din > gpu_min_dim:
+        A = mx.array(C_xy.astype(np.float32))
+        # Estimate largest singular value via 6 power iterations for guaranteed NS convergence.
+        v = mx.ones((dout, 1), dtype=mx.float32)
+        for _ in range(6):
+            u = A @ v
+            un = mx.sqrt(mx.sum(u * u)) + 1e-12
+            u = u / un
+            v = A.T @ u
+            vn = mx.sqrt(mx.sum(v * v)) + 1e-12
+            v = v / vn
+        sigma_max = mx.sqrt(mx.sum((A @ v) ** 2)) + 1e-12
+        X = A / (1.02 * sigma_max)
+        eye = mx.eye(din, dtype=mx.float32)
+        for _ in range(22):
+            X = _ns_polar_step(X, eye)
+        err = mx.sqrt(mx.sum((X.T @ X - eye) ** 2)) / math.sqrt(din)
+        mx.eval(X, err)
+        err_val = float(err.item())
+        if math.isfinite(err_val) and err_val < 1e-3:
+            return np.asarray(X, dtype=np.float64)
+    U, _, Vt = np.linalg.svd(C_xy, full_matrices=False)
+    return U @ Vt
+
+
 class Stats:
     """Running sums (float64, on CPU) for least squares of y on [x, 1].
 
     Uses fused @mx.compile GPU kernels without allocating an augmented [x, 1]
-    copy, and supports defer=True so Controller.flush() evaluates multiple taps
-    in one Metal sync.
+    copy, and supports GPU-side chunk accumulation (fold_pending_gpu) so host
+    float64 copies happen only once every K batches instead of every batch.
     """
 
     def __init__(self, d_in=None, d_out=None, diagnostics=True):
@@ -499,6 +678,9 @@ class Stats:
         self.ux = None
         self.uy = None
         self._pending = []
+        self._gpu_acc = None
+        self._gpu_rows = 0
+        self._cached_eigs = None
         if d_in is not None and d_out is not None:
             self._alloc(d_in, d_out)
 
@@ -525,29 +707,54 @@ class Stats:
         parts = _stats_diag_kernel(x, y) if self.diag else _stats_basic_kernel(x, y)
         self._pending.append((int(x.shape[0]), parts))
         if not defer:
-            mx.eval(*parts)
-            self.commit_pending()
+            acc = self.fold_pending_gpu()
+            if acc:
+                mx.eval(*acc)
+            self.commit_gpu_to_cpu()
+
+    def fold_pending_gpu(self):
+        """Fold pending GPU kernel outputs into per-stat GPU accumulators (zero CPU copy)."""
+        for n_rows, parts in self._pending:
+            self._gpu_rows += n_rows
+            if self._gpu_acc is None:
+                self._gpu_acc = list(parts)
+            else:
+                self._gpu_acc = [a + b for a, b in zip(self._gpu_acc, parts)]
+        self._pending.clear()
+        return self._gpu_acc or []
+
+    def commit_gpu_to_cpu(self):
+        """Transfer accumulated GPU sums into float64 CPU buffers once per chunk."""
+        if self._pending:
+            acc = self.fold_pending_gpu()
+            if acc:
+                mx.eval(*acc)
+        if self._gpu_acc is None or self._gpu_rows == 0:
+            return
+        parts = self._gpu_acc
+        n_rows = self._gpu_rows
+        self.n += n_rows
+        xx = np.asarray(parts[0], dtype=np.float64)
+        xy = np.asarray(parts[1], dtype=np.float64)
+        sx = np.asarray(parts[2], dtype=np.float64)
+        sy = np.asarray(parts[3], dtype=np.float64)
+        self.xtx[:-1, :-1] += xx
+        self.xtx[-1, :-1] += sx
+        self.xtx[:-1, -1] += sx
+        self.xtx[-1, -1] += float(n_rows)
+        self.xty[:-1, :] += xy
+        self.xty[-1, :] += sy
+        self.yy += float(parts[4].item())
+        self.ysum += sy
+        if self.diag:
+            self.yty += np.asarray(parts[5], dtype=np.float64)
+            self.ux += np.asarray(parts[6], dtype=np.float64)
+            self.uy += np.asarray(parts[7], dtype=np.float64)
+        self._gpu_acc = None
+        self._gpu_rows = 0
 
     def commit_pending(self):
-        for n_rows, parts in self._pending:
-            self.n += n_rows
-            xx = np.asarray(parts[0], dtype=np.float64)
-            xy = np.asarray(parts[1], dtype=np.float64)
-            sx = np.asarray(parts[2], dtype=np.float64)
-            sy = np.asarray(parts[3], dtype=np.float64)
-            self.xtx[:-1, :-1] += xx
-            self.xtx[-1, :-1] += sx
-            self.xtx[:-1, -1] += sx
-            self.xtx[-1, -1] += float(n_rows)
-            self.xty[:-1, :] += xy
-            self.xty[-1, :] += sy
-            self.yy += float(parts[4].item())
-            self.ysum += sy
-            if self.diag:
-                self.yty += np.asarray(parts[5], dtype=np.float64)
-                self.ux += np.asarray(parts[6], dtype=np.float64)
-                self.uy += np.asarray(parts[7], dtype=np.float64)
-        self._pending.clear()
+        self.commit_gpu_to_cpu()
 
 
 class ResidualStats:
@@ -562,6 +769,8 @@ class ResidualStats:
         self.total = np.zeros(d, dtype=np.float64) if d is not None else None
         self.unit_sum = np.zeros(d, dtype=np.float64) if d is not None else None
         self._pending = []
+        self._gpu_acc = None
+        self._gpu_rows = 0
 
     @staticmethod
     def nbytes(d):
@@ -581,26 +790,51 @@ class ResidualStats:
         parts = _residual_kernel(xf)
         self._pending.append((int(xf.shape[0]), parts))
         if not defer:
-            mx.eval(*parts)
-            self.commit_pending()
+            acc = self.fold_pending_gpu()
+            if acc:
+                mx.eval(*acc)
+            self.commit_gpu_to_cpu()
+
+    def fold_pending_gpu(self):
+        for n_rows, parts in self._pending:
+            self._gpu_rows += n_rows
+            if self._gpu_acc is None:
+                self._gpu_acc = list(parts)
+            else:
+                self._gpu_acc = [a + b for a, b in zip(self._gpu_acc, parts)]
+        self._pending.clear()
+        return self._gpu_acc or []
+
+    def commit_gpu_to_cpu(self):
+        if self._pending:
+            acc = self.fold_pending_gpu()
+            if acc:
+                mx.eval(*acc)
+        if self._gpu_acc is None or self._gpu_rows == 0:
+            return
+        parts = self._gpu_acc
+        self.n += self._gpu_rows
+        self.second += np.asarray(parts[0], dtype=np.float64)
+        self.total += np.asarray(parts[1], dtype=np.float64)
+        self.unit_sum += np.asarray(parts[2], dtype=np.float64)
+        self._gpu_acc = None
+        self._gpu_rows = 0
 
     def commit_pending(self):
-        for n_rows, parts in self._pending:
-            self.n += n_rows
-            self.second += np.asarray(parts[0], dtype=np.float64)
-            self.total += np.asarray(parts[1], dtype=np.float64)
-            self.unit_sum += np.asarray(parts[2], dtype=np.float64)
-        self._pending.clear()
+        self.commit_gpu_to_cpu()
 
 
-def _spectral_metrics(second, total, n, gamma=10.0, eps=1e-12):
+def _spectral_metrics(second, total, n, gamma=10.0, eps=1e-12, precomp_ev=None):
     """Compute f, erank, Participation Ratio (PR), and SADL excitation F_exc."""
     d = second.shape[0]
     mu = total / n
     energy = float(np.trace(second)) / n
-    cov = second / n - np.outer(mu, mu)
-    cov = 0.5 * (cov + cov.T)
-    ev = np.clip(np.linalg.eigvalsh(cov), 0.0, None)
+    if precomp_ev is not None:
+        ev = np.clip(precomp_ev, 0.0, None)
+    else:
+        cov = second / n - np.outer(mu, mu)
+        cov = 0.5 * (cov + cov.T)
+        ev = np.clip(np.linalg.eigvalsh(cov), 0.0, None)
     tot = float(ev.sum())
     if tot > 0:
         p = ev[ev > 0] / tot
@@ -624,9 +858,9 @@ def _spectral_metrics(second, total, n, gamma=10.0, eps=1e-12):
     }
 
 
-def _profile(second, total, unit_sum, n, include_rms_normed=False):
+def _profile(second, total, unit_sum, n, include_rms_normed=False, precomp_ev=None):
     """Shared-component and rank profile (raw, plus optional base-RMS-normalized)."""
-    out = _spectral_metrics(second, total, n)
+    out = _spectral_metrics(second, total, n, precomp_ev=precomp_ev)
     cos = float((unit_sum @ unit_sum - n) / (n * (n - 1))) if n > 1 else float("nan")
     out["mean_cos"] = cos
     ch_rms = np.sqrt(np.maximum(np.diag(second) / max(n, 1), 1e-12))
@@ -642,9 +876,12 @@ def _profile(second, total, unit_sum, n, include_rms_normed=False):
 
 
 def diagnostics(st):
-    """Profiles of a sublayer's input and output over all fit tokens."""
-    p_in, _ = _profile(st.xtx[:-1, :-1], st.xtx[-1, :-1], st.ux, st.n, include_rms_normed=True)
-    p_out, _ = _profile(st.yty, st.ysum, st.uy, st.n, include_rms_normed=True)
+    """Profiles of a sublayer's input and output over all fit tokens (reuses fit_predictors eigs if cached)."""
+    ev_in = ev_out = None
+    if getattr(st, "_cached_eigs", None) is not None and st._cached_eigs[0] == st.n:
+        _, ev_in, ev_out = st._cached_eigs
+    p_in, _ = _profile(st.xtx[:-1, :-1], st.xtx[-1, :-1], st.ux, st.n, include_rms_normed=True, precomp_ev=ev_in)
+    p_out, _ = _profile(st.yty, st.ysum, st.uy, st.n, include_rms_normed=True, precomp_ev=ev_out)
     return {"in": p_in, "out": p_out}
 
 
@@ -731,6 +968,8 @@ def fit_predictors(st, ranks, ridge, plato_ab=True):
         C_yy = 0.5 * (C_yy + C_yy.T)
         ex, vx = np.linalg.eigh(C_xx)
         ey, vy = np.linalg.eigh(C_yy)
+        # Cache eigenvalues so diagnostics(st) skips 2 redundant d x d eigh calls!
+        st._cached_eigs = (n, ex / n, ey / n)
         Px_all = vx[:, np.argsort(ex)[::-1]]
         Py_all = vy[:, np.argsort(ey)[::-1]]
 
@@ -778,8 +1017,7 @@ def fit_predictors(st, ranks, ridge, plato_ab=True):
         b_fs = mu_y - mu_x @ W_fs
         out["full_scaled"] = (W_fs, b_fs, None, n_full, r2(W_fs, b_fs),
                               {"family": "rrr_scaled", "base_pred": "full", "scale_factor": s_f})
-        U, _, Vt = np.linalg.svd(C_xy, full_matrices=False)
-        R_full = U @ Vt
+        R_full = _polar_orthogonal(C_xy)
         s_pf = float(math.sqrt(tr_y / tr_x)) if (tr_x > 1e-12 and tr_y > 1e-12) else 1.0
         W_pf = R_full * s_pf
         b_pf = mu_y - mu_x @ W_pf
@@ -1016,16 +1254,71 @@ def summarize(kl, nll, agree, base_nll, safe_thr):
     }
 
 
+@mx.compile
+def _lm_chunk_stats(logits_chunk, targets_chunk):
+    """Fused logsumexp, target logit, and argmax on a token chunk (no log_softmax, no base_p!)."""
+    z = logits_chunk.astype(mx.float32)
+    lse = mx.logsumexp(z, axis=-1)
+    z_tgt = mx.take_along_axis(z, targets_chunk[:, None], axis=-1)[:, 0]
+    argmax = mx.argmax(z, axis=-1)
+    return lse, z_tgt, argmax
+
+
+def _score_hidden_packed_wbar(h_normed, lm_head, vocab, wbar_entry, pack_n, chunk_mb=256.0):
+    """Exact KL, NLL, top-1 agree for P packed predictors directly from norm(h[:, :-1]).
+
+    Uses the exact linear-adjoint identity sum(p * lm_head(h)) = sum(h * w_bar) + b_bar,
+    eliminating base_p storage/reads (121x smaller BaseCache) while chunking lm_head
+    along tokens so peak fp32 logit memory stays <= chunk_mb even for P=20 predictors.
+    """
+    w_bar, neg_ent_bbar, base_argmax, _, targets = wbar_entry
+    B, Tm1 = int(targets.shape[0]), int(targets.shape[1])
+    d = int(h_normed.shape[-1])
+    h_p = h_normed.reshape(pack_n, B, Tm1, d)
+    dot = mx.sum(h_p.astype(mx.float32) * w_bar[None, ...], axis=-1)  # (P, B, T-1)
+
+    n_rows = pack_n * B * Tm1
+    h_flat = h_p.reshape(n_rows, d)
+    tgt_flat = mx.broadcast_to(targets[None, ...], (pack_n, B, Tm1)).reshape(n_rows)
+    chunk_rows = max(64, int((chunk_mb * 1e6) // max(vocab * 4, 1)))
+
+    if n_rows <= chunk_rows:
+        lse, z_tgt, argm = _lm_chunk_stats(lm_head(h_flat), tgt_flat)
+    else:
+        lses, ztgts, argms = [], [], []
+        for s in range(0, n_rows, chunk_rows):
+            e = min(s + chunk_rows, n_rows)
+            lc, zc, ac = _lm_chunk_stats(lm_head(h_flat[s:e]), tgt_flat[s:e])
+            lses.append(lc)
+            ztgts.append(zc)
+            argms.append(ac)
+        lse = mx.concatenate(lses, axis=0)
+        z_tgt = mx.concatenate(ztgts, axis=0)
+        argm = mx.concatenate(argms, axis=0)
+
+    lse = lse.reshape(pack_n, B, Tm1)
+    z_tgt = z_tgt.reshape(pack_n, B, Tm1)
+    argm = argm.reshape(pack_n, B, Tm1)
+    kl = neg_ent_bbar[None, ...] + lse - dot
+    nll = lse - z_tgt
+    agree = argm == base_argmax[None, ...]
+    return kl, nll, agree
+
+
 class BaseCache:
     """Baseline distribution cache per eval batch for fused zero-log_softmax KL.
 
-    Stores base_p in float32 if it fits in `limit_gb`, else auto-downgrades to
-    bfloat16 (2x capacity, exact exponent range, re-normalized via base_p_sum)
-    before ever falling back to recomputation.
+    Primary mode (`use_wbar=True`, auto-verified via 2-token VJP test):
+      Stores w_bar = lm_head^T(base_p) of shape (B, T-1, d) in exact float32
+      (~33 MB for 4096 tokens, 121x smaller than base_p!), eliminating all
+      base_p RAM traffic during SuffixRunner sweeps.
+    Fallback mode (non-linear lm_head or --no-suffix raw-logit callers):
+      Stores base_p in float32 if within `limit_gb`, else bfloat16 (2x capacity
+      with exact base_p_sum renormalization).
     """
 
     def __init__(self, model, batches, vocab, limit_gb):
-        self.model, self.batches = model, batches
+        self.model, self.batches, self.vocab = model, batches, int(vocab)
         n_tok = sum(int(b.size) for b in batches)
         gb_f32 = n_tok * vocab * 4 / 1e9
         gb_bf16 = n_tok * vocab * 2 / 1e9
@@ -1036,6 +1329,58 @@ class BaseCache:
         else:
             self.keep_dtype = None
         self.cache = {}
+        self.wbar_cache = {}
+        _, self.lm_head = _find_norm_and_lm_head(model)
+        self.d = None
+        self.use_wbar = False
+        try:
+            self.d = int(cfg(model_args(model), "hidden_size"))
+        except Exception:  # noqa: BLE001
+            self.d = None
+        if self.lm_head is not None and self.d is not None:
+            self._probe_wbar()
+
+    def _probe_wbar(self):
+        """Self-verify that lm_head is affine so mx.vjp gives exact w_bar (catches softcap)."""
+        try:
+            h_t = mx.random.normal((1, 2, self.d)).astype(mx.float32)
+            z_t = self.lm_head(h_t).astype(mx.float32)
+            p_t = mx.softmax(z_t, axis=-1)
+            z0, (w_t,) = mx.vjp(lambda u: self.lm_head(u).astype(mx.float32), [mx.zeros_like(h_t)], [p_t])
+            b_bar = mx.sum(p_t * z0[0], axis=-1)
+            dot_exact = mx.sum(p_t * z_t, axis=-1)
+            dot_wbar = mx.sum(h_t * w_t.astype(mx.float32), axis=-1) + b_bar
+            diff = float(mx.max(mx.abs(dot_exact - dot_wbar)).item())
+            if math.isfinite(diff) and diff < 1e-3:
+                self.use_wbar = True
+        except Exception:  # noqa: BLE001
+            self.use_wbar = False
+
+    def _compute_wbar(self, i):
+        x = self.batches[i]
+        targets = x[:, 1:]
+        logits = raw_logits(self.model, x)
+        p, neg_ent, argmax, nll = _base_summary_compiled(logits, targets)
+        B, Tm1 = int(targets.shape[0]), int(targets.shape[1])
+        zeros_u = mx.zeros((B, Tm1, self.d), dtype=mx.float32)
+        z0, (w_bar,) = mx.vjp(lambda u: self.lm_head(u).astype(mx.float32), [zeros_u], [p])
+        w_bar = w_bar.astype(mx.float32)
+        b_bar = mx.sum(p * z0[0], axis=-1)
+        neg_ent_bbar = neg_ent - b_bar
+        mx.eval(w_bar, neg_ent_bbar, argmax, nll)
+        return (w_bar, neg_ent_bbar, argmax, nll, targets)
+
+    def get_wbar(self, i):
+        if i in self.wbar_cache:
+            return self.wbar_cache[i]
+        entry = self._compute_wbar(i)
+        self.wbar_cache[i] = entry
+        return entry
+
+    def nll_arrays(self):
+        if self.use_wbar:
+            return [np.asarray(self.get_wbar(i)[3]) for i in range(len(self.batches))]
+        return [np.asarray(self(i)[4]) for i in range(len(self.batches))]
 
     def _compute(self, i):
         x = self.batches[i]
@@ -1086,49 +1431,122 @@ def _collect_mx_arrays(obj, out):
 
 
 class SuffixRunner:
-    """Auto-parity-verified suffix executor skipping layers[0:L] during Phase 2/3.
+    """Auto-parity-verified single-pass suffix & packed-batch executor for Phase 2/3.
 
-    Captures exact layer-entry hidden states + per-layer masks/kwargs once per
-    layer (via temporary transparent proxies), evaluates all captured arrays so
-    they are 100% detached from the prefix graph, verifies bit-exact parity
-    (< 1e-3 max logit diff) against the unmodified model, and falls back
-    transparently to full `raw_logits(model, x)` if parity ever fails (e.g.
-    before Qwen4's Layer-2 Engram injection or custom cross-layer skips).
+    Captures all layer-entry hidden states `h_0..h_{L-1}` + detached masks/kwargs
+    in ONE baseline pass (when total fits within `cache_gb`, e.g. 670 MB for Qwen4;
+    otherwise falls back to per-layer capture), verifies exact single-lane and
+    packed-batch (P=2) parity (< 1e-3 max logit diff) against the unmodified model,
+    and executes layers[L:] with P predictors packed along the batch axis.
     """
 
-    def __init__(self, model, eval_batches):
+    def __init__(self, model, eval_batches, cache_gb=2.0):
         self.model = model
         self.eval_batches = eval_batches
         self.layers = get_layers(model)
         self.norm, self.lm_head = _find_norm_and_lm_head(model)
-        self.available = (self.norm is not None and self.lm_head is not None and len(self.layers) > 1)
+        self.available = (self.norm is not None and self.lm_head is not None and len(self.layers) > 0)
+        self._all_captured = False
+        self._all_h = None          # list[layer][batch] -> h_L
+        self._all_meta = None       # list[layer][batch] -> (args, kwargs)
+        self._ref_logits0 = None    # baseline logits on batch 0 for parity checks
         self._cur_layer = None
-        self._cached_inputs = None   # list[h_L] per batch
-        self._cached_meta = None     # list[list[(args, kwargs)]] per batch for layers[L:]
-        self._parity_ok = {}         # layer_idx -> bool
+        self._cached_inputs = None  # fallback single-layer cache
+        self._cached_meta = None
+        self._parity_ok = {}        # layer_idx -> bool
+        self._pack_ok = {}          # layer_idx -> bool
+        n_tok = sum(int(b.size) for b in eval_batches)
+        try:
+            d_est = int(cfg(model_args(model), "hidden_size"))
+        except Exception:  # noqa: BLE001
+            d_est = 4096
+        self._can_cache_all = self.available and (len(self.layers) * n_tok * d_est * 2 / 1e9 <= cache_gb)
+
+    def _capture_all(self):
+        """Capture h_L and detached (args, kwargs) for ALL layers in one baseline pass."""
+        if self._all_captured:
+            return True
+        n_layers = len(self.layers)
+        originals = [self.layers[j] for j in range(n_layers)]
+        proxies = [_LayerCaptureProxy(blk) for blk in originals]
+        all_h = [[] for _ in range(n_layers)]
+        all_meta = [[] for _ in range(n_layers)]
+        ref0 = None
+        try:
+            for j, prx in enumerate(proxies):
+                self.layers[j] = prx
+            for b_idx, x in enumerate(self.eval_batches):
+                out = raw_logits(self.model, x)
+                if b_idx == 0:
+                    ref0 = out
+                if any(prx._captured is None for prx in proxies):
+                    self._can_cache_all = False
+                    return False
+                to_eval = [out] if b_idx == 0 else []
+                for j, prx in enumerate(proxies):
+                    h_j, ca_j, ck_j = prx._captured
+                    _collect_mx_arrays(h_j, to_eval)
+                    _collect_mx_arrays(ca_j, to_eval)
+                    _collect_mx_arrays(ck_j, to_eval)
+                    all_h[j].append(h_j)
+                    all_meta[j].append((ca_j, ck_j))
+                    object.__setattr__(prx, "_captured", None)
+                if to_eval:
+                    mx.eval(*to_eval)
+        except Exception:  # noqa: BLE001
+            self._can_cache_all = False
+            return False
+        finally:
+            for j, orig in enumerate(originals):
+                self.layers[j] = orig
+
+        self._all_h = all_h
+        self._all_meta = all_meta
+        self._ref_logits0 = ref0
+        self._all_captured = True
+        return True
+
+    def _get_h_and_meta(self, batch_idx, start_layer):
+        if self._all_captured:
+            return self._all_h[start_layer][batch_idx], [self._all_meta[j][batch_idx] for j in range(start_layer, len(self.layers))]
+        return self._cached_inputs[batch_idx], self._cached_meta[batch_idx]
 
     def prepare(self, start_layer):
         """Capture and parity-verify layer entry states (MUST be called with ctl.subs == {})."""
-        if not self.available or start_layer <= 0:
+        if not self.available or start_layer < 0 or start_layer >= len(self.layers):
             return False
         if self._parity_ok.get(start_layer) is False:
             return False
-        if self._cur_layer == start_layer and self._cached_inputs is not None:
-            return True
+        if self._parity_ok.get(start_layer) is True:
+            if self._all_captured or (self._cur_layer == start_layer and self._cached_inputs is not None):
+                return True
 
-        # Evict previous layer's cached inputs immediately to keep RAM tiny (<64 MB).
+        if self._can_cache_all and self._capture_all():
+            try:
+                h, metas = self._get_h_and_meta(0, start_layer)
+                for j, (ca, ck) in enumerate(metas):
+                    h = self.layers[start_layer + j](h, *ca, **ck)
+                test_logits = self.lm_head(self.norm(h))
+                diff = float(mx.max(mx.abs(test_logits.astype(mx.float32) - self._ref_logits0.astype(mx.float32))).item())
+                ok = math.isfinite(diff) and diff <= 1e-3
+                self._parity_ok[start_layer] = ok
+                return ok
+            except Exception:  # noqa: BLE001
+                self._parity_ok[start_layer] = False
+                return False
+
+        # Fallback: single-layer capture (evicts previous layer to keep RAM < 64 MB).
         self._cur_layer = None
         self._cached_inputs = None
         self._cached_meta = None
-
         n_layers = len(self.layers)
         originals = [self.layers[j] for j in range(start_layer, n_layers)]
         proxies = [_LayerCaptureProxy(blk) for blk in originals]
         h_list, meta_list = [], []
+        ref_logits0 = None
         try:
             for j, prx in enumerate(proxies):
                 self.layers[start_layer + j] = prx
-            ref_logits0 = None
             for b_idx, x in enumerate(self.eval_batches):
                 out = raw_logits(self.model, x)
                 if b_idx == 0:
@@ -1138,7 +1556,6 @@ class SuffixRunner:
                     return False
                 h_l = proxies[0]._captured[0]
                 meta_b = [(prx._captured[1], prx._captured[2]) for prx in proxies]
-                # Materialize h_l AND any lazy mask/RoPE arrays in meta_b to detach from prefix graph.
                 to_eval = []
                 _collect_mx_arrays(h_l, to_eval)
                 _collect_mx_arrays(meta_b, to_eval)
@@ -1157,7 +1574,6 @@ class SuffixRunner:
             for j, orig in enumerate(originals):
                 self.layers[start_layer + j] = orig
 
-        # Verify exact parity on batch 0 before trusting suffix execution.
         try:
             h = h_list[0]
             for j, (ca, ck) in enumerate(meta_list[0]):
@@ -1175,24 +1591,56 @@ class SuffixRunner:
         self._cur_layer = start_layer
         self._cached_inputs = h_list
         self._cached_meta = meta_list
+        self._ref_logits0 = ref_logits0
         return True
 
+    def prepare_pack(self, start_layer):
+        """Verify batch-packed (P=2) suffix parity once for start_layer (MUST be called with ctl.subs == {})."""
+        if not self.prepare(start_layer):
+            return False
+        if start_layer in self._pack_ok:
+            return self._pack_ok[start_layer]
+        try:
+            h_norm = self.forward_hidden_packed(0, start_layer, pack_n=2, drop_last=False)
+            logits2 = self.lm_head(h_norm).astype(mx.float32)
+            ref2 = mx.concatenate([self._ref_logits0, self._ref_logits0], axis=0).astype(mx.float32)
+            diff = float(mx.max(mx.abs(logits2 - ref2)).item())
+            ok = math.isfinite(diff) and diff <= 1e-3
+        except Exception:  # noqa: BLE001
+            ok = False
+        self._pack_ok[start_layer] = ok
+        return ok
+
+    def forward_hidden_packed(self, batch_idx, start_layer, pack_n=1, drop_last=True):
+        """Run layers[start_layer:] on pack_n copies of batch_idx and return norm(h[:, :-1])."""
+        h, metas = self._get_h_and_meta(batch_idx, start_layer)
+        orig_b = int(h.shape[0])
+        if pack_n > 1:
+            h = mx.concatenate([h] * pack_n, axis=0)
+        for j, (ca, ck) in enumerate(metas):
+            if pack_n > 1:
+                ca = _repeat_batch_obj(ca, pack_n, orig_b)
+                ck = _repeat_batch_obj(ck, pack_n, orig_b)
+            h = self.layers[start_layer + j](h, *ca, **ck)
+        if drop_last:
+            h = h[:, :-1]
+        return self.norm(h)
+
     def forward_logits(self, batch_idx, start_layer):
-        if start_layer > 0 and self._cur_layer == start_layer and self._cached_inputs is not None:
-            h = self._cached_inputs[batch_idx]
-            for j, (ca, ck) in enumerate(self._cached_meta[batch_idx]):
-                h = self.layers[start_layer + j](h, *ca, **ck)
-            return self.lm_head(self.norm(h))
+        if self._parity_ok.get(start_layer) and (self._all_captured or self._cur_layer == start_layer):
+            h_norm = self.forward_hidden_packed(batch_idx, start_layer, pack_n=1, drop_last=False)
+            return self.lm_head(h_norm)
         return raw_logits(self.model, self.eval_batches[batch_idx])
 
 
 def eval_substituted(model, ctl, subs, eval_batches, base, mode="all",
                      suffix_runner=None, start_layer=0):
-    """Evaluate a substitution across all eval batches with fused KL & double-buffered async_eval."""
+    """Evaluate a substitution across all eval batches with w_bar/fused KL & double-buffered async_eval."""
     use_suffix = False
-    if suffix_runner is not None and start_layer > 0:
+    if suffix_runner is not None:
         ctl.subs = {}
         use_suffix = suffix_runner.prepare(start_layer)
+    use_wbar = bool(use_suffix and base.use_wbar)
 
     pending = []
     kls, nlls, ags = [], [], []
@@ -1206,10 +1654,17 @@ def eval_substituted(model, ctl, subs, eval_batches, base, mode="all",
 
     for i, x in enumerate(eval_batches):
         ctl.subs = {}
-        p, p_sum, neg_ent, argmax, _, targets = base(i)
-        ctl.subs = subs
-        logits = suffix_runner.forward_logits(i, start_layer) if use_suffix else raw_logits(model, x)
-        kl, nll, agree = _compare_logits_compiled(logits, p, p_sum, neg_ent, argmax, targets)
+        if use_wbar:
+            wb = base.get_wbar(i)
+            ctl.subs = subs
+            h_norm = suffix_runner.forward_hidden_packed(i, start_layer, pack_n=1, drop_last=True)
+            kl, nll, agree = _score_hidden_packed_wbar(h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=1)
+            kl, nll, agree = kl[0], nll[0], agree[0]
+        else:
+            p, p_sum, neg_ent, argmax, _, targets = base(i)
+            ctl.subs = subs
+            logits = suffix_runner.forward_logits(i, start_layer) if use_suffix else raw_logits(model, x)
+            kl, nll, agree = _compare_logits_compiled(logits, p, p_sum, neg_ent, argmax, targets)
         _async_eval(kl, nll, agree)
         ctl.subs = {}
         pending.append((kl, nll, agree))
@@ -1221,12 +1676,136 @@ def eval_substituted(model, ctl, subs, eval_batches, base, mode="all",
     return np.concatenate(kls), np.concatenate(nlls), np.concatenate(ags)
 
 
+def eval_predictors_batched(model, ctl, tap_name, pred_items, eval_batches, base,
+                            suffix_runner=None, start_layer=0, pack_size=8,
+                            screen_tokens=0, screen_kl_limit=None):
+    """Evaluate many predictors of ONE sublayer by packing P predictors along the batch axis.
+
+    Smart grouping puts `mode == "all"` predictors together (skipping sublayer inner())
+    and `mode != "all"` odd predictors together (running inner() ONCE for all 6 odd modes!).
+    Streams 4-bit MoE weights and lm_head weights P times fewer times while keeping peak
+    logit memory <= 256 MB via token-chunked w_bar scoring.
+
+    Returns dict: pred_name -> (kl_1d, nll_1d, agree_1d, n_batches_used).
+    """
+    use_pack = False
+    if suffix_runner is not None and pack_size > 1 and len(pred_items) > 1:
+        ctl.subs = {}
+        use_pack = suffix_runner.prepare_pack(start_layer)
+
+    if not use_pack:
+        results = {}
+        for pname, pred in pred_items:
+            kl, nll, ag = eval_substituted(
+                model, ctl, {tap_name: pred}, eval_batches, base, mode=pred.mode,
+                suffix_runner=suffix_runner, start_layer=start_layer,
+            )
+            results[pname] = (kl, nll, ag, len(eval_batches))
+        return results
+
+    # Group all-position predictors separately from odd-position predictors so `all`
+    # chunks skip self.inner() completely and `odd` chunks call self.inner() ONCE.
+    all_items = [(n, p) for n, p in pred_items if p.mode == "all"]
+    odd_items = [(n, p) for n, p in pred_items if p.mode != "all"]
+    chunks = []
+    for grp in (all_items, odd_items):
+        for s in range(0, len(grp), pack_size):
+            chunks.append(grp[s:s + pack_size])
+
+    use_wbar = bool(base.use_wbar)
+    results = {}
+    for chunk in chunks:
+        P = len(chunk)
+        preds_list = [p for _, p in chunk]
+        per_p = [([], [], []) for _ in range(P)]
+        active_indices = list(range(P))
+        batches_used = [0] * P
+
+        pending = []
+
+        def _drain_packed():
+            idxs_snap, kl_p, nll_p, ag_p = pending.pop(0)
+            mx.eval(kl_p, nll_p, ag_p)
+            kl_np = np.asarray(kl_p)
+            nll_np = np.asarray(nll_p)
+            ag_np = np.asarray(ag_p)
+            for lane, orig_idx in enumerate(idxs_snap):
+                mode = preds_list[orig_idx].mode
+                per_p[orig_idx][0].append(select(kl_np[lane], mode))
+                per_p[orig_idx][1].append(select(nll_np[lane], mode))
+                per_p[orig_idx][2].append(select(ag_np[lane], mode))
+                batches_used[orig_idx] += 1
+
+        for b_idx, x in enumerate(eval_batches):
+            if not active_indices:
+                break
+            cur_preds = [preds_list[idx] for idx in active_indices]
+            cur_P = len(cur_preds)
+            B = int(x.shape[0])
+            bp = BatchedPredictor(cur_preds, B, same_input=True) if cur_P > 1 else cur_preds[0]
+            ctl.subs = {}
+            if use_wbar:
+                wb = base.get_wbar(b_idx)
+                ctl.subs = {tap_name: bp}
+                h_norm = suffix_runner.forward_hidden_packed(b_idx, start_layer, pack_n=cur_P, drop_last=True)
+                kl_p, nll_p, ag_p = _score_hidden_packed_wbar(
+                    h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=cur_P,
+                )
+            else:
+                p_base, p_sum, neg_ent, argmax, _, targets = base(b_idx)
+                ctl.subs = {tap_name: bp}
+                h_norm = suffix_runner.forward_hidden_packed(b_idx, start_layer, pack_n=cur_P, drop_last=False)
+                logits_p = suffix_runner.lm_head(h_norm).reshape(cur_P, B, int(x.shape[1]), base.vocab)
+                kls_l, nlls_l, ags_l = [], [], []
+                for lane in range(cur_P):
+                    kl_l, nll_l, ag_l = _compare_logits_compiled(
+                        logits_p[lane], p_base, p_sum, neg_ent, argmax, targets,
+                    )
+                    kls_l.append(kl_l)
+                    nlls_l.append(nll_l)
+                    ags_l.append(ag_l)
+                kl_p = mx.stack(kls_l, axis=0)
+                nll_p = mx.stack(nlls_l, axis=0)
+                ag_p = mx.stack(ags_l, axis=0)
+            _async_eval(kl_p, nll_p, ag_p)
+            ctl.subs = {}
+            pending.append((list(active_indices), kl_p, nll_p, ag_p))
+
+            # Optional progressive screening after first batch(es).
+            if screen_tokens > 0 and screen_kl_limit is not None and b_idx == 0 and len(eval_batches) > 1:
+                while pending:
+                    _drain_packed()
+                kept = []
+                for idx in active_indices:
+                    pname = chunk[idx][0]
+                    kl0 = float(np.maximum(per_p[idx][0][0], 0.0).mean())
+                    # Always keep anchor baselines (zero/mean/full) exact; prune clearly bad ranks.
+                    if pname in ("zero", "mean", "full", "full_scaled", "procrustes") or kl0 <= screen_kl_limit:
+                        kept.append(idx)
+                active_indices = kept
+            elif len(pending) >= 2:
+                _drain_packed()
+
+        while pending:
+            _drain_packed()
+
+        for j, (pname, _) in enumerate(chunk):
+            results[pname] = (
+                np.concatenate(per_p[j][0]),
+                np.concatenate(per_p[j][1]),
+                np.concatenate(per_p[j][2]),
+                batches_used[j],
+            )
+    return results
+
+
 # ------------------------------------------------------------------ stacking
 
 def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
               budget_kl, safe_kl, stack_metric, total_flops, total_bytes,
-              lm_head, stateless_only=False, suffix_runner=None, log_fn=None, label="all"):
-    """Cumulative greedy stacking of qualifying all-position predictors."""
+              lm_head, stateless_only=False, suffix_runner=None, log_fn=None,
+              label="all", pack_size=8):
+    """Cumulative greedy stacking of qualifying all-position predictors (batch-packed when supported)."""
     choice = {}
     for k, tap in taps.items():
         if stateless_only and tap.is_stateful:
@@ -1248,38 +1827,120 @@ def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
     order = sorted(choice, key=lambda k: choice[k]["kl_mean"] / max(choice[k][denom_key], 1.0))
     if log_fn:
         log_fn(f"stack[{label}] {len(order)} sublayers pass budget_kl={budget_kl} (metric={stack_metric})")
+    if not order:
+        return []
 
     stateless_flops = sum(r["module_flops"] for r in {r["module"]: r for r in rows
                                                       if not r.get("stateful", False)}.values())
     stateless_bytes = sum(r["module_bytes"] for r in {r["module"]: r for r in rows
                                                       if not r.get("stateful", False)}.values())
 
-    stack_rows, saved_f, saved_b, active = [], 0.0, 0.0, {}
-    for step, k in enumerate(order, 1):
+    # Pre-build predictors & cumulative step specs so independent stack steps can be packed!
+    preds_by_k = {}
+    for k in order:
         W, b, B = fitted[k][choice[k]["predictor"]][:3]
-        active[k] = LinearPredictor(W, b, B)
+        preds_by_k[k] = LinearPredictor(W, b, B)
+
+    step_specs = []
+    saved_f, saved_b = 0.0, 0.0
+    cum_keys = []
+    for step, k in enumerate(order, 1):
+        cum_keys = cum_keys + [k]
         saved_f += choice[k]["flops_saved"]
         saved_b += choice[k]["bytes_saved"]
-        min_l = min(layer_of(name) for name in active)
-        kl, nll, ag = eval_substituted(
-            model, ctl, dict(active), eval_batches, base, mode="all",
-            suffix_runner=suffix_runner, start_layer=min_l,
-        )
-        s = summarize(kl, nll, ag, base_nll, safe_kl)
-        s.update(
-            step=step, added=k, stateful=taps[k].is_stateful, state_kind=taps[k]._state_kind,
-            predictor=choice[k]["predictor"], single_kl=choice[k]["kl_mean"],
-            frac_sublayer_flops_saved=saved_f / max(total_flops, 1.0),
-            frac_total_flops_saved=saved_f / max(total_flops + lm_head, 1.0),
-            frac_sublayer_bytes_saved=saved_b / max(total_bytes, 1.0),
-            frac_stateless_flops_saved=(saved_f / stateless_flops) if (stateless_only and stateless_flops > 0) else None,
-            frac_stateless_bytes_saved=(saved_b / stateless_bytes) if (stateless_only and stateless_bytes > 0) else None,
-        )
-        stack_rows.append(s)
-        if log_fn:
-            pct = s["frac_sublayer_bytes_saved"] if stack_metric == "bytes" else s["frac_sublayer_flops_saved"]
-            log_fn(f"stack[{label}] {step}/{len(order)} +{k}:{s['predictor']} "
-                   f"saved_{stack_metric}={pct:.3f} kl={s['kl_mean']:.4f} dnll={s['dnll']:+.4f}")
+        step_specs.append((step, k, list(cum_keys), saved_f, saved_b))
+
+    stack_rows = []
+    use_wbar = bool(base.use_wbar)
+    eff_pack = max(1, int(pack_size))
+
+    for cs in range(0, len(step_specs), eff_pack):
+        chunk = step_specs[cs:cs + eff_pack]
+        P = len(chunk)
+        union_keys = chunk[-1][2]  # last step in cumulative chunk contains all keys of earlier steps
+        min_l = min(layer_of(nm) for nm in union_keys)
+
+        can_pack = False
+        if suffix_runner is not None and P > 1:
+            ctl.subs = {}
+            can_pack = suffix_runner.prepare_pack(min_l)
+
+        if can_pack:
+            per_lane = [([], [], []) for _ in range(P)]
+            pending = []
+
+            def _drain_stack():
+                kl_p, nll_p, ag_p = pending.pop(0)
+                mx.eval(kl_p, nll_p, ag_p)
+                kl_np, nll_np, ag_np = np.asarray(kl_p), np.asarray(nll_p), np.asarray(ag_p)
+                for lane in range(P):
+                    per_lane[lane][0].append(kl_np[lane].ravel())
+                    per_lane[lane][1].append(nll_np[lane].ravel())
+                    per_lane[lane][2].append(ag_np[lane].ravel())
+
+            for b_idx, x in enumerate(eval_batches):
+                B = int(x.shape[0])
+                packed_subs = {}
+                for uk in union_keys:
+                    lane_preds = [preds_by_k[uk] if uk in sp[2] else None for sp in chunk]
+                    packed_subs[uk] = BatchedPredictor(lane_preds, B, same_input=False)
+                ctl.subs = {}
+                if use_wbar:
+                    wb = base.get_wbar(b_idx)
+                    ctl.subs = packed_subs
+                    h_norm = suffix_runner.forward_hidden_packed(b_idx, min_l, pack_n=P, drop_last=True)
+                    kl_p, nll_p, ag_p = _score_hidden_packed_wbar(
+                        h_norm, suffix_runner.lm_head, base.vocab, wb, pack_n=P,
+                    )
+                else:
+                    p_base, p_sum, neg_ent, argmax, _, targets = base(b_idx)
+                    ctl.subs = packed_subs
+                    h_norm = suffix_runner.forward_hidden_packed(b_idx, min_l, pack_n=P, drop_last=False)
+                    logits_p = suffix_runner.lm_head(h_norm).reshape(P, B, int(x.shape[1]), base.vocab)
+                    kls_l, nlls_l, ags_l = [], [], []
+                    for lane in range(P):
+                        kl_l, nll_l, ag_l = _compare_logits_compiled(
+                            logits_p[lane], p_base, p_sum, neg_ent, argmax, targets,
+                        )
+                        kls_l.append(kl_l)
+                        nlls_l.append(nll_l)
+                        ags_l.append(ag_l)
+                    kl_p, nll_p, ag_p = mx.stack(kls_l, 0), mx.stack(nlls_l, 0), mx.stack(ags_l, 0)
+                _async_eval(kl_p, nll_p, ag_p)
+                ctl.subs = {}
+                pending.append((kl_p, nll_p, ag_p))
+                if len(pending) >= 2:
+                    _drain_stack()
+            while pending:
+                _drain_stack()
+
+            chunk_results = [(np.concatenate(a), np.concatenate(b), np.concatenate(c)) for a, b, c in per_lane]
+        else:
+            chunk_results = []
+            for _, _, ckeys, _, _ in chunk:
+                active = {nm: preds_by_k[nm] for nm in ckeys}
+                ml = min(layer_of(nm) for nm in active)
+                chunk_results.append(eval_substituted(
+                    model, ctl, active, eval_batches, base, mode="all",
+                    suffix_runner=suffix_runner, start_layer=ml,
+                ))
+
+        for (step, k, _, sf, sb), (kl, nll, ag) in zip(chunk, chunk_results):
+            s = summarize(kl, nll, ag, base_nll, safe_kl)
+            s.update(
+                step=step, added=k, stateful=taps[k].is_stateful, state_kind=taps[k]._state_kind,
+                predictor=choice[k]["predictor"], single_kl=choice[k]["kl_mean"],
+                frac_sublayer_flops_saved=sf / max(total_flops, 1.0),
+                frac_total_flops_saved=sf / max(total_flops + lm_head, 1.0),
+                frac_sublayer_bytes_saved=sb / max(total_bytes, 1.0),
+                frac_stateless_flops_saved=(sf / stateless_flops) if (stateless_only and stateless_flops > 0) else None,
+                frac_stateless_bytes_saved=(sb / stateless_bytes) if (stateless_only and stateless_bytes > 0) else None,
+            )
+            stack_rows.append(s)
+            if log_fn:
+                pct = s["frac_sublayer_bytes_saved"] if stack_metric == "bytes" else s["frac_sublayer_flops_saved"]
+                log_fn(f"stack[{label}] {step}/{len(order)} +{k}:{s['predictor']} "
+                       f"saved_{stack_metric}={pct:.3f} kl={s['kl_mean']:.4f} dnll={s['dnll']:+.4f}")
     return stack_rows
 
 
@@ -1351,6 +2012,12 @@ def main():
                     help="memory for fit statistics; more taps than fit are fitted in extra passes")
     ap.add_argument("--fit-flush-taps", type=int, default=8,
                     help="batch this many tap stat evaluations per Metal sync during fit")
+    ap.add_argument("--fit-gpu-chunk", type=int, default=8,
+                    help="accumulate Gram matrices on GPU for this many batches before committing to CPU fp64")
+    ap.add_argument("--sweep-pack", type=int, default=8,
+                    help="pack this many predictors / stack steps along the batch axis (1 disables packing)")
+    ap.add_argument("--screen-tokens", type=int, default=0,
+                    help="optional progressive screening: prune non-baseline predictors >5x budget_kl after batch 0 (0=off)")
     ap.add_argument("--no-suffix", action="store_true",
                     help="disable auto-parity-verified SuffixRunner (always run from layer 0)")
     ap.add_argument("--no-delta", action="store_true", help="skip difference-fitted anchored delta predictors")
@@ -1458,8 +2125,9 @@ def main():
         ctl.prenorm = {todo_prenorm[0]: ResidualStats()} if (not todo and todo_prenorm) else {}
         fit_fn, skipped_lm = _make_fit_runner(model, ctl, fit_batches[0])
         ctl.stats, ctl.prenorm = {}, {}
+        gpu_chunk = max(1, int(args.fit_gpu_chunk))
         log(f"fit statistics {per_tap / 1e6:.0f} MB per tap; {n_groups} pass(es) over {len(fit_batches)} batches "
-            f"(lm_head skipped={skipped_lm}, flush_every={args.fit_flush_taps})")
+            f"(lm_head skipped={skipped_lm}, flush_every={args.fit_flush_taps}, gpu_chunk={gpu_chunk})")
         for g_idx in range(n_groups):
             names = todo[g_idx * group:(g_idx + 1) * group] if todo else []
             pnames = todo_prenorm if g_idx == 0 else []
@@ -1470,7 +2138,8 @@ def main():
             ctl.defer_eval = True
             for j, x in enumerate(fit_batches):
                 out_h = fit_fn(x)
-                ctl.flush()
+                commit_now = ((j + 1) % gpu_chunk == 0) or (j + 1 == len(fit_batches))
+                ctl.flush(commit_cpu=commit_now)
                 del out_h
                 if (j + 1) % 8 == 0 or j + 1 == len(fit_batches):
                     log(f"fit group {g_idx + 1}/{n_groups} batch {j + 1}/{len(fit_batches)}")
@@ -1519,17 +2188,19 @@ def main():
                     ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "delta"), n, r2, pmeta)
         return ps
 
-    # ---- phase 2: one-at-a-time sweep (fused KL + SuffixRunner + async_eval)
+    # ---- phase 2: one-at-a-time sweep (w_bar BaseCache + single-pass SuffixRunner + P-way packed sweep)
     eval_ids = load_tokens(tok, "test", args.eval_tokens, args.eval_text, args.dataset)
     np.save(out / "eval_ids.npy", np.array(eval_ids))
     eval_batches = make_batches(eval_ids, args.seq_len, args.batch_size)
     base = BaseCache(model, eval_batches, vocab, args.base_cache_gb)
     ctl.subs = {}
-    # Baseline pass populates BaseCache AND Tap._tuple_out for every tap.
-    base_nll2d = [np.asarray(base(i)[4]) for i in range(len(eval_batches))]
+    # Baseline pass populates BaseCache (w_bar 33 MB if affine) AND Tap._tuple_out for every tap.
+    base_nll2d = base.nll_arrays()
     base_nll = np.concatenate([arr.ravel() for arr in base_nll2d])
     suffix_runner = None if args.no_suffix else SuffixRunner(model, eval_batches)
-    log(f"BaseCache dtype={base.keep_dtype}, suffix_runner={'auto-parity' if suffix_runner else 'disabled'}")
+    cache_mode = "w_bar_f32 (121x compact)" if base.use_wbar else str(base.keep_dtype)
+    log(f"BaseCache={cache_mode}, suffix_runner={'single-pass+pack' if suffix_runner else 'disabled'}, "
+        f"sweep_pack={args.sweep_pack}, screen_tokens={args.screen_tokens}")
 
     meta = dict(
         vars(args), loader=loader, n_taps=len(taps), n_all_taps=len(all_taps),
@@ -1551,8 +2222,9 @@ def main():
             rows = json.load(f).get("sweep", [])
     done_pairs = {(r["module"], r["predictor"]) for r in rows}
 
-    # Order taps by layer so SuffixRunner captures h_L once for all sublayers of layer L.
+    # Order taps by layer so SuffixRunner captures once and sweeps cleanly L=0..N-1.
     ordered_taps = sorted(taps, key=lambda k: (layer_of(k), k))
+    screen_kl_limit = (5.0 * args.budget_kl) if args.screen_tokens > 0 else None
     for n_done, k in enumerate(ordered_taps, 1):
         pset = predictor_set(k)
         missing = [(p, spec) for p, spec in pset.items() if (k, p) not in done_pairs]
@@ -1562,12 +2234,16 @@ def main():
         mod_tok = dict(np.load(mod_tok_path)) if mod_tok_path.exists() else {}
         tap = taps[k]
         l_idx = layer_of(k)
+        pred_items = [(p, spec[0]) for p, spec in missing]
+        batch_res = eval_predictors_batched(
+            model, ctl, k, pred_items, eval_batches, base,
+            suffix_runner=suffix_runner, start_layer=l_idx,
+            pack_size=args.sweep_pack,
+            screen_tokens=args.screen_tokens, screen_kl_limit=screen_kl_limit,
+        )
         for p, (pred, n_params, r2, pmeta) in missing:
-            kl, nll, ag = eval_substituted(
-                model, ctl, {k: pred}, eval_batches, base, mode=pred.mode,
-                suffix_runner=suffix_runner, start_layer=l_idx,
-            )
-            bn = np.concatenate([select(arr, pred.mode) for arr in base_nll2d])
+            kl, nll, ag, n_b = batch_res[p]
+            bn = np.concatenate([select(arr, pred.mode) for arr in base_nll2d[:n_b]])
             s = summarize(kl, nll, ag, bn, args.safe_kl)
             pred_flops = 2.0 * n_params
             pred_bytes = 2.0 * n_params
@@ -1581,6 +2257,7 @@ def main():
                 base_pred=pmeta.get("base_pred", p),
                 scale_factor=float(pmeta.get("scale_factor", 1.0)),
                 positions="all" if pred.mode == "all" else "odd",
+                screened=bool(n_b < len(eval_batches)),
                 module_flops=cost[k], pred_flops=pred_flops, params=n_params,
                 module_bytes=mbytes[k], pred_bytes_fp16=pred_bytes,
                 skippable_flops_per_tok=sk_cost[k], skippable_bytes_per_tok=sk_bytes[k],
@@ -1590,12 +2267,15 @@ def main():
             )
             rows.append(s)
             done_pairs.add((k, p))
-            mod_tok[f"{k}|{p}"] = np.clip(np.maximum(kl, 0.0), 0.0, 65500.0).astype(np.float16)
+            if n_b == len(eval_batches):
+                mod_tok[f"{k}|{p}"] = np.clip(np.maximum(kl, 0.0), 0.0, 65500.0).astype(np.float16)
         _write_json_atomic(sweep_path, {"meta": meta, "sweep": rows})
         np.savez(mod_tok_path, **mod_tok)
         best = min((r for r in rows if r["module"] == k and r["mode"] == "all"), key=lambda r: r["kl_mean"])
         tag = "stateful" if tap.is_stateful else "stateless"
-        sfx = " [suffix]" if (suffix_runner is not None and suffix_runner._parity_ok.get(l_idx)) else ""
+        sfx = ""
+        if suffix_runner is not None and suffix_runner._parity_ok.get(l_idx):
+            sfx = f" [suffix+pack{args.sweep_pack}]" if suffix_runner._pack_ok.get(l_idx) else " [suffix]"
         log(f"sweep {n_done}/{len(ordered_taps)} {k} [{tag}]{sfx}: best {best['predictor']} kl={best['kl_mean']:.4f}")
 
     # Merge per-module token_kl shards once at the end of Phase 2.
@@ -1611,18 +2291,20 @@ def main():
         log("done (stack skipped)")
         return
 
-    # ---- phase 3: dual cumulative stacking (all-sublayer static drop + stateless-only)
+    # ---- phase 3: dual cumulative stacking (batch-packed)
     stack_all = run_stack(
         model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
         args.budget_kl, args.safe_kl, args.stack_metric,
         total_flops, total_bytes, lm_head,
-        stateless_only=False, suffix_runner=suffix_runner, log_fn=log, label="all",
+        stateless_only=False, suffix_runner=suffix_runner, log_fn=log,
+        label="all", pack_size=args.sweep_pack,
     )
     stack_stateless = run_stack(
         model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
         args.budget_kl, args.safe_kl, args.stack_metric,
         total_flops, total_bytes, lm_head,
-        stateless_only=True, suffix_runner=suffix_runner, log_fn=log, label="stateless",
+        stateless_only=True, suffix_runner=suffix_runner, log_fn=log,
+        label="stateless", pack_size=args.sweep_pack,
     )
     _write_json_atomic(sweep_path, {
         "meta": meta,

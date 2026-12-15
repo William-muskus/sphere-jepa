@@ -20,6 +20,7 @@ Run:
 
 import argparse
 import collections
+from functools import partial
 import math
 import sys
 import time
@@ -178,18 +179,22 @@ def train_and_eval_flat_jepa(env, train_walk, test_walk, steps=300, batch_size=2
         return ce + 0.5 * mse + 0.5 * guard
 
     vg = nn.value_and_grad(model, loss_fn)
+    state = [model.state, opt.state]
+
+    @partial(mx.compile, inputs=state, outputs=state)
+    def step_fn(c_t, a_t, c_next, o_next):
+        loss, grads = vg(model, c_t, a_t, c_next, o_next)
+        opt.update(model, grads)
+        return loss
+
+    tr_cont_mx = mx.array(train_cont)
+    tr_acts_mx = mx.array(train_acts)
+    tr_obs_mx = mx.array(train_obs)
     N = len(train_acts)
     for _ in range(steps):
-        idx = rng.integers(0, N, size=batch_size)
-        loss, grads = vg(
-            model,
-            mx.array(train_cont[idx]),
-            mx.array(train_acts[idx]),
-            mx.array(train_cont[idx + 1]),
-            mx.array(train_obs[idx + 1]),
-        )
-        opt.update(model, grads)
-        mx.eval(model.parameters(), loss)
+        idx = mx.array(rng.integers(0, N, size=batch_size, dtype=np.int32))
+        loss = step_fn(tr_cont_mx[idx], tr_acts_mx[idx], tr_cont_mx[idx + 1], tr_obs_mx[idx + 1])
+        mx.eval(state, loss)
 
     # Evaluate held-out NLL (bits/obs).
     _, _, logits = model(mx.array(test_cont[:-1]), mx.array(test_acts))
@@ -222,6 +227,9 @@ class DifferentiableCSCG(nn.Module):
         mask_full = np.repeat(np.repeat(support_mask[:, :, None, :, None], n_clones, axis=2),
                               n_clones, axis=4).reshape(n_actions, n_obs, n_clones, n_obs * n_clones)
         self._mask_np = mask_full.astype(np.float32)
+        # Cache device mask via object.__setattr__ so MLX doesn't treat it as a trainable param.
+        object.__setattr__(self, "_mask_mx", mx.array(self._mask_np))
+        object.__setattr__(self, "_oh_m", mx.eye(self.n_obs, dtype=mx.float32))
 
         # Shared Dirichlet initialization over valid support (Astera Sec. 5).
         P0 = np.zeros_like(self._mask_np)
@@ -247,7 +255,7 @@ class DifferentiableCSCG(nn.Module):
 
     def transition_probs(self):
         """Return normalized transition tensor T of shape (A, M, C, M, C)."""
-        mask = mx.array(self._mask_np)
+        mask = self._mask_mx
         if self.mode == "sphere":
             u2 = (self.param * self.param) * mask
             p = u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
@@ -259,7 +267,7 @@ class DifferentiableCSCG(nn.Module):
 
     def project_params(self):
         if self.mode == "sphere":
-            mask = mx.array(self._mask_np)
+            mask = self._mask_mx
             self.param = project_to_sphere(self.param * mask, radius=2.0) * mask
 
     def chunk_nll_and_belief_entropy(self, obs_chunks, act_chunks):
@@ -271,7 +279,7 @@ class DifferentiableCSCG(nn.Module):
         total_nll = mx.array(0.0, dtype=mx.float32)
 
         # Accumulate marginal clone usage alpha_bar across (M, C) for entropic consolidation.
-        oh_m = mx.eye(self.n_obs, dtype=mx.float32)
+        oh_m = self._oh_m
         usage = mx.zeros((self.n_obs, C), dtype=mx.float32)
         usage = usage + oh_m[obs_chunks[:, 0]].T @ alpha
 
@@ -444,28 +452,47 @@ def train_cscg(env, train_walk, mode="sphere", n_clones=24, steps=400, consol_st
 
     vg = nn.value_and_grad(model, loss_fn)
     max_start = len(obs) - chunk_len
+    obs_mx = mx.array(obs)
+    acts_mx = mx.array(acts)
+    offs_o = mx.arange(chunk_len, dtype=mx.int32)[None, :]
+    offs_a = mx.arange(chunk_len - 1, dtype=mx.int32)[None, :]
 
-    for step in range(steps):
-        # Cosine LR decay (Astera Sec. 5).
-        opt.learning_rate = lr * 0.5 * (1.0 + math.cos(math.pi * step / max(steps, 1)))
-        starts = rng.integers(0, max_start, size=batch_size)
-        ob = mx.array(np.stack([obs[s:s + chunk_len] for s in starts]))
-        ac = mx.array(np.stack([acts[s:s + chunk_len - 1] for s in starts]))
+    state = [model.state, opt.state]
+
+    @partial(mx.compile, inputs=state, outputs=state)
+    def train_step(starts_mx, lr_val):
+        opt.learning_rate = lr_val
+        ob = obs_mx[starts_mx[:, None] + offs_o]
+        ac = acts_mx[starts_mx[:, None] + offs_a]
         (loss, _), grads = vg(model, ob, ac, 0.0)
         opt.update(model, grads)
         model.project_params()
-        mx.eval(model.parameters(), loss)
+        return loss
+
+    for step in range(steps):
+        # Cosine LR decay (Astera Sec. 5).
+        lr_val = mx.array(lr * 0.5 * (1.0 + math.cos(math.pi * step / max(steps, 1))), dtype=mx.float32)
+        starts_mx = mx.array(rng.integers(0, max_start, size=batch_size, dtype=np.int32))
+        loss = train_step(starts_mx, lr_val)
+        mx.eval(state, loss)
 
     if consol_steps > 0:
         opt_c = optim.Adam(learning_rate=lr * 0.1)
-        for _ in range(consol_steps):
-            starts = rng.integers(0, max_start, size=batch_size)
-            ob = mx.array(np.stack([obs[s:s + chunk_len] for s in starts]))
-            ac = mx.array(np.stack([acts[s:s + chunk_len - 1] for s in starts]))
+        state_c = [model.state, opt_c.state]
+
+        @partial(mx.compile, inputs=state_c, outputs=state_c)
+        def consol_step(starts_mx):
+            ob = obs_mx[starts_mx[:, None] + offs_o]
+            ac = acts_mx[starts_mx[:, None] + offs_a]
             (loss, _), grads = vg(model, ob, ac, 0.04)
             opt_c.update(model, grads)
             model.project_params()
-            mx.eval(model.parameters(), loss)
+            return loss
+
+        for _ in range(consol_steps):
+            starts_mx = mx.array(rng.integers(0, max_start, size=batch_size, dtype=np.int32))
+            loss = consol_step(starts_mx)
+            mx.eval(state_c, loss)
 
     return model
 

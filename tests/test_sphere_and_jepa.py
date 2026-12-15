@@ -46,13 +46,24 @@ def test_exact_topk_tail_kl():
     mx.eval(kl0)
     assert float(kl0.item()) < 1e-6, f"expected 0 KL when student==teacher, got {float(kl0.item())}"
 
-    # Extreme peaked student logits (no float32 cancellation in tail!).
+    # Extreme peaked student logits (no float32 cancellation in tail!) + chunked parity.
     z_peak = z_t * 25.0
     grad_fn = mx.grad(lambda z: sg.exact_topk_tail_kl(z, mx.array(top_idx), mx.array(top_p), mx.array(p_tail))[1])
     g = grad_fn(mx.array(z_peak))
     mx.eval(g)
     assert bool(np.all(np.isfinite(np.asarray(g)))), "gradients must stay finite under extreme logits"
-    print(f"[PASS] exact_topk_tail_kl (matches float64 ref to {abs(float(kl.item()) - ref_kl):.1e}, finite grads)")
+
+    # Multi-chunk parity check (N=40, V=64, max_chunk_elems=1024 -> chunk_n=16 -> 3 chunks).
+    z_big = mx.array(rng.normal(scale=2.0, size=(40, V)).astype(np.float32))
+    idx_big = mx.array(np.tile(top_idx, (5, 1)))
+    p_big = mx.array(np.tile(top_p, (5, 1)))
+    pt_big = mx.array(np.tile(p_tail, 5))
+    kl_1, ce_1 = sg.exact_topk_tail_kl(z_big, idx_big, p_big, pt_big, max_chunk_elems=10_000_000)
+    kl_c, ce_c = sg.exact_topk_tail_kl(z_big, idx_big, p_big, pt_big, max_chunk_elems=1024)
+    mx.eval(kl_1, ce_1, kl_c, ce_c)
+    assert abs(float(kl_1.item()) - float(kl_c.item())) < 1e-6
+    assert abs(float(ce_1.item()) - float(ce_c.item())) < 1e-6
+    print(f"[PASS] exact_topk_tail_kl (matches float64 ref to {abs(float(kl.item()) - ref_kl):.1e}, chunked parity, finite grads)")
 
 
 def test_supply_guard_frozen_rms_and_hinge():

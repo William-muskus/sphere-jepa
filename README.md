@@ -113,16 +113,18 @@ Progress is saved atomically after every sublayer; rerun with `--resume` to
 continue after an interruption or after adding ranks/modes.
 
 **Apple Silicon / Metal fast paths (enabled automatically):**
-- **LM-head-free Phase 1 fit:** calls the inner backbone (`tm.model(x)`) directly during statistics gathering, skipping the vocab projection on every fit batch.
-- **Fused `@mx.compile` stats + batched GPU flushes (`--fit-flush-taps 8`):** zero augmented-matrix allocations, cutting Metal syncs per fit batch by ~8×.
-- **Zero-`log_softmax` `@mx.compile` KL + compact `BaseCache`:** computes exact $\mathrm{KL}(P \| Q) = \sum p \log p + (\sum p)\,\mathrm{lse}(z) - \sum p z$ directly from raw logits (no vocab-sized `log_softmax`/`exp` buffers), auto-downgrading `BaseCache` from `fp32` to `bf16` (2× capacity) before recomputing.
-- **Auto-parity-verified `SuffixRunner` (~2× sweep speedup):** caches detached layer-entry hidden states + masks for layer $L$ once, verifies `< 1e-3` max logit parity against the full model, and skips layers `0..L-1` across all ~18 predictors of layer $L$ (disable with `--no-suffix`).
-- **Double-buffered `mx.async_eval` + zero-overhead `Tap` pass-through:** overlaps graph construction with Metal execution and avoids redundant `shared_expert` evaluation on untouched layers.
+- **P-way cross-predictor & stack batching (`--sweep-pack 8`, up to 16–20 on 128 GB+ Mac Studios):** packs `P` predictors of a sublayer (and `P` cumulative stack steps in Phase 3) along the batch axis so 4-bit MoE weights stream `P`× fewer times, `all`-position chunks skip `inner()` completely, `odd` chunks call `inner()` once for all 6 odd modes, and `shared_expert` runs once per chunk.
+- **Exact linear-adjoint `w_bar` `BaseCache` (121× smaller RAM, zero `base_p` traffic):** auto-verifies `lm_head` affinity via 2-token `mx.vjp` and caches $\bar{w}_t = W_{\text{lm}}^\top p_t \in \mathbb{R}^d$ (~33 MB vs. 4–8 GB), paired with token-chunked `@mx.compile` `lm_head` + KL (`<= 256 MB` peak logits).
+- **Single-pass auto-parity `SuffixRunner` (~2× sweep speedup):** captures all layer inputs + detached masks in 1 baseline pass, verifies exact single-lane and `P=2` packed parity (`< 1e-3`), and skips `layers[0:L]` cleanly (disable with `--no-suffix`).
+- **LM-head-free fit + GPU-chunked Gram accumulation (`--fit-gpu-chunk 8`) + GPU polar Procrustes:** skips `lm_head` during Phase 1, accumulates Gram matrices on GPU before CPU `fp64` commit (~8× less host traffic), shares `C_xx`/`C_yy` eigendecompositions with `diagnostics`, and uses compiled GPU Newton-Schulz polar decomposition (with SVD fallback) for full Procrustes.
+- **Compiled Stage 2/3 loops:** chunked `@mx.compile` `exact_topk_tail_kl` in `sphere_gate.py` and compiled training loops in `sphere_gate.py` and `experiments/jepa_sphere_cscg.py`.
 
 Useful options:
+- `--sweep-pack 16` on 128 GB+ Mac Studios for maximum MoE weight reuse (`--sweep-pack 1` disables packing)
+- `--screen-tokens 512` for optional fast progressive screening (prunes clearly bad non-baseline ranks after batch 0; off by default for exact full-table reporting)
 - `--layers 0-7` for a quick first pass on a subset of layers
 - `--stack-metric bytes|flops` (default `bytes`, requiring positive byte savings)
-- `--batch-size 2` if memory is tight (`--fit-flush-taps 4` lowers peak fit GPU memory)
+- `--batch-size 2` if memory is tight (`--fit-flush-taps 4 --fit-gpu-chunk 4` lowers peak fit GPU memory)
 - `--fit-text` / `--eval-text` for custom corpora (including cross-domain eval)
 - `--no-delta` / `--no-cf` / `--no-plato-ab` / `--no-suffix` to toggle sweeps or suffix acceleration
 

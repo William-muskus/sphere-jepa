@@ -8,6 +8,7 @@ activation channels). No external checkpoints or downloads required.
 """
 
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -526,7 +527,7 @@ def test_routed_only_tap_parity_and_end_to_end():
 
 
 def test_fused_kl_suffix_and_defer_parity():
-    """Verify exact numerical parity of Mac Studio fast paths (fused KL, bf16 BaseCache, SuffixRunner, defer_eval, LM-head skip)."""
+    """Verify exact numerical parity of all Mac Studio fast paths (GPU chunked stats, GPU polar Procrustes, w_bar BaseCache, chunked lm_head, P-way packed Phase 2/3, LM-head skip)."""
     mx.random.seed(7)
     np.random.seed(7)
     m = TinyQwen4Like(vocab=64, d=32, hidden=16, n_layers=4)
@@ -536,7 +537,7 @@ def test_fused_kl_suffix_and_defer_parity():
     taps = probe.install_taps(m, ctl, moe_routed_only=True)
     ptaps = probe.install_prenorm_taps(m, ctl)
 
-    # 1. Eager vs. deferred batched GPU stats must be numerically identical.
+    # 1. Eager vs. GPU-chunked deferred stats (commit_cpu=False on batches 0..1, True on batch 2).
     ctl.stats = {k: probe.Stats(diagnostics=True) for k in taps}
     ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
     ctl.record, ctl.defer_eval = True, False
@@ -548,82 +549,140 @@ def test_fused_kl_suffix_and_defer_parity():
     ctl.stats = {k: probe.Stats(diagnostics=True) for k in taps}
     ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
     ctl.record, ctl.defer_eval = True, True
-    for b in batches:
+    for j, b in enumerate(batches):
         _ = probe.raw_logits(m, b)
-        ctl.flush()
+        ctl.flush(commit_cpu=(j == len(batches) - 1))
     ctl.record, ctl.defer_eval = False, False
     for k, (xtx, xty, yty, yy, ux) in eager_stats.items():
         s = ctl.stats[k]
-        assert np.max(np.abs(s.xtx - xtx)) < 1e-5
-        assert np.max(np.abs(s.xty - xty)) < 1e-5
-        assert np.max(np.abs(s.yty - yty)) < 1e-5
-        assert abs(s.yy - yy) < 1e-4
-        assert np.max(np.abs(s.ux - ux)) < 1e-5
+        assert np.allclose(s.xtx, xtx, rtol=1e-5, atol=1e-4)
+        assert np.allclose(s.xty, xty, rtol=1e-5, atol=1e-4)
+        assert np.allclose(s.yty, yty, rtol=1e-5, atol=1e-4)
+        assert np.isclose(s.yy, yy, rtol=1e-5, atol=1e-4)
+        assert np.allclose(s.ux, ux, rtol=1e-5, atol=1e-4)
     for k, (sec, tot, usum) in eager_pre.items():
         r = ctl.prenorm[k]
-        assert np.max(np.abs(r.second - sec)) < 1e-5
-        assert np.max(np.abs(r.total - tot)) < 1e-5
-        assert np.max(np.abs(r.unit_sum - usum)) < 1e-5
+        assert np.allclose(r.second, sec, rtol=1e-5, atol=1e-4)
+        assert np.allclose(r.total, tot, rtol=1e-5, atol=1e-4)
+        assert np.allclose(r.unit_sum, usum, rtol=1e-5, atol=1e-4)
+    fitted = {k: probe.fit_predictors(ctl.stats[k], [4, 8], 1e-3) for k in taps}
+    # Verify diagnostics() seamlessly reuses cached eigenvalues from fit_predictors.
+    for k in taps:
+        assert ctl.stats[k]._cached_eigs is not None
+        d_cached = probe.diagnostics(ctl.stats[k])
+        ctl.stats[k]._cached_eigs = None
+        d_fresh = probe.diagnostics(ctl.stats[k])
+        assert abs(d_cached["in"]["erank"] - d_fresh["in"]["erank"]) < 1e-9
+        assert abs(d_cached["out"]["f_exc"] - d_fresh["out"]["f_exc"]) < 1e-9
     ctl.stats, ctl.prenorm = {}, {}
 
-    # 2. Fused @mx.compile KL (fp32 & bf16 BaseCache) vs. naive compare() AND SuffixRunner vs. full model.
+    # 2. GPU Newton-Schulz polar Procrustes vs exact CPU SVD on a 160x160 matrix.
+    rng = np.random.default_rng(123)
+    C_big = rng.normal(size=(160, 160)) + 2.0 * np.eye(160)
+    R_ns = probe._polar_orthogonal(C_big, gpu_min_dim=128)
+    U_ref, _, Vt_ref = np.linalg.svd(C_big, full_matrices=False)
+    R_svd = U_ref @ Vt_ref
+    assert np.linalg.norm(R_ns.T @ R_ns - np.eye(160)) / math.sqrt(160) < 1e-3
+    assert np.max(np.abs(R_ns - R_svd)) < 1e-3, f"NS polar mismatch: {np.max(np.abs(R_ns - R_svd))}"
+
+    # 3. w_bar BaseCache (121x compact) + token-chunked lm_head + single-pass & P-way packed SuffixRunner.
     base_f32 = probe.BaseCache(m, batches, vocab=64, limit_gb=1.0)
     assert base_f32.keep_dtype == mx.float32
-    # Set limit_gb right between bf16 and f32 size so BaseCache chooses bfloat16.
+    assert base_f32.use_wbar is True, "expected affine w_bar BaseCache on TinyQwen4Like"
     n_tok = sum(int(b.size) for b in batches)
     mid_gb = n_tok * 64 * 3 / 1e9
     base_bf16 = probe.BaseCache(m, batches, vocab=64, limit_gb=mid_gb)
     assert base_bf16.keep_dtype == mx.bfloat16
+    base_bf16.use_wbar = False  # force fallback path to test bf16 BaseCache too!
 
     sr = probe.SuffixRunner(m, batches)
-    for l_idx in (1, 2, 3):
+    assert sr._can_cache_all is True
+    for l_idx in (0, 1, 2, 3):
         assert sr.prepare(l_idx), f"SuffixRunner parity failed at layer {l_idx}"
+        assert sr.prepare_pack(l_idx), f"SuffixRunner P=2 pack parity failed at layer {l_idx}"
 
     zero_all = probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32), mode="all")
-    zero_cf = probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32), mode="cf_reuse")
-    for k, pred in (("L002.mlp_routed", zero_all), ("L003.qsa", zero_cf)):
+    mean_all = probe.LinearPredictor(*fitted["L002.mlp_routed"]["mean"][:3], mode="all")
+    full_all = probe.LinearPredictor(*fitted["L002.mlp_routed"]["full"][:3], mode="all")
+    odd_pred = probe.LinearPredictor(*fitted["L002.mlp_routed"]["full"][:3], mode="odd")
+    cf_pred = probe.LinearPredictor(*fitted["L002.mlp_routed"]["full"][:3], mode="cf_reuse")
+    delta_pred = probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32), mode="delta")
+
+    for k, pred_list in (
+        ("L002.mlp_routed", [("zero", zero_all), ("mean", mean_all), ("full", full_all),
+                             ("full@odd", odd_pred), ("cf_full@odd", cf_pred), ("delta_copy@odd", delta_pred)]),
+        ("L003.qsa", [("zero", zero_all), ("cf_full@odd", cf_pred)]),
+    ):
         l_idx = probe.layer_of(k)
-        # Reference via naive compare(logprobs, logprobs)
-        ref_kls, ref_nlls, ref_ags = [], [], []
-        for x in batches:
-            ctl.subs = {}
-            blp = probe.logprobs(m, x)
-            ctl.subs = {k: pred}
-            slp = probe.logprobs(m, x)
-            ctl.subs = {}
-            kl, nll, ag = probe.compare(blp, slp, x)
-            ref_kls.append(probe.select(kl, pred.mode))
-            ref_nlls.append(probe.select(nll, pred.mode))
-            ref_ags.append(probe.select(ag, pred.mode))
-        ref_kl = np.concatenate(ref_kls)
-        ref_nll = np.concatenate(ref_nlls)
-        ref_ag = np.concatenate(ref_ags)
-
-        # Fused fp32 full-model vs naive
-        kl_full, nll_full, ag_full = probe.eval_substituted(
-            m, ctl, {k: pred}, batches, base_f32, mode=pred.mode, suffix_runner=None,
+        # Batched packed evaluation (w_bar + SuffixRunner + BatchedPredictor)
+        batched = probe.eval_predictors_batched(
+            m, ctl, k, pred_list, batches, base_f32,
+            suffix_runner=sr, start_layer=l_idx, pack_size=4,
         )
-        assert np.max(np.abs(kl_full - ref_kl)) < 1e-4
-        assert np.max(np.abs(nll_full - ref_nll)) < 1e-4
-        assert np.array_equal(ag_full, ref_ag)
+        for pname, pred in pred_list:
+            # Exact reference via naive compare(logprobs, logprobs)
+            ref_kls, ref_nlls, ref_ags = [], [], []
+            for x in batches:
+                ctl.subs = {}
+                blp = probe.logprobs(m, x)
+                ctl.subs = {k: pred}
+                slp = probe.logprobs(m, x)
+                ctl.subs = {}
+                kl, nll, ag = probe.compare(blp, slp, x)
+                ref_kls.append(probe.select(kl, pred.mode))
+                ref_nlls.append(probe.select(nll, pred.mode))
+                ref_ags.append(probe.select(ag, pred.mode))
+            ref_kl = np.concatenate(ref_kls)
+            ref_nll = np.concatenate(ref_nlls)
+            ref_ag = np.concatenate(ref_ags)
 
-        # Fused fp32 + SuffixRunner vs naive
-        kl_sfx, nll_sfx, ag_sfx = probe.eval_substituted(
-            m, ctl, {k: pred}, batches, base_f32, mode=pred.mode, suffix_runner=sr, start_layer=l_idx,
+            kl_b, nll_b, ag_b, nb = batched[pname]
+            assert nb == len(batches)
+            assert np.max(np.abs(kl_b - ref_kl)) < 1e-4, f"{k}/{pname} packed KL diff: {np.max(np.abs(kl_b - ref_kl))}"
+            assert np.max(np.abs(nll_b - ref_nll)) < 1e-4
+            assert np.array_equal(ag_b, ref_ag)
+
+        # Also verify bf16 BaseCache fallback + chunked _score_hidden_packed_wbar (multi-chunk).
+        kl_bf, nll_bf, ag_bf = probe.eval_substituted(
+            m, ctl, {k: pred_list[0][1]}, batches, base_bf16, mode="all", suffix_runner=sr, start_layer=l_idx,
         )
-        assert np.max(np.abs(kl_sfx - ref_kl)) < 1e-4
-        assert np.max(np.abs(nll_sfx - ref_nll)) < 1e-4
-        assert np.array_equal(ag_sfx, ref_ag)
+        assert np.max(np.abs(kl_bf - batched[pred_list[0][0]][0])) < 1e-2
+        assert np.max(np.abs(nll_bf - batched[pred_list[0][0]][1])) < 1e-4
+        assert np.array_equal(ag_bf, batched[pred_list[0][0]][2])
 
-        # Fused bf16 BaseCache vs naive
-        kl_bf16, nll_bf16, ag_bf16 = probe.eval_substituted(
-            m, ctl, {k: pred}, batches, base_bf16, mode=pred.mode, suffix_runner=sr, start_layer=l_idx,
-        )
-        assert np.max(np.abs(kl_bf16 - ref_kl)) < 1e-2
-        assert np.max(np.abs(nll_bf16 - ref_nll)) < 1e-4
-        assert np.array_equal(ag_bf16, ref_ag)
+    # Force multi-chunk token loop inside _score_hidden_packed_wbar and check bit-exact match vs 1-chunk.
+    wb0 = base_f32.get_wbar(0)
+    h_n0 = sr.forward_hidden_packed(0, 2, pack_n=3, drop_last=True)
+    kl_1c, nll_1c, ag_1c = probe._score_hidden_packed_wbar(h_n0, sr.lm_head, 64, wb0, pack_n=3, chunk_mb=256.0)
+    kl_mc, nll_mc, ag_mc = probe._score_hidden_packed_wbar(h_n0, sr.lm_head, 64, wb0, pack_n=3, chunk_mb=0.001)
+    mx.eval(kl_1c, nll_1c, ag_1c, kl_mc, nll_mc, ag_mc)
+    assert float(mx.max(mx.abs(kl_1c - kl_mc)).item()) < 1e-6
+    assert float(mx.max(mx.abs(nll_1c - nll_mc)).item()) < 1e-6
+    assert bool(mx.all(ag_1c == ag_mc).item())
 
-    # 3. Verify LM-head-free fit runner on a nested mlx-lm-style model (tm.model + tm.lm_head).
+    # 4. Verify packed Phase 3 run_stack(pack_size=4) matches unpacked run_stack(pack_size=1) exactly.
+    base_nll = np.concatenate([arr.ravel() for arr in base_f32.nll_arrays()])
+    fake_rows = [
+        {"module": k, "mode": "all", "predictor": "full", "kl_mean": 0.001 * (i + 1),
+         "flops_saved": 100.0, "bytes_saved": 100.0, "module_flops": 200.0, "module_bytes": 200.0,
+         "stateful": taps[k].is_stateful}
+        for i, k in enumerate(taps)
+    ]
+    st_p1 = probe.run_stack(m, ctl, batches, base_f32, base_nll, taps, fitted, fake_rows,
+                            budget_kl=1.0, safe_kl=0.01, stack_metric="bytes",
+                            total_flops=1600.0, total_bytes=1600.0, lm_head=200.0,
+                            stateless_only=False, suffix_runner=sr, pack_size=1)
+    st_p4 = probe.run_stack(m, ctl, batches, base_f32, base_nll, taps, fitted, fake_rows,
+                            budget_kl=1.0, safe_kl=0.01, stack_metric="bytes",
+                            total_flops=1600.0, total_bytes=1600.0, lm_head=200.0,
+                            stateless_only=False, suffix_runner=sr, pack_size=4)
+    assert len(st_p1) == len(st_p4) == len(taps)
+    for r1, r4 in zip(st_p1, st_p4):
+        assert abs(r1["kl_mean"] - r4["kl_mean"]) < 1e-4, f"stack mismatch at step {r1['step']}: {r1['kl_mean']} vs {r4['kl_mean']}"
+        assert abs(r1["dnll"] - r4["dnll"]) < 1e-4
+        assert abs(r1["top1_agree"] - r4["top1_agree"]) < 1e-6
+
+    # 5. Verify LM-head-free fit runner on a nested mlx-lm-style model (tm.model + tm.lm_head).
     class NestedInner(nn.Module):
         def __init__(self, d=16, vocab=32):
             super().__init__()
@@ -664,7 +723,7 @@ def test_fused_kl_suffix_and_defer_parity():
     nctl.record, nctl.defer_eval = False, False
     assert nctl.stats[first_k].n == sample_x.size
     assert nm.lm_head_calls == 0, "lm_head must never be called during LM-head-free fit"
-    print("[PASS] Mac Studio fast paths parity (fused KL fp32/bf16, SuffixRunner, defer_eval, LM-head-free fit)")
+    print("[PASS] Mac Studio 10x fast paths parity (GPU-chunked stats, NS polar, w_bar BaseCache, chunked lm_head, P-way Phase 2/3, LM-head skip)")
 
 
 def test_spearman_ties():

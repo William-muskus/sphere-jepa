@@ -20,6 +20,7 @@ Entropic Consolidation A/B test (SoftmaxGate vs. SphericalGate):
 """
 
 import argparse
+from functools import partial
 import math
 
 import mlx.core as mx
@@ -143,8 +144,33 @@ def entropic_consolidation_loss(probs, eps=1e-12):
 
 # --------------------------------- Stage 2: exact top-k + tail forward KL
 
-def exact_topk_tail_kl(student_logits, teacher_idx, teacher_p, teacher_p_tail, eps=1e-12):
+@mx.compile
+def _topk_tail_kl_chunk(flat_z, flat_idx, flat_p, flat_pt, eps):
+    """Compiled exact (k+1)-bucket forward KL on a chunk of rows (zero float32 cancellation)."""
+    N, V = flat_z.shape[0], flat_z.shape[1]
+    lse_all = mx.logsumexp(flat_z, axis=-1, keepdims=True)  # (N, 1)
+    z_topk = mx.take_along_axis(flat_z, flat_idx, axis=-1)  # (N, k)
+    log_q_k = z_topk - lse_all                              # (N, k)
+
+    # Mask top-k entries out of flat_z and take logsumexp over V \ I_k.
+    mask = mx.zeros((N, V), dtype=mx.bool_)
+    rows = mx.broadcast_to(mx.arange(N)[:, None], flat_idx.shape)
+    mask = mask.at[rows, flat_idx].add(mx.ones(flat_idx.shape, dtype=mx.bool_))
+    masked_z = mx.where(mask, mx.array(-1e30, dtype=mx.float32), flat_z)
+    log_q_tail = mx.logsumexp(masked_z, axis=-1) - lse_all[:, 0]
+
+    ce = -mx.sum(flat_p * log_q_k, axis=-1) - flat_pt * log_q_tail
+    h_teacher = -mx.sum(flat_p * mx.log(mx.maximum(flat_p, eps)), axis=-1) - flat_pt * mx.log(flat_pt)
+    kl = mx.maximum(ce - h_teacher, 0.0)
+    return mx.sum(kl), mx.sum(ce)
+
+
+def exact_topk_tail_kl(student_logits, teacher_idx, teacher_p, teacher_p_tail,
+                       eps=1e-12, max_chunk_elems=16_000_000):
     """Exact (k+1)-bucket forward KL(P || Q_theta) without float32 cancellation.
+
+    Chunks along tokens when N * V > max_chunk_elems so even at Qwen4 V=248k
+    peak mask + masked_z memory stays ~64 MB inside compiled Metal kernels.
 
     Args:
       student_logits: (..., V) raw student logits.
@@ -163,24 +189,22 @@ def exact_topk_tail_kl(student_logits, teacher_idx, teacher_p, teacher_p_tail, e
     flat_idx = teacher_idx.reshape(-1, teacher_idx.shape[-1])
     flat_p = teacher_p.reshape(-1, teacher_p.shape[-1]).astype(mx.float32)
     flat_pt = mx.maximum(teacher_p_tail.reshape(-1).astype(mx.float32), eps)
+    N = int(flat_z.shape[0])
+    eps_arr = mx.array(eps, dtype=mx.float32)
 
-    lse_all = mx.logsumexp(flat_z, axis=-1, keepdims=True)  # (N, 1)
-    z_topk = mx.take_along_axis(flat_z, flat_idx, axis=-1)  # (N, k)
-    log_q_k = z_topk - lse_all                              # (N, k)
+    chunk_n = max(16, int(max_chunk_elems // max(int(V), 1)))
+    if N <= chunk_n:
+        kl_sum, ce_sum = _topk_tail_kl_chunk(flat_z, flat_idx, flat_p, flat_pt, eps_arr)
+        return kl_sum / N, ce_sum / N
 
-    # Mask top-k entries out of flat_z and take logsumexp over V \ I_k
-    # (exact in log-space; avoids catastrophic cancellation in log(1 - sum q_k)).
-    N = flat_z.shape[0]
-    mask = mx.zeros((N, V), dtype=mx.bool_)
-    rows = mx.broadcast_to(mx.arange(N)[:, None], flat_idx.shape)
-    mask = mask.at[rows, flat_idx].add(mx.ones(flat_idx.shape, dtype=mx.bool_))
-    masked_z = mx.where(mask, mx.array(-1e30, dtype=mx.float32), flat_z)
-    log_q_tail = mx.logsumexp(masked_z, axis=-1) - lse_all[:, 0]
-
-    ce = -mx.sum(flat_p * log_q_k, axis=-1) - flat_pt * log_q_tail
-    h_teacher = -mx.sum(flat_p * mx.log(mx.maximum(flat_p, eps)), axis=-1) - flat_pt * mx.log(flat_pt)
-    kl = mx.maximum(ce - h_teacher, 0.0)
-    return mx.mean(kl), mx.mean(ce)
+    kl_sum = mx.array(0.0, dtype=mx.float32)
+    ce_sum = mx.array(0.0, dtype=mx.float32)
+    for s in range(0, N, chunk_n):
+        e = min(s + chunk_n, N)
+        ks, cs = _topk_tail_kl_chunk(flat_z[s:e], flat_idx[s:e], flat_p[s:e], flat_pt[s:e], eps_arr)
+        kl_sum = kl_sum + ks
+        ce_sum = ce_sum + cs
+    return kl_sum / N, ce_sum / N
 
 
 # --------------------- Stage 3: frozen-RMS SVD-free supply guard (SADL)
@@ -311,23 +335,36 @@ def run_gate_revival_ab(n_branches=8, init_cold=1e-4, steps=400, consol_steps=15
             return loss, (kl, exp_cost, p)
 
         vg = nn.value_and_grad(gate, loss_fn)
-        revival_step = None
-        for step in range(1, steps + 1):
+        state = [gate.state, opt.state]
+
+        @partial(mx.compile, inputs=state, outputs=state)
+        def train_step():
             (loss, (kl, exp_cost, p)), grads = vg(gate, 0.0)
             opt.update(gate, grads)
             gate.project_params()
-            mx.eval(gate.parameters(), kl, exp_cost, p)
-            cheap_mass = float(mx.sum(p[1:4]).item())
-            if revival_step is None and cheap_mass >= 0.5:
+            return loss, kl, exp_cost, p
+
+        revival_step = None
+        for step in range(1, steps + 1):
+            loss, kl, exp_cost, p = train_step()
+            mx.eval(state, kl, exp_cost, p)
+            if revival_step is None and float(mx.sum(p[1:4]).item()) >= 0.5:
                 revival_step = step
 
         if use_consol:
             opt_c = optim.Adam(learning_rate=lr * 0.2)
-            for _ in range(consol_steps):
+            state_c = [gate.state, opt_c.state]
+
+            @partial(mx.compile, inputs=state_c, outputs=state_c)
+            def consol_step():
                 (loss, (kl, exp_cost, p)), grads = vg(gate, 0.05)
                 opt_c.update(gate, grads)
                 gate.project_params()
-                mx.eval(gate.parameters(), kl, exp_cost, p)
+                return loss, kl, exp_cost, p
+
+            for _ in range(consol_steps):
+                loss, kl, exp_cost, p = consol_step()
+                mx.eval(state_c, kl, exp_cost, p)
 
         p_final = np.asarray(gate.probs())
         active_plans = int(np.sum(p_final > 0.05))

@@ -200,14 +200,18 @@ def main():
     print(f"[4] cf_reuse-copy on {first}: odd mean KL {odd.mean():.4f}, pos-0 KL {even_first:.1e}  "
           f"{'OK' if ok4 else 'CHECK'}{caveat}")
 
-    # 5. Mac Studio fast-path checks: SuffixRunner parity & LM-head-free fit.
+    # 5. Mac Studio fast-path checks: SuffixRunner (single-pass + P=2 pack), w_bar BaseCache, LM-head-free fit.
     mid_l = max(1, len(layers) // 2) if len(layers) > 1 else 0
     sr = probe.SuffixRunner(model, [ids])
-    suffix_ok = sr.prepare(mid_l) if mid_l > 0 else False
+    suffix_ok = sr.prepare(mid_l) if len(layers) > 0 else False
+    pack_ok = sr.prepare_pack(mid_l) if suffix_ok else False
+    bc = probe.BaseCache(model, [ids], probe.cfg(a, "vocab_size"), 1.0)
     ctl.stats = {first: probe.Stats(diagnostics=False)}
     _, lm_skipped = probe._make_fit_runner(model, ctl, ids)
     ctl.stats = {}
-    print(f"[5] Mac Studio fast paths: SuffixRunner@L{mid_l}={'ACTIVE (~2x sweep speedup)' if suffix_ok else 'FALLBACK (full model)'}, "
+    print(f"[5] Mac Studio fast paths: SuffixRunner@L{mid_l}={'ACTIVE' if suffix_ok else 'FALLBACK'}, "
+          f"P-way pack={'ACTIVE' if pack_ok else 'FALLBACK'}, "
+          f"w_bar BaseCache={'ACTIVE (121x compact)' if bc.use_wbar else 'FALLBACK'}, "
           f"LM-head-free fit={'ACTIVE' if lm_skipped else 'FALLBACK'}")
 
     # 6. Honest FLOPs and decode weight bytes bookkeeping (static drop vs per-token skippable).
