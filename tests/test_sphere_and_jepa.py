@@ -162,10 +162,88 @@ def test_sphere_cscg_mechanics():
     print("[PASS] Differentiable Sphere-CSCG normalization & gradient mechanics")
 
 
+def test_sbg_jepa_non_collapse_and_parity():
+    """Verify SB-JEPA collapse-immunity (loss==0 on constant obs), grads, and MLX/NumPy filter parity."""
+    import spherical_jepa as sj
+
+    mx.random.seed(5)
+    rng = np.random.default_rng(5)
+    B, L, D, d, S, A = 4, 12, 16, 8, 16, 3
+
+    for mode in ("sphere", "softmax"):
+        m = sj.SphericalBeliefJEPA(obs_dim=D, emb_dim=d, n_actions=A, n_states=S, trans_mode=mode, kappa=6.0, seed=5)
+        # 1. Collapsed constant input MUST yield pred_loss == 0.0 (zero reward for representation collapse!).
+        x_const = mx.ones((B, L, D), dtype=mx.float32)
+        acts = mx.array(rng.integers(0, A, size=(B, L - 1), dtype=np.int32))
+        loss_c, _, _ = m.forward_filter(x_const, acts)
+        mx.eval(loss_c)
+        assert abs(float(loss_c.item())) < 1e-5, f"{mode}: collapsed input should give 0.0 loss, got {float(loss_c.item())}"
+
+        # 2. Varied continuous input gives finite non-zero gradients to enc, prototypes, and trans_param.
+        x_var = mx.array(rng.normal(size=(B, L, D)).astype(np.float32))
+        (loss_v, ent_v), grads = nn.value_and_grad(
+            m, lambda mod: mod.forward_filter(x_var, acts)[:2]
+        )(m)
+        mx.eval(loss_v, ent_v, grads)
+        assert math.isfinite(float(loss_v.item()))
+        assert bool(np.all(np.isfinite(np.asarray(grads["prototypes"]))))
+        assert bool(np.all(np.isfinite(np.asarray(grads["trans_param"]))))
+        assert float(mx.sum(mx.abs(grads["trans_param"])).item()) > 0.0
+
+        # 3. Projection preserves ||u||=2 and ||w||=1.
+        m.project_params()
+        mx.eval(m.trans_param, m.prototypes)
+        w_norms = np.linalg.norm(np.asarray(m.prototypes), axis=-1)
+        assert np.allclose(w_norms, 1.0, atol=1e-5)
+        if mode == "sphere":
+            u_norms = np.linalg.norm(np.asarray(m.trans_param), axis=-1)
+            assert np.allclose(u_norms, 2.0, atol=1e-5)
+
+        # 4. Exact MLX vs NumPy forward filter parity on single sequence (B=1).
+        x1 = x_var[:1]
+        a1 = acts[:1]
+        pred_l, _, e1, b_mx = m.forward_filter(x1, a1, return_beliefs=True)
+        mx.eval(pred_l, e1, b_mx)
+        T_np = np.asarray(m.transition_probs(), dtype=np.float64)
+        W_np = np.asarray(m.unit_prototypes(), dtype=np.float64)
+        b_np, pmi_np, _ = sj.filter_beliefs_numpy(
+            T_np, W_np, np.asarray(e1[0], dtype=np.float64), np.asarray(a1[0]), float(m.kappa().item())
+        )
+        assert abs(-float(pred_l.item()) - pmi_np) < 1e-4, f"{mode} PMI mismatch: {-float(pred_l.item())} vs {pmi_np}"
+        assert np.max(np.abs(np.asarray(b_mx[0]) - b_np)) < 1e-4
+
+    print("[PASS] Continuous SB-JEPA collapse immunity, finite grads, sphere projection, and MLX/NumPy filter parity")
+
+
+def test_sbg_continuous_planner():
+    """Verify zero-shot continuous-observation BFS planner finds exact shortest path on learned graph."""
+    import spherical_jepa as sj
+
+    # 6-state ring: action 0 = +1 mod 6, action 1 = -1 mod 6.
+    S, A, d = 6, 2, 8
+    T = np.zeros((A, S, S), dtype=np.float64)
+    for s in range(S):
+        T[0, s, (s + 1) % S] = 1.0
+        T[1, s, (s - 1) % S] = 1.0
+    rng = np.random.default_rng(7)
+    W = rng.normal(size=(S, d))
+    W /= np.linalg.norm(W, axis=-1, keepdims=True)
+    b_start = np.zeros(S)
+    b_start[0] = 1.0
+    # Goal is state 4 (shortest path is 2 steps via action 1: 0 -> 5 -> 4), with noisy goal embedding!
+    goal_emb = W[4] + rng.normal(scale=0.05, size=(d,))
+    goal_emb /= np.linalg.norm(goal_emb)
+    plan = sj.plan_continuous_shortest_path(T, W, b_start, goal_emb)
+    assert plan == [1, 1], f"expected shortest path [1, 1], got {plan}"
+    print("[PASS] Zero-shot continuous-observation shortest-path planner")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
     test_spherical_vs_softmax_latent_credit_ratio()
     test_gate_revival_and_consolidation_ab()
     test_sphere_cscg_mechanics()
+    test_sbg_jepa_non_collapse_and_parity()
+    test_sbg_continuous_planner()
     print("\nALL SPHERE & JEPA TESTS PASSED")
