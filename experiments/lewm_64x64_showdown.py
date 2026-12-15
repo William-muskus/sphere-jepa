@@ -493,9 +493,26 @@ def _r2_score(y_true, y_pred):
     return float(1.0 - ss_res / ss_tot)
 
 
-def _fit_linear_clf(X_tr, y_tr, n_classes=2, lam=1e-2):
+def _fit_ridge_cv(X_cal, Y_cal, lams=(1e-2, 1e-1, 1.0, 10.0, 100.0)):
+    """Select ridge lambda on a 75/25 split of calibration frames, then refit on all cal frames."""
+    X = np.asarray(X_cal, dtype=np.float64)
+    Y = np.asarray(Y_cal, dtype=np.float64)
+    n = X.shape[0]
+    split = max(int(0.75 * n), 2)
+    if n - split < 4:
+        return _fit_ridge(X, Y, lam=1.0)
+    best_lam, best_r2 = 1.0, -1e18
+    for lam in lams:
+        wb = _fit_ridge(X[:split], Y[:split], lam=lam)
+        r2 = _r2_score(Y[split:], _predict_ridge(X[split:], wb))
+        if r2 > best_r2:
+            best_r2, best_lam = r2, lam
+    return _fit_ridge(X, Y, lam=best_lam)
+
+
+def _fit_linear_clf(X_tr, y_tr, n_classes=2, lam=1.0):
     Y = np.eye(n_classes, dtype=np.float64)[np.asarray(y_tr, dtype=np.int64)]
-    return _fit_ridge(X_tr, Y, lam=lam)
+    return _fit_ridge_cv(X_tr, Y)
 
 
 def _acc_clf(X, y_true, wb):
@@ -969,7 +986,7 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
     nuis_cal = cal_data["nuis"][:, 2:, :].reshape(-1, 8)
     nuis_te = te_data["nuis"][:, 2:, :].reshape(-1, 8)
     if float(np.std(nuis_te)) > 1e-6:
-        wb_n = _fit_ridge(E_cal, nuis_cal, lam=1e-2)
+        wb_n = _fit_ridge_cv(E_cal, nuis_cal)
         nuis_r2 = max(0.0, _r2_score(nuis_te, _predict_ridge(E_te, wb_n)))
     else:
         nuis_r2 = 0.0
@@ -977,8 +994,8 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
     if env_name == "two_room":
         Y_cal = cal_data["pos"][:, 2:, :].reshape(-1, 2)
         Y_te = te_data["pos"][:, 2:, :].reshape(-1, 2)
-        wb_pos = _fit_ridge(F_cal, Y_cal, lam=1e-2)
-        wb_im = _fit_ridge(IB_cal, Y_cal, lam=1e-2)
+        wb_pos = _fit_ridge_cv(F_cal, Y_cal)
+        wb_im = _fit_ridge_cv(IB_cal, Y_cal)
         pred_pos = _predict_ridge(F_te, wb_pos)
         pos_r2 = 100.0 * _r2_score(Y_te, pred_pos)
         pos_err = float(np.mean(np.linalg.norm(pred_pos - Y_te, axis=-1)))
@@ -989,7 +1006,7 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
             int_err = float(np.mean(np.linalg.norm(pred_pos[int_mask] - Y_te[int_mask], axis=-1)))
             room_cal = (Y_cal[:, 0] >= env.wall_x).astype(np.int64)
             room_te = (Y_te[int_mask, 0] >= env.wall_x).astype(np.int64)
-            wb_rm = _fit_linear_clf(F_cal, room_cal, n_classes=2, lam=1e-2)
+            wb_rm = _fit_linear_clf(F_cal, room_cal, n_classes=2)
             room_acc = 100.0 * _acc_clf(F_te[int_mask], room_te, wb_rm)
         else:
             int_r2, int_err, room_acc = pos_r2, pos_err, 50.0
@@ -1019,8 +1036,8 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
     else:  # pusht
         Y_cal = cal_data["vec6"][:, 2:, :].reshape(-1, 6)
         Y_te = te_data["vec6"][:, 2:, :].reshape(-1, 6)
-        wb_v6 = _fit_ridge(F_cal, Y_cal, lam=1e-2)
-        wb_im = _fit_ridge(IB_cal, Y_cal, lam=1e-2)
+        wb_v6 = _fit_ridge_cv(F_cal, Y_cal)
+        wb_im = _fit_ridge_cv(IB_cal, Y_cal)
         pred_v6 = _predict_ridge(F_te, wb_v6)
 
         push_r2 = 100.0 * _r2_score(Y_te[:, 0:2], pred_v6[:, 0:2])
@@ -1053,7 +1070,58 @@ def _evaluate_arm(env_name, env, arm_type, model, cal_data, te_data, n_tasks, se
         }
 
 
-def run_pixel_recon(env_name, env, tr, cal, te, steps=800, batch_size=16, chunk_len=16, n_tasks=20, seed=0):
+def _eval_random_plan(env_name, env, te_data, n_tasks=20, seed=0):
+    """Uniform random action chance baseline for CEM planning evaluation."""
+    rng = np.random.default_rng(seed + 999)
+    n_ep, ep_len = te_data["imgs"].shape[0], te_data["imgs"].shape[1]
+    succ, errs = 0, []
+    if env_name == "two_room":
+        pos_te = te_data["pos"]
+        for task in range(n_tasks):
+            ep = task % n_ep
+            t0, tg = 6, min(20, ep_len - 1)
+            pos, goal_pos = pos_te[ep, t0].copy(), pos_te[ep, tg].copy()
+            reached = False
+            for _ in range(24):
+                if float(np.linalg.norm(pos - goal_pos)) < 0.45:
+                    reached = True
+                    break
+                pos = env.step_pos(pos, rng.uniform(-env.act_lim, env.act_lim, size=2))
+            d_fin = float(np.linalg.norm(pos - goal_pos))
+            succ += int(reached or d_fin < 0.45)
+            errs.append(d_fin)
+    else:
+        st_te = te_data["states"]
+        valid = []
+        for ep in range(n_ep):
+            for t0 in (4, 8, 12):
+                tg = min(t0 + 10, ep_len - 1)
+                d_blk = float(np.linalg.norm(st_te[ep, tg, 2:4] - st_te[ep, t0, 2:4]))
+                d_rot = abs(math.atan2(math.sin(st_te[ep, tg, 4] - st_te[ep, t0, 4]),
+                                       math.cos(st_te[ep, tg, 4] - st_te[ep, t0, 4])))
+                if d_blk > 0.04 or d_rot > 0.18:
+                    valid.append((ep, t0, tg))
+        if not valid:
+            valid = [(ep % n_ep, 4, min(14, ep_len - 1)) for ep in range(n_tasks)]
+        for k in range(n_tasks):
+            ep, t0, tg = valid[k % len(valid)]
+            st, goal_st = st_te[ep, t0].copy(), st_te[ep, tg].copy()
+            reached = False
+            for _ in range(20):
+                dp = float(np.linalg.norm(st[2:4] - goal_st[2:4]))
+                da = abs(math.atan2(math.sin(st[4] - goal_st[4]), math.cos(st[4] - goal_st[4])))
+                if dp < 0.065 and da < 0.35:
+                    reached = True
+                    break
+                st = env.step_state(st, rng.uniform(-env.act_lim, env.act_lim, size=2))
+            dp = float(np.linalg.norm(st[2:4] - goal_st[2:4]))
+            da = abs(math.atan2(math.sin(st[4] - goal_st[4]), math.cos(st[4] - goal_st[4])))
+            succ += int(reached or (dp < 0.065 and da < 0.35))
+            errs.append(dp)
+    return 100.0 * succ / max(n_tasks, 1), float(np.mean(errs))
+
+
+def run_pixel_recon(env_name, env, tr, cal, te, steps=1500, batch_size=20, chunk_len=20, n_tasks=20, seed=0):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed + 101)
     model = VisualContPixelReconGRU(img_size=env.img_size, in_channels=3, emb_dim=24, hidden_dim=96, act_dim=2)
@@ -1078,7 +1146,7 @@ def run_pixel_recon(env_name, env, tr, cal, te, steps=800, batch_size=16, chunk_
     return res
 
 
-def run_lewm(env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=0.09, steps=800, batch_size=16, chunk_len=16, n_tasks=20, seed=0):
+def run_lewm(env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=0.09, steps=1500, batch_size=20, chunk_len=20, n_tasks=20, seed=0):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed + (202 if tc_window == 0 else 303))
     ep_len = int(te["imgs"].shape[1])
@@ -1095,7 +1163,9 @@ def run_lewm(env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=0.09, steps=
         tc_window=tc_window,
         max_len=max(ep_len + 2, chunk_len + 4, 36),
     )
-    opt = optim.AdamW(learning_rate=1.2e-3, weight_decay=1e-4)
+    model.train()
+    # Plain Adam (no weight decay pushing z -> 0 saddle point!) + BatchNorm projector.
+    opt = optim.Adam(learning_rate=1.5e-3)
 
     def loss_fn(m, bi, ba):
         tot, mse, reg, _, _ = m.forward_sequence(bi, ba)
@@ -1114,14 +1184,16 @@ def run_lewm(env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=0.09, steps=
                 f"mse={float(mse.item()):.4f} sigreg={float(reg.item()):.3f} ({time.perf_counter()-t0:.1f}s)"
             )
     dt = time.perf_counter() - t0
+    # Switch BatchNorm to running-stats eval mode before probing & single-frame CEM goal encoding!
+    model.eval()
     res = _evaluate_arm(env_name, env, "lewm", model, cal, te, n_tasks=n_tasks, seed=seed)
     res["Time"] = dt
     return res
 
 
 def run_fiber(
-    env_name, env, tr, cal, te, use_sphere=True, rollout_steps=8,
-    steps=800, batch_size=16, chunk_len=16, n_tasks=20, seed=0,
+    env_name, env, tr, cal, te, use_sphere=True, rollout_steps=6,
+    steps=1500, batch_size=20, chunk_len=20, n_tasks=20, seed=0,
 ):
     mx.random.seed(seed)
     rng = np.random.default_rng(seed + (505 if use_sphere else 404))
@@ -1136,27 +1208,43 @@ def run_fiber(
         kappa=8.0,
         tau=2.5,
         enc_hidden=128,
-        fiber_decay=1.0,  # drift-free continuous fiber for long-horizon physics!
+        fiber_decay=0.99,
         fiber_bound=3.0,
+        fiber_step_scale=0.25,
+        init_identity=True,
         use_sphere=use_sphere,
         seed=seed,
     )
-    opt_enc = optim.Adam(learning_rate=1.5e-3)
-    opt_trans = optim.Adam(learning_rate=5e-2)
+    opt_enc = optim.Adam(learning_rate=1.8e-3)
+    opt_trans = optim.Adam(learning_rate=3e-2)
 
-    ent_w = 0.08 if use_sphere else 0.0
+    warm_roll = max(int(0.20 * steps), 1)
+    warm_ent = max(int(0.35 * steps), 1)
+    ent_target = 0.015 if use_sphere else 0.0
+    align_w = 0.25
 
-    def loss_fn(m, bi, ba):
-        pred_loss, ent_usage, _ = m.forward_filter(bi, ba, rollout_steps=rollout_steps)
-        return pred_loss + ent_w * ent_usage, (pred_loss, ent_usage)
+    def loss_fn(m, bi, ba, r_steps, cur_ent_w):
+        pred_loss, ent_usage, _ = m.forward_filter(
+            bi, ba, rollout_steps=r_steps, align_weight=align_w,
+        )
+        return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage)
 
     val_and_grad = nn.value_and_grad(model, loss_fn)
     t0 = time.perf_counter()
+    ema_pmi = 0.0
     for step in range(1, steps + 1):
         bi, ba = _sample_chunks(tr, batch_size, chunk_len, rng)
-        (_, (pred_loss, ent_u)), grads = val_and_grad(model, bi, ba)
+        # Curriculum warmup: let the 64x64 CNN learn crisp visual features before
+        # open-loop rollout unrolling & PMI-gated entropic consolidation kick in!
+        cur_roll = 0 if step <= warm_roll else rollout_steps
+        if (not use_sphere) or step <= warm_ent or ema_pmi < 1.5:
+            cur_ent_w = 0.0
+        else:
+            frac = min(1.0, float(step - warm_ent) / max(float(steps - warm_ent) * 0.5, 1.0))
+            cur_ent_w = ent_target * frac
 
-        # Split fast sphere basis_param updates from standard encoder/fiber updates
+        (_, (pred_loss, ent_u)), grads = val_and_grad(model, bi, ba, cur_roll, cur_ent_w)
+
         g_trans = {"basis_param": grads["basis_param"]}
         g_enc = {k: v for k, v in grads.items() if k != "basis_param"}
         p_trans = {"basis_param": model.basis_param}
@@ -1169,11 +1257,12 @@ def run_fiber(
             model.update(p_trans)
             model.project_params()
         mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u)
+        pmi_bits = -float(pred_loss.item()) / math.log(2.0)
+        ema_pmi = 0.9 * ema_pmi + 0.1 * pmi_bits if step > 1 else pmi_bits
         if step % max(steps // 4, 1) == 0 or step == steps:
-            pmi_bits = -float(pred_loss.item()) / math.log(2.0)
             print(
                 f"    step {step:4d}/{steps}: pmi={pmi_bits:.3f} bits H={float(ent_u.item()):.2f} "
-                f"({time.perf_counter()-t0:.1f}s)"
+                f"(roll={cur_roll}, ent_w={cur_ent_w:.3f}, {time.perf_counter()-t0:.1f}s)"
             )
     dt = time.perf_counter() - t0
     res = _evaluate_arm(env_name, env, "fiber", model, cal, te, n_tasks=n_tasks, seed=seed)
@@ -1202,22 +1291,20 @@ def _save_sample_frames(env_name, te_data, out_dir):
     plt.close(fig)
 
 
-def _save_showdown_plot(env_name, results, out_dir):
+def _save_showdown_plot(env_name, results, out_dir, rand_plan=None):
     arms = list(results.keys())
     colors = ["#8e6c8a", "#d65f5f", "#ee854a", "#6acc64", "#1f77b4"]
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.2))
     x = np.arange(len(arms))
 
     if env_name == "two_room":
-        # Panel 1: Aliased Interior Localization & Room ID
         w = 0.36
-        axes[0].bar(x - w / 2, [results[a]["IntR2"] for a in arms], w, label="Aliased IntR2 (%)", color=colors)
+        axes[0].bar(x - w / 2, [max(0.0, results[a]["IntR2"]) for a in arms], w, label="Aliased IntR2 (%)", color=colors)
         axes[0].bar(x + w / 2, [results[a]["RoomAcc"] for a in arms], w, label="Aliased RoomAcc (%)", color=colors, alpha=0.55, hatch="//")
         axes[0].set_title("Aliased Interior Memory\n(zero walls visible)", fontsize=10, fontweight="bold")
         axes[0].set_ylim(0, 108)
         axes[0].legend(fontsize=8)
 
-        # Panel 2: Open-loop Imagination k=1,5,10
         w3 = 0.25
         for idx, (k, col_k) in enumerate([(1, "#4c72b0"), (5, "#dd8452"), (10, "#55a868")]):
             axes[1].bar(x + (idx - 1) * w3, [max(0.0, results[a][f"Im@{k}"]) for a in arms], w3, label=f"k={k}", color=col_k)
@@ -1225,22 +1312,22 @@ def _save_showdown_plot(env_name, results, out_dir):
         axes[1].set_ylim(0, 108)
         axes[1].legend(fontsize=8)
 
-        # Panel 3: Zero-Shot CEM Planning
         bars = axes[2].bar(x, [results[a]["Plan%"] for a in arms], color=colors)
         for b in bars:
             axes[2].text(b.get_x() + b.get_width() / 2, b.get_height() + 1.5, f"{b.get_height():.0f}%", ha="center", fontsize=8)
+        if rand_plan is not None:
+            axes[2].axhline(rand_plan, color="gray", linestyle="--", linewidth=1.2, label=f"Random ({rand_plan:.0f}%)")
+            axes[2].legend(fontsize=8)
         axes[2].set_title("Zero-Shot CEM Goal Planning\n(from noisy 64x64 goal photo)", fontsize=10, fontweight="bold")
         axes[2].set_ylim(0, 108)
     else:
-        # Push-T Panel 1: Block Pos R2 & Rot R2
         w = 0.36
-        axes[0].bar(x - w / 2, [results[a]["BlkPosR2"] for a in arms], w, label="T-Block Pos R2", color=colors)
-        axes[0].bar(x + w / 2, [results[a]["BlkRotR2"] for a in arms], w, label="T-Block Rot R2", color=colors, alpha=0.55, hatch="//")
+        axes[0].bar(x - w / 2, [max(0.0, results[a]["BlkPosR2"]) for a in arms], w, label="T-Block Pos R2", color=colors)
+        axes[0].bar(x + w / 2, [max(0.0, results[a]["BlkRotR2"]) for a in arms], w, label="T-Block Rot R2", color=colors, alpha=0.55, hatch="//")
         axes[0].set_title("64x64 Push-T State Probing\n(T-Block Position & Rotation)", fontsize=10, fontweight="bold")
         axes[0].set_ylim(0, 108)
         axes[0].legend(fontsize=8)
 
-        # Panel 2: Open-loop Imagination (k=1,5,10 + BlkIm@10)
         w3 = 0.25
         for idx, (lbl, key, col_k) in enumerate([("All k=1", "Im@1", "#4c72b0"), ("All k=10", "Im@10", "#55a868"), ("T-Blk k=10", "BlkIm@10", "#c44e52")]):
             axes[1].bar(x + (idx - 1) * w3, [max(0.0, results[a][key]) for a in arms], w3, label=lbl, color=col_k)
@@ -1248,10 +1335,12 @@ def _save_showdown_plot(env_name, results, out_dir):
         axes[1].set_ylim(0, 108)
         axes[1].legend(fontsize=8)
 
-        # Panel 3: Push-T CEM Planning Success
         bars = axes[2].bar(x, [results[a]["Plan%"] for a in arms], color=colors)
         for b in bars:
             axes[2].text(b.get_x() + b.get_width() / 2, b.get_height() + 1.5, f"{b.get_height():.0f}%", ha="center", fontsize=8)
+        if rand_plan is not None:
+            axes[2].axhline(rand_plan, color="gray", linestyle="--", linewidth=1.2, label=f"Random ({rand_plan:.0f}%)")
+            axes[2].legend(fontsize=8)
         axes[2].set_title("Zero-Shot CEM Push-T Control\n(from 64x64 goal photo)", fontsize=10, fontweight="bold")
         axes[2].set_ylim(0, 108)
 
@@ -1285,7 +1374,9 @@ def run_env_showdown(env_name, args):
         te = env.collect_episodes(args.n_te_ep, args.ep_len, seed=args.seed * 100 + 13)
         mode_str = "NOISY (+distractors)" if args.pusht_distractors else "100% CLEAN (LeWM home turf)"
         print(f"ENV: Push-T 64x64x3 RGB ({mode_str}, contact_rate={100*tr['contact_rate']:.1f}%, seed={args.seed})")
+    rand_pct, rand_err = _eval_random_plan(env_name, env, te, n_tasks=args.eval_tasks, seed=args.seed)
     print(f"  Data: tr={args.n_tr_ep}x{args.ep_len}, cal={args.n_cal_ep}x{args.ep_len}, te={args.n_te_ep}x{args.ep_len} | steps={args.steps}, B={args.batch_size}, L={args.chunk_len}")
+    print(f"  Random Policy chance floor: Plan%={rand_pct:.1f}%, PlanErr={rand_err:.3f}")
     print("=" * 116)
 
     _save_sample_frames(env_name, te, fig_dir)
@@ -1297,40 +1388,40 @@ def run_env_showdown(env_name, args):
         chunk_len=args.chunk_len, n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n[2/5] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: Causal AdaLN + SIGReg)...")
+    print("\n[2/5] Training LeWM (SIGReg, Maes/LeCun/Balestriero 2026: BatchNorm + Causal AdaLN + SIGReg)...")
     results["LeWM (SIGReg)"] = run_lewm(
         env_name, env, tr, cal, te, tc_window=0, sigreg_lambda=args.sigreg_lambda,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n[3/5] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026)...")
+    print("\n[3/5] Training TC-LeWM (Temporally Centered SIGReg, Liu et al. Aug 2026: BatchNorm + TC-SIGReg)...")
     results["TC-LeWM (TC-SIGReg)"] = run_lewm(
         env_name, env, tr, cal, te, tc_window=4, sigreg_lambda=args.sigreg_lambda,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n[4/5] Training Fiber (no-sphere ablation: Kalman fiber + g=0 rollout, NO sphere/H_obs)...")
+    print("\n[4/5] Training Fiber (no-sphere ablation: Kalman fiber + align + g=0 rollout, NO sphere/H_obs)...")
     results["Fiber (no-sphere)"] = run_fiber(
         env_name, env, tr, cal, te, use_sphere=False, rollout_steps=args.rollout_steps,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    print("\n[5/5] Training Unified Fiber SB-JEPA (Ours: Delta^63 x R^32 + H_obs Kalman + g=0 rollout)...")
+    print("\n[5/5] Training Unified Fiber SB-JEPA (Ours: Delta^63 x R^32 + H_obs Kalman + align + g=0 rollout)...")
     results["Fiber SB-JEPA"] = run_fiber(
         env_name, env, tr, cal, te, use_sphere=True, rollout_steps=args.rollout_steps,
         steps=args.steps, batch_size=args.batch_size, chunk_len=args.chunk_len,
         n_tasks=args.eval_tasks, seed=args.seed,
     )
 
-    # Pretty print table
     print("\n" + "=" * 124)
     if env_name == "two_room":
         hdr = f"{'Arm':<20} | {'PosR2':>6} | {'IntR2':>6} | {'Room%':>6} | {'NuisR2':>6} | {'Im@1':>6} | {'Im@5':>6} | {'Im@10':>6} | {'Plan%':>6} | {'PErr':>5} | {'St':>3} | {'Time':>5}"
         print(hdr)
         print("-" * len(hdr))
+        print(f"{'Random Policy':<20} | {'--':>6} | {'--':>6} | {'50.0%':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {rand_pct:5.1f}% | {rand_err:5.2f} | {'--':>3} | {'--':>5}")
         for name, r in results.items():
             print(
                 f"{name:<20} | {r['PosR2']:5.1f}% | {r['IntR2']:5.1f}% | {r['RoomAcc']:5.1f}% | "
@@ -1341,6 +1432,7 @@ def run_env_showdown(env_name, args):
         hdr = f"{'Arm':<20} | {'PushR2':>6} | {'BlkPos':>6} | {'BlkRot':>6} | {'NuisR2':>6} | {'Im@1':>6} | {'Im@5':>6} | {'Im@10':>6} | {'BlkI10':>6} | {'Plan%':>6} | {'BErr':>5} | {'St':>3} | {'Time':>5}"
         print(hdr)
         print("-" * len(hdr))
+        print(f"{'Random Policy':<20} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>6} | {rand_pct:5.1f}% | {rand_err:5.3f} | {'--':>3} | {'--':>5}")
         for name, r in results.items():
             print(
                 f"{name:<20} | {r['PushR2']:5.1f}% | {r['BlkPosR2']:5.1f}% | {r['BlkRotR2']:5.1f}% | "
@@ -1349,8 +1441,14 @@ def run_env_showdown(env_name, args):
             )
     print("=" * 124)
 
-    _save_showdown_plot(env_name, results, fig_dir)
-    payload = {"env": env_name, "seed": args.seed, "args": vars(args), "results": results}
+    _save_showdown_plot(env_name, results, fig_dir, rand_plan=rand_pct)
+    payload = {
+        "env": env_name,
+        "seed": args.seed,
+        "random_policy": {"Plan%": rand_pct, "PlanErr": rand_err},
+        "args": vars(args),
+        "results": results,
+    }
     with open(out_dir / "summary.json", "w") as f:
         json.dump(payload, f, indent=2)
     print(f"Saved summary & figures to {out_dir}/")
@@ -1361,18 +1459,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", choices=["two_room", "pusht", "both"], default="both")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--steps", type=int, default=800)
-    ap.add_argument("--batch-size", type=int, default=16)
-    ap.add_argument("--chunk-len", type=int, default=16)
-    ap.add_argument("--rollout-steps", type=int, default=8)
+    ap.add_argument("--steps", type=int, default=1500)
+    ap.add_argument("--batch-size", type=int, default=20)
+    ap.add_argument("--chunk-len", type=int, default=20)
+    ap.add_argument("--rollout-steps", type=int, default=6)
     ap.add_argument("--sigreg-lambda", type=float, default=0.09)
-    ap.add_argument("--n-tr-ep", type=int, default=160)
-    ap.add_argument("--n-cal-ep", type=int, default=40)
-    ap.add_argument("--n-te-ep", type=int, default=40)
+    ap.add_argument("--n-tr-ep", type=int, default=220)
+    ap.add_argument("--n-cal-ep", type=int, default=48)
+    ap.add_argument("--n-te-ep", type=int, default=48)
     ap.add_argument("--ep-len", type=int, default=32)
     ap.add_argument("--eval-tasks", type=int, default=20)
     ap.add_argument("--pusht-distractors", action="store_true")
-    ap.add_argument("--out", type=str, default="results/lewm-64x64-s0")
+    ap.add_argument("--out", type=str, default="results/lewm-64x64-v2-s0")
     args = ap.parse_args()
 
     envs = ["two_room", "pusht"] if args.env == "both" else [args.env]

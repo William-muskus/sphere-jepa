@@ -1119,6 +1119,8 @@ class FiberSBJEPA(nn.Module):
         enc_hidden=96,
         fiber_decay=0.98,
         fiber_bound=2.5,
+        fiber_step_scale=0.5,
+        init_identity=False,
         use_sphere=True,
         seed=0,
     ):
@@ -1133,6 +1135,7 @@ class FiberSBJEPA(nn.Module):
         self._fixed_kappa = float(kappa)
         self._fiber_decay = float(fiber_decay)
         self._fiber_bound = float(fiber_bound)
+        self._fiber_step_scale = float(fiber_step_scale)
         self.use_sphere = bool(use_sphere)
 
         rng = np.random.default_rng(seed)
@@ -1164,6 +1167,12 @@ class FiberSBJEPA(nn.Module):
         self.act_lin = nn.Linear(act_dim, fiber_dim)  # direct smooth Euclidean action integrator!
         self.dyn_fc1 = nn.Linear(fiber_dim + 16 + act_dim, 64)
         self.dyn_fc2 = nn.Linear(64, fiber_dim)
+        if init_identity:
+            # Start continuous fiber dynamics near identity so z_pred matches z_filt scale from step 0.
+            self.dyn_fc2.weight = mx.zeros_like(self.dyn_fc2.weight)
+            self.dyn_fc2.bias = mx.zeros_like(self.dyn_fc2.bias)
+            self.act_lin.weight = self.act_lin.weight * 0.1
+            self.act_lin.bias = mx.zeros_like(self.act_lin.bias)
 
         # Kalman gain gate conditioned on [z_pred, y_obs, b_post_proj, H_obs_norm].
         self.gate_fc1 = nn.Linear(2 * fiber_dim + 16 + 1, 48)
@@ -1205,7 +1214,7 @@ class FiberSBJEPA(nn.Module):
         delta = self.act_lin(a_t) + self.dyn_fc2(nn.silu(self.dyn_fc1(mx.concatenate([z, bp, a_t], axis=-1))))
         # Gentle contractive bound keeps open-loop rollouts strictly bounded & stable!
         bnd = self._fiber_bound
-        return bnd * mx.tanh((self._fiber_decay * z + 0.5 * delta) / bnd)
+        return bnd * mx.tanh((self._fiber_decay * z + self._fiber_step_scale * delta) / bnd)
 
     def _fiber_readout(self, z, b):
         bp = nn.silu(self.b_proj(b)) if self.use_sphere else mx.zeros((z.shape[0], 16), dtype=z.dtype)
@@ -1222,11 +1231,18 @@ class FiberSBJEPA(nn.Module):
         log_z = mx.logsumexp(ref_scores, axis=0, keepdims=True) - math.log(max(n_ref, 1.0))
         return (scores - log_z).reshape(B, L, self.n_states)
 
-    def forward_filter(self, img_chunks, act_chunks, ref_e=None, return_states=False, rollout_steps=0):
+    def forward_filter(
+        self, img_chunks, act_chunks, ref_e=None, return_states=False, rollout_steps=0, align_weight=0.0
+    ):
         """Joint Fisher-Rao sphere + Kalman-gated continuous fiber filtering (+ missing-obs rollout).
 
+        Args:
+          align_weight: if > 0, adds stop-grad Kalman innovation MSE(z_pred, sg(z_post))
+            on filtered steps so open-loop z_pred shares the exact coordinate scale of
+            filtered z_post (identically 0.0 on a collapsed encoder!).
+
         Returns:
-          total_pred_loss: sphere_nce + fiber_nce (0.0 identically if encoder collapses!)
+          total_pred_loss: sphere_nce + fiber_nce (+ align_weight * innov_mse)
           ent_usage:       marginal sphere belief entropy for state consolidation
           e_chunks:        (B, L, emb_dim) unit observation embeddings
           (optional if return_states): b_seq (B, L, S), z_seq (B, L, fiber_dim)
@@ -1251,6 +1267,8 @@ class FiberSBJEPA(nn.Module):
 
         usage = mx.sum(b, axis=0)
         sphere_neg_pmi = mx.array(0.0, dtype=mx.float32)
+        align_sum = mx.array(0.0, dtype=mx.float32)
+        n_align = 0
         e_hat_list = []
         b_list = [b] if return_states else None
         z_list = [z] if return_states else None
@@ -1285,6 +1303,11 @@ class FiberSBJEPA(nn.Module):
                     bp_post = mx.zeros((B, 16), dtype=mx.float32)
                 g = mx.sigmoid(self.gate_fc2(nn.silu(self.gate_fc1(mx.concatenate([z_pred, yt, bp_post, h_obs], axis=-1)))))
                 z = (1.0 - g) * z_pred + g * yt
+                if align_weight > 0.0:
+                    # Pull z_pred onto the exact coordinate manifold of stop-grad filtered z_post
+                    # (never pushes encoder toward collapse; identically 0.0 if encoder collapses).
+                    align_sum = align_sum + mx.mean((z_pred - mx.stop_gradient(z)) ** 2)
+                    n_align += 1
             else:
                 # Bayesian missing-observation open-loop rollout (g = 0, zero feedback instability!).
                 b = b_pred
@@ -1309,6 +1332,8 @@ class FiberSBJEPA(nn.Module):
         fiber_loss = -mx.mean(pos - log_z)
 
         total_pred_loss = (0.5 * sphere_loss + 0.5 * fiber_loss) if self.use_sphere else fiber_loss
+        if align_weight > 0.0 and n_align > 0:
+            total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
         p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
         ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))
 

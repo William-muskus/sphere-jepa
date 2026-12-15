@@ -179,8 +179,10 @@ class LeWorldModel(nn.Module):
 
     Matches Maes/LeCun/Balestriero (2026, arXiv:2603.19312) and TC-LeWM (Aug 2026,
     arXiv:2607.26924):
-      - Shared pure-pixel PixelConvEncoder -> unconstrained latent z_t in R^D
-      - Causal AdaLN Transformer predictor over temporal history window
+      - Shared pure-pixel PixelConvEncoder + BatchNorm projector -> z_t in R^D
+        (BatchNorm is required by LeWM so MSE + weight decay cannot drive z -> 0,
+        which is an exact zero-gradient saddle point of the Epps-Pulley SIGReg test!)
+      - Causal AdaLN-Zero Transformer predictor over temporal history window
       - Two-term loss: MSE(z_hat_{t+1}, z_{t+1}) + lam * SIGReg(target)
         (no EMA, no stop-grad, no pixel decoder)
     """
@@ -197,7 +199,7 @@ class LeWorldModel(nn.Module):
         sigreg_lambda=0.09,
         num_slices=256,
         tc_window=0,
-        max_len=32,
+        max_len=36,
     ):
         super().__init__()
         self.img_size = int(img_size)
@@ -207,17 +209,26 @@ class LeWorldModel(nn.Module):
         self.num_slices = int(num_slices)
         self.tc_window = int(tc_window)  # 0 => Raw LeWM; >=2 (e.g. 4) => TC-LeWM
 
-        # Unnormalized output so SIGReg can shape z_t ~ N(0, I_D).
         self.enc = PixelConvEncoder(
             emb_dim=latent_dim, img_size=img_size, in_channels=in_channels,
             hidden_dim=int(enc_hidden), normalize=False,
         )
+        # Faithful LeWM projector with BatchNorm (prevents SIGReg z=0 saddle collapse!).
+        self.proj_fc1 = nn.Linear(latent_dim, latent_dim)
+        self.proj_bn1 = nn.BatchNorm(latent_dim)
+        self.proj_fc2 = nn.Linear(latent_dim, latent_dim)
+        self.proj_bn2 = nn.BatchNorm(latent_dim, affine=False)
+
         self.pred = CausalAdaLNPredictor(
             latent_dim=latent_dim, act_dim=act_dim, n_layers=n_layers, n_heads=n_heads, max_len=max_len,
         )
 
     def encode(self, imgs):
-        return self.enc(imgs)
+        lead = imgs.shape[:-3]
+        h = self.enc(imgs).reshape(-1, self.latent_dim)
+        h = nn.silu(self.proj_bn1(self.proj_fc1(h)))
+        z = self.proj_bn2(self.proj_fc2(h))
+        return z.reshape(lead + (self.latent_dim,))
 
     def _temporal_center(self, z_seq):
         """Compute local temporal-window residual r_t = z_t - mean_{W}(z) for TC-LeWM."""

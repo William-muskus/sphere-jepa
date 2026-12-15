@@ -601,22 +601,32 @@ def test_lewm_sigreg_and_64x64_envs():
 
     for tc_w in (0, 4):
         lewm = lb.LeWorldModel(img_size=64, latent_dim=32, act_dim=2, n_layers=2, n_heads=4, num_slices=64, tc_window=tc_w)
+        lewm.train()
         loss, grads = nn.value_and_grad(lewm, lambda mod: mod.forward_sequence(imgs, acts)[0])(lewm)
+        lewm.eval()
+        z_single = lewm.encode(imgs[:1, :1])  # BatchNorm eval mode on B=1 goal frame!
         rolls = lewm.imagine_k_steps(imgs[:, :3], acts[:, :2], acts[:, 2:5], ctx_len=3)
-        mx.eval(loss, grads, rolls)
-        assert math.isfinite(float(loss.item()))
+        mx.eval(loss, grads, z_single, rolls)
+        assert math.isfinite(float(loss.item())) and math.isfinite(float(mx.sum(mx.abs(z_single)).item()))
         assert rolls.shape == (B, 3, 32)
         assert float(mx.sum(mx.abs(grads["enc"]["conv4"]["weight"])).item()) > 0.0
 
+    imgs_const64 = mx.full((B, L, H, W, C), 0.45, dtype=mx.float32)
     for use_sph in (False, True):
         fib = vsj.FiberSBJEPA(
             img_size=64, emb_dim=16, fiber_dim=16, act_dim=2, n_states=16, n_basis=6,
-            enc_hidden=64, fiber_decay=1.0, fiber_bound=3.0, use_sphere=use_sph, seed=41,
+            enc_hidden=64, fiber_decay=0.99, fiber_bound=3.0, fiber_step_scale=0.25,
+            init_identity=True, use_sphere=use_sph, seed=41,
         )
-        loss_f, grads_f = nn.value_and_grad(fib, lambda mod: mod.forward_filter(imgs, acts, rollout_steps=2)[0])(fib)
+        # Collapse immunity must still hold identically with align_weight > 0!
+        lc_f, _, _ = fib.forward_filter(imgs_const64, acts, rollout_steps=2, align_weight=0.25)
+        loss_f, grads_f = nn.value_and_grad(
+            fib, lambda mod: mod.forward_filter(imgs, acts, rollout_steps=2, align_weight=0.25)[0]
+        )(fib)
         _, _, _, bs, zs = fib.forward_filter(imgs, acts, return_states=True)
         br, zr, er = fib.imagine_k_steps(bs[:, 0], zs[:, 0], acts[:, :3])
-        mx.eval(loss_f, grads_f, br, zr, er)
+        mx.eval(lc_f, loss_f, grads_f, br, zr, er)
+        assert abs(float(lc_f.item())) < 1e-3, f"FiberSBJEPA(align) collapse loss={float(lc_f.item())}"
         assert math.isfinite(float(loss_f.item()))
         assert br.shape == (B, 3, 16) and zr.shape == (B, 3, 16) and er.shape == (B, 3, 16)
         assert float(np.max(np.abs(np.asarray(zr)))) <= 3.01
