@@ -28,7 +28,12 @@ def main():
 
     run = Path(args.run)
     data = json.load(open(run / "sweep.json"))
-    meta, rows, stack = data["meta"], data["sweep"], data.get("stack", [])
+    meta, all_rows, stack = data["meta"], data["sweep"], data.get("stack", [])
+    # Main analyses use predictors that replace every position; the odd-position
+    # rows (anchored delta comparison) get their own section.
+    rows = [r for r in all_rows if r.get("mode", "all") == "all"]
+    odd_rows = [r for r in all_rows if r.get("mode", "all") != "all"]
+    diag = json.load(open(run / "diagnostics.json")) if (run / "diagnostics.json").exists() else {}
     tok_kl = dict(np.load(run / "token_kl.npz")) if (run / "token_kl.npz").exists() else {}
     figs = run / "figures"
     figs.mkdir(exist_ok=True)
@@ -48,6 +53,8 @@ def main():
     w(f"- tapped sublayers: {meta['n_taps']} ({', '.join(kinds)}), hidden size {meta['d']}, "
       f"MoE active fraction {meta['moe_active_frac']:.4f}")
     w(f"- sublayer FLOPs/token {meta['sublayer_flops_total'] / 1e9:.2f} G, LM head {meta['lm_head_flops'] / 1e9:.2f} G")
+    if "sublayer_bytes_total" in meta:
+        w(f"- weights loaded per decode token by tapped sublayers: {meta['sublayer_bytes_total'] / 1e9:.2f} GB")
     w(f"- single-substitution budget: mean KL <= {budget}; a token counts as unaffected below KL {safe}\n")
 
     # ---- headline from the stack
@@ -60,8 +67,10 @@ def main():
                                 ("dnll", 0.01, "NLL increase <= 0.01 nats"), ("dnll", 0.05, "NLL increase <= 0.05 nats")):
             b = best_under(key, lim)
             if b:
+                bytes_part = (f", {100 * b['frac_sublayer_bytes_saved']:.1f}% of sublayer weight bytes"
+                              if "frac_sublayer_bytes_saved" in b else "")
                 w(f"- {label}: {b['step']} sublayers replaced, {100 * b['frac_sublayer_flops_saved']:.1f}% of sublayer "
-                  f"FLOPs saved ({100 * b['frac_total_flops_saved']:.1f}% incl. LM head), top-1 agreement "
+                  f"FLOPs saved ({100 * b['frac_total_flops_saved']:.1f}% incl. LM head){bytes_part}, top-1 agreement "
                   f"{100 * b['top1_agree']:.1f}%")
             else:
                 w(f"- {label}: no stack prefix qualifies")
@@ -221,6 +230,74 @@ def main():
                     ctx = decode(ids[max(0, pos - 12):pos + 1])
                     w(f"| {safe_count[i]}/{len(keys)} | …{ctx} | `{decode(ids[pos:pos + 1])}` |")
                 w("")
+
+    # ---- shared-component profile (SADL diagnostic)
+    if diag:
+        w("## Shared component and rank (SADL diagnostic)\n")
+        w("Per sublayer, over all fit tokens: **f** = fraction of energy that varies across tokens "
+          "(1 - f is held by a component shared by all tokens), effective rank, mean pairwise cosine. "
+          "Medians over layers.\n")
+        w("| kind | f in | f out | erank in | erank out | cos in | cos out |")
+        w("|---|---|---|---|---|---|---|")
+        dk = {}
+        for k, v in diag.items():
+            dk.setdefault(k.split(".", 1)[1], []).append(v)
+        for kind, vs in sorted(dk.items()):
+            med = lambda side, key: np.median([v[side][key] for v in vs])
+            w(f"| {kind} | {med('in', 'f'):.3f} | {med('out', 'f'):.3f} | {med('in', 'erank'):.1f} | "
+              f"{med('out', 'erank'):.1f} | {med('in', 'mean_cos'):.3f} | {med('out', 'mean_cos'):.3f} |")
+        w("")
+        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+        for kind, vs in sorted(dk.items()):
+            ks = sorted(k for k in diag if k.split(".", 1)[1] == kind)
+            ls = [int(k[1:k.index(".")]) for k in ks]
+            axes[0].plot(ls, [diag[k]["out"]["f"] for k in ks], "o-", ms=3, label=f"{kind} out")
+            axes[0].plot(ls, [diag[k]["in"]["f"] for k in ks], ":", lw=1, label=f"{kind} in")
+            axes[1].plot(ls, [diag[k]["out"]["erank"] for k in ks], "o-", ms=3, label=f"{kind} out")
+        axes[0].set_ylabel("f (varying share of energy)"); axes[0].set_xlabel("layer"); axes[0].legend(fontsize=7)
+        axes[1].set_ylabel("effective rank of output"); axes[1].set_xlabel("layer")
+        fig.savefig(figs / "shared_component.png", dpi=130, bbox_inches="tight")
+        w("![shared component by layer](figures/shared_component.png)\n")
+        # Does a large shared component explain where the constant predictor works?
+        pairs = [(diag[r["module"]]["out"]["f"], np.log(max(r["kl_mean"], 1e-6)))
+                 for r in rows if r["predictor"] == "mean" and r["module"] in diag]
+        if len(pairs) > 3:
+            a = np.array(pairs)
+            rho = np.corrcoef(np.argsort(np.argsort(a[:, 0])), np.argsort(np.argsort(a[:, 1])))[0, 1]
+            w(f"Spearman correlation between output f and the KL of the constant (`mean`) predictor: "
+              f"{rho:+.2f}. Positive means: the more an output varies across tokens, the more replacing "
+              f"it with a constant costs.\n")
+
+    # ---- anchored delta vs from scratch (Counterfactual World Models)
+    if odd_rows:
+        w("## Anchored to the previous token vs. predicted from scratch\n")
+        w("All rows below replace the sublayer output at odd positions only and score those positions. "
+          "`full@odd` predicts from the current input alone; `delta_*` predict the change from the previous "
+          "token's measured output (`delta_copy` = reuse it unchanged). Median mean KL over layers, and how "
+          "many sublayers each beats `full@odd` on.\n")
+        opreds = []
+        for r in odd_rows:
+            if r["predictor"] not in opreds:
+                opreds.append(r["predictor"])
+        w("| kind | " + " | ".join(opreds) + " |")
+        w("|---|" + "---|" * len(opreds))
+        okinds = sorted({r["kind"] for r in odd_rows})
+        for kind in okinds:
+            ref = {r["module"]: r["kl_mean"] for r in odd_rows if r["kind"] == kind and r["predictor"] == "full@odd"}
+            cells = []
+            for p in opreds:
+                sel = [r for r in odd_rows if r["kind"] == kind and r["predictor"] == p]
+                if not sel:
+                    cells.append("")
+                    continue
+                med = np.median([r["kl_mean"] for r in sel])
+                if p == "full@odd":
+                    cells.append(f"{med:.3g}")
+                else:
+                    wins = sum(r["kl_mean"] < ref.get(r["module"], np.inf) for r in sel)
+                    cells.append(f"{med:.3g} (beats {wins}/{len(sel)})")
+            w(f"| {kind} | " + " | ".join(cells) + " |")
+        w("")
 
     (run / "report.md").write_text("\n".join(md))
     print(f"wrote {run / 'report.md'}")

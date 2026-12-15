@@ -17,9 +17,20 @@ Phases
             first, and measure quality against compute saved, so errors can
             compound.
 
-Outputs (in --out): sweep.json (all metrics), token_kl.npz (per-token KL for
-every sublayer x predictor, for token-level analysis), eval_ids.npy,
-predictors/*.npz (so --resume skips the fit).
+v1.1 additions
+  - Shared-component diagnostics per sublayer input and output (after SADL,
+    arXiv 2611.21596): fraction of energy that varies across tokens, effective
+    rank, mean pairwise cosine, norm of the mean vector. Free: computed from
+    the fit statistics.
+  - Anchored delta predictors (after Counterfactual World Models, arXiv
+    2611.24778): at odd positions, y_t = y_{t-1} (measured) + f(x_t - x_{t-1}).
+    Compared against the from-scratch full linear predictor under the same
+    odd-position substitution ("full@odd").
+  - Bytes of weights a decode step loads per sublayer (MoE: active share).
+
+Outputs (in --out): sweep.json (all metrics), diagnostics.json, token_kl.npz
+(per-token KL for every sublayer x predictor), eval_ids.npy, predictors/*.npz
+(so --resume skips the fit).
 
 Run `python check.py` first, then `python probe.py --help`.
 """
@@ -107,7 +118,8 @@ class Controller:
     def __init__(self):
         self.record = False
         self.subs = {}       # tap name -> predictor (callable on mx array)
-        self.stats = {}      # tap name -> Stats
+        self.stats = {}      # tap name -> Stats (x -> y)
+        self.dstats = {}     # tap name -> Stats (x_t - x_{t-1} -> y_t - y_{t-1})
 
 
 class Tap(nn.Module):
@@ -123,8 +135,8 @@ class Tap(nn.Module):
     def __call__(self, x, *args, **kwargs):
         ctl, name = self._ctl, self._tap_name
         pred = ctl.subs.get(name)
-        if pred is not None and self._tuple_out is False:
-            # Plain-array sublayer: skip it entirely.
+        if pred is not None and pred.mode == "all" and self._tuple_out is False:
+            # Plain-array sublayer replaced everywhere: skip it entirely.
             return pred(x).astype(x.dtype)
         y = self.inner(x, *args, **kwargs)
         is_tuple = isinstance(y, tuple)
@@ -134,10 +146,14 @@ class Tap(nn.Module):
         if pred is not None:
             # Sublayer returns extra outputs (aux loss, cache...): keep them,
             # replace the main output. Quality is measured the same way.
-            new = pred(x).astype(main.dtype)
+            new = pred(x) if pred.mode == "all" else pred.apply(x, main)
+            new = new.astype(main.dtype)
             return (new,) + tuple(y[1:]) if is_tuple else new
-        if ctl.record and name in ctl.stats:
-            ctl.stats[name].add(x, main)
+        if ctl.record:
+            if name in ctl.stats:
+                ctl.stats[name].add(x, main)
+            if name in ctl.dstats and x.ndim == 3 and x.shape[1] > 1:
+                ctl.dstats[name].add(x[:, 1:] - x[:, :-1], main[:, 1:] - main[:, :-1])
         return y
 
 
@@ -193,31 +209,97 @@ def sublayer_flops(tap_name, module, a, seq_len, moe_active_frac):
     return f
 
 
+def module_bytes(module, moe_active_frac):
+    """Bytes of parameters a decode step loads for this sublayer (experts: active share)."""
+    from mlx.utils import tree_flatten
+    total = 0.0
+    for name, arr in tree_flatten(module.parameters()):
+        if not isinstance(arr, mx.array):
+            continue
+        b = float(arr.nbytes)
+        if any(k in name for k in EXPERT_KEYS):
+            b *= moe_active_frac
+        total += b
+    return total
+
+
 # --------------------------------------------------------------- statistics
 
-class Stats:
-    """Running sums for least squares of y on [x, 1] (float64, on CPU)."""
+def _unit_sum(u):
+    norm = mx.sqrt(mx.sum(u * u, axis=1, keepdims=True))
+    return mx.sum(u / mx.maximum(norm, 1e-12), axis=0)
 
-    def __init__(self, d_in, d_out):
+
+class Stats:
+    """Running sums (float64, on CPU) for least squares of y on [x, 1].
+
+    With diagnostics=True it also keeps what the shared-component and rank
+    profiles of x and y need: Y'Y and the sums of unit-normalized rows.
+    """
+
+    def __init__(self, d_in, d_out, diagnostics=True):
         self.n = 0
         self.xtx = np.zeros((d_in + 1, d_in + 1))
         self.xty = np.zeros((d_in + 1, d_out))
         self.yy = 0.0
         self.ysum = np.zeros(d_out)
+        self.diag = diagnostics
+        if diagnostics:
+            self.yty = np.zeros((d_out, d_out))
+            self.ux = np.zeros(d_in)
+            self.uy = np.zeros(d_out)
+
+    @staticmethod
+    def nbytes(d_in, d_out, diagnostics=True):
+        n = 8 * ((d_in + 1) ** 2 + (d_in + 1) * d_out)
+        return n + (8 * d_out ** 2 if diagnostics else 0)
 
     def add(self, x, y):
         # Per-batch products on the GPU in float32, accumulated in float64.
         x = x.reshape(-1, x.shape[-1]).astype(mx.float32)
         y = y.reshape(-1, y.shape[-1]).astype(mx.float32)
         xa = mx.concatenate([x, mx.ones((x.shape[0], 1))], axis=1)
-        xtx, xty = xa.T @ xa, xa.T @ y
-        yy, ysum = mx.sum(y * y), mx.sum(y, axis=0)
-        mx.eval(xtx, xty, yy, ysum)
+        parts = [xa.T @ xa, xa.T @ y, mx.sum(y * y), mx.sum(y, axis=0)]
+        if self.diag:
+            parts += [y.T @ y, _unit_sum(x), _unit_sum(y)]
+        mx.eval(*parts)
         self.n += x.shape[0]
-        self.xtx += np.asarray(xtx, dtype=np.float64)
-        self.xty += np.asarray(xty, dtype=np.float64)
-        self.yy += float(yy.item())
-        self.ysum += np.asarray(ysum, dtype=np.float64)
+        self.xtx += np.asarray(parts[0], dtype=np.float64)
+        self.xty += np.asarray(parts[1], dtype=np.float64)
+        self.yy += float(parts[2].item())
+        self.ysum += np.asarray(parts[3], dtype=np.float64)
+        if self.diag:
+            self.yty += np.asarray(parts[4], dtype=np.float64)
+            self.ux += np.asarray(parts[5], dtype=np.float64)
+            self.uy += np.asarray(parts[6], dtype=np.float64)
+
+
+def _profile(second, total, unit_sum, n):
+    """Shared-component and rank profile of a set of n row vectors.
+
+    second: sum of outer products; total: sum of rows; unit_sum: sum of
+    unit-normalized rows. f = tr(cov) / mean squared norm, the fraction of
+    energy that varies across tokens (SADL's f = tr(Sigma) / (d e)).
+    """
+    mu = total / n
+    energy = float(np.trace(second)) / n
+    cov = second / n - np.outer(mu, mu)
+    ev = np.clip(np.linalg.eigvalsh(cov), 0.0, None)
+    tot = float(ev.sum())
+    if tot > 0:
+        p = ev[ev > 0] / tot
+        erank = float(np.exp(-np.sum(p * np.log(p))))
+    else:
+        erank = 0.0
+    cos = float((unit_sum @ unit_sum - n) / (n * (n - 1))) if n > 1 else float("nan")
+    return {"f": tot / energy if energy > 0 else 0.0, "erank": erank, "mean_cos": cos,
+            "mean_norm": float(np.linalg.norm(mu)), "rms_norm": float(np.sqrt(max(energy, 0.0)))}
+
+
+def diagnostics(st):
+    """Profiles of a sublayer's input and output over all fit tokens."""
+    return {"in": _profile(st.xtx[:-1, :-1], st.xtx[-1, :-1], st.ux, st.n),
+            "out": _profile(st.yty, st.ysum, st.uy, st.n)}
 
 
 def fit_predictors(st, ranks, ridge):
@@ -265,9 +347,17 @@ def fit_predictors(st, ranks, ridge):
 
 
 class LinearPredictor:
-    """prediction = x @ W + b (@ B)."""
+    """prediction = x @ W + b (@ B).
 
-    def __init__(self, A, B):
+    mode "all":   replace the sublayer output at every position (sublayer skipped).
+    mode "odd":   replace it at odd positions; even positions keep the real output.
+    mode "delta": at odd positions, y_t = y_{t-1} (real) + f(x_t - x_{t-1}),
+                  i.e. predict only the change from the previous token's
+                  measured output. f is fitted on consecutive-token differences.
+    """
+
+    def __init__(self, A, B, mode="all"):
+        self.mode = mode
         A = np.asarray(A, dtype=np.float32)
         self.zero = not np.any(A)
         self.W = mx.array(A[:-1])
@@ -280,6 +370,19 @@ class LinearPredictor:
             return mx.zeros(x.shape[:-1] + (out_dim,))
         h = x.astype(mx.float32) @ self.W + self.b
         return h if self.B is None else h @ self.B
+
+    def apply(self, x, y):
+        """Output for modes that need the real sublayer output y (B, T, d)."""
+        T = x.shape[1]
+        yf = y.astype(mx.float32)
+        if self.mode == "odd":
+            m = (mx.arange(T) % 2 == 1)[None, :, None]
+            return mx.where(m, self(x), yf)
+        if self.mode == "delta":
+            p = yf[:, :-1] + self(x[:, 1:] - x[:, :-1])
+            m = (mx.arange(1, T) % 2 == 1)[None, :, None]
+            return mx.concatenate([yf[:, :1], mx.where(m, p, yf[:, 1:])], axis=1)
+        return self(x)
 
 
 def save_predictors(path, fitted):
@@ -350,7 +453,12 @@ def compare(base_lp, lp, x):
     nll = -mx.take_along_axis(s, targets[..., None], axis=-1)[..., 0]
     agree = mx.argmax(b, -1) == mx.argmax(s, -1)
     mx.eval(kl, nll, agree)
-    return np.asarray(kl).ravel(), np.asarray(nll).ravel(), np.asarray(agree).ravel()
+    return np.asarray(kl), np.asarray(nll), np.asarray(agree)  # each (batch, seq_len - 1)
+
+
+def select(a, mode):
+    """Positions scored for a predictor mode: all, or the odd positions it replaced."""
+    return (a if mode == "all" else a[:, 1::2]).ravel()
 
 
 def summarize(kl, nll, agree, base_nll, safe_thr):
@@ -416,6 +524,10 @@ def main():
     ap.add_argument("--eval-text", default=None, help="plain-text file instead of WikiText-103 test")
     ap.add_argument("--base-cache-gb", type=float, default=8.0,
                     help="keep baseline log-probs in memory if they fit in this many GB")
+    ap.add_argument("--stats-gb", type=float, default=12.0,
+                    help="memory for fit statistics; more taps than fit are fitted in extra passes")
+    ap.add_argument("--no-delta", action="store_true", help="skip the anchored delta predictors")
+    ap.add_argument("--delta-rank", type=int, default=64)
     ap.add_argument("--skip-stack", action="store_true")
     ap.add_argument("--resume", action="store_true",
                     help="reuse saved predictors and finished sweep rows in --out")
@@ -444,40 +556,72 @@ def main():
 
     cost = {k: sublayer_flops(k, t.inner, a, args.seq_len, moe_frac) for k, t in all_taps.items()}
     total_flops = sum(cost.values())
+    mbytes = {k: module_bytes(t.inner, moe_frac) for k, t in all_taps.items()}
     lm_head = 2.0 * d * vocab
     log(f"loaded {args.model} via {loader}: {len(taps)}/{len(all_taps)} taps, d={d}, "
         f"vocab={vocab}, moe_active_frac={moe_frac:.4f}")
-    log(f"tapped sublayer FLOPs/token {total_flops / 1e9:.3f} G (+ lm head {lm_head / 1e9:.3f} G)")
+    log(f"tapped sublayer FLOPs/token {total_flops / 1e9:.3f} G (+ lm head {lm_head / 1e9:.3f} G); "
+        f"weights loaded per decode token {sum(mbytes.values()) / 1e9:.2f} GB")
 
     # ---- phase 1: fit
     ranks = [int(r) for r in args.ranks.split(",") if r]
-    fitted = {}
-    todo = [k for k in taps if not (args.resume and (out / "predictors" / f"{k}.npz").exists())]
+    use_delta = not args.no_delta
+    pdir = out / "predictors"
+    diag_path = out / "diagnostics.json"
+    diag = json.load(open(diag_path)) if (args.resume and diag_path.exists()) else {}
+
+    def have(k):
+        ok = (pdir / f"{k}.npz").exists() and k in diag
+        return ok and (not use_delta or (pdir / f"{k}.delta.npz").exists())
+
+    fitted, dfitted = {}, {}
+    todo = [k for k in taps if not (args.resume and have(k))]
     for k in taps:
         if k not in todo:
-            fitted[k] = load_predictors(out / "predictors" / f"{k}.npz")
+            fitted[k] = load_predictors(pdir / f"{k}.npz")
+            if use_delta:
+                dfitted[k] = load_predictors(pdir / f"{k}.delta.npz")
     if todo:
         fit_ids = load_tokens(tok, "validation", args.fit_tokens, args.fit_text)
         fit_batches = make_batches(fit_ids, args.seq_len, args.batch_size)
-        # Stats cost 16 * (d+1)^2 bytes per tap; fit in groups that stay < ~8 GB.
-        per_tap = 16 * (d + 1) ** 2
-        group = max(1, int(8e9 // per_tap))
+        per_tap = Stats.nbytes(d, d, True) + (Stats.nbytes(d, d, False) if use_delta else 0)
+        group = max(1, int(args.stats_gb * 1e9 // per_tap))
+        n_groups = math.ceil(len(todo) / group)
+        log(f"fit statistics {per_tap / 1e6:.0f} MB per tap; {n_groups} pass(es) over the fit text")
         for g in range(0, len(todo), group):
             names = todo[g:g + group]
             ctl.stats = {k: Stats(d, d) for k in names}
+            ctl.dstats = {k: Stats(d, d, diagnostics=False) for k in names} if use_delta else {}
             ctl.record = True
             for j, x in enumerate(fit_batches):
                 mx.eval(logprobs(model, x))
                 if (j + 1) % 8 == 0 or j + 1 == len(fit_batches):
-                    log(f"fit group {g // group + 1}/{math.ceil(len(todo) / group)} "
-                        f"batch {j + 1}/{len(fit_batches)}")
+                    log(f"fit group {g // group + 1}/{n_groups} batch {j + 1}/{len(fit_batches)}")
             ctl.record = False
             for k in names:
                 fitted[k] = fit_predictors(ctl.stats[k], ranks, args.ridge)
-                save_predictors(out / "predictors" / f"{k}.npz", fitted[k])
-            ctl.stats = {}
-        log("predictors fitted")
-    preds = {k: {p: LinearPredictor(A, B) for p, (A, B, _, _) in f.items()} for k, f in fitted.items()}
+                save_predictors(pdir / f"{k}.npz", fitted[k])
+                diag[k] = diagnostics(ctl.stats[k])
+                if use_delta:
+                    dfitted[k] = fit_predictors(ctl.dstats[k], [args.delta_rank], args.ridge)
+                    save_predictors(pdir / f"{k}.delta.npz", dfitted[k])
+            json.dump(diag, open(diag_path, "w"), indent=1)
+            ctl.stats, ctl.dstats = {}, {}
+        log("predictors fitted, diagnostics written")
+
+    def predictor_set(k):
+        """name -> (predictor, n_params, r2 of its fitted target)."""
+        ps = {p: (LinearPredictor(A, B), n, r2) for p, (A, B, n, r2) in fitted[k].items()}
+        if use_delta:
+            A, B, n, r2 = fitted[k]["full"]
+            ps["full@odd"] = (LinearPredictor(A, B, "odd"), n, r2)
+            rename = {"zero": "delta_copy", f"rank{args.delta_rank}": f"delta_rank{args.delta_rank}",
+                      "full": "delta_full"}
+            for src, dst in rename.items():
+                if src in dfitted[k]:
+                    A, B, n, r2 = dfitted[k][src]
+                    ps[f"{dst}@odd"] = (LinearPredictor(A, B, "delta"), n, r2)
+        return ps
 
     # ---- phase 2: one-at-a-time sweep
     eval_ids = load_tokens(tok, "test", args.eval_tokens, args.eval_text)
@@ -485,13 +629,14 @@ def main():
     eval_batches = make_batches(eval_ids, args.seq_len, args.batch_size)
     base = BaseCache(model, eval_batches, vocab, args.base_cache_gb)
     ctl.subs = {}
-    base_nll = np.concatenate([compare(base(i), base(i), x)[1] for i, x in enumerate(eval_batches)])
+    base_nll2d = [compare(base(i), base(i), x)[1] for i, x in enumerate(eval_batches)]
+    base_nll = np.concatenate([a.ravel() for a in base_nll2d])
 
     meta = dict(vars(args), loader=loader, n_taps=len(taps), d=d, vocab=vocab,
                 moe_active_frac=moe_frac, sublayer_flops_total=total_flops,
                 lm_head_flops=lm_head, base_nll=float(base_nll.mean()),
                 eval_tokens_scored=int(base_nll.size),
-                module_flops=cost)
+                module_flops=cost, module_bytes=mbytes, sublayer_bytes_total=sum(mbytes.values()))
     sweep_path = out / "sweep.json"
     tok_path = out / "token_kl.npz"
     rows, token_kl = [], {}
@@ -504,43 +649,51 @@ def main():
     for n_done, k in enumerate(taps, 1):
         if k in done:
             continue
-        for p, pred in preds[k].items():
+        for p, (pred, n_params, r2) in predictor_set(k).items():
             kls, nlls, ags = [], [], []
             for i, x in enumerate(eval_batches):
                 b = base(i)  # before substituting: the baseline must be unmodified
                 ctl.subs = {k: pred}
                 r = compare(b, logprobs(model, x), x)
                 ctl.subs = {}
-                kls.append(r[0]); nlls.append(r[1]); ags.append(r[2])
+                kls.append(select(r[0], pred.mode))
+                nlls.append(select(r[1], pred.mode))
+                ags.append(select(r[2], pred.mode))
             kl = np.concatenate(kls)
-            s = summarize(kl, np.concatenate(nlls), np.concatenate(ags), base_nll, args.safe_kl)
-            n_params, r2 = fitted[k][p][2], fitted[k][p][3]
+            bn = np.concatenate([select(a, pred.mode) for a in base_nll2d])
+            s = summarize(kl, np.concatenate(nlls), np.concatenate(ags), bn, args.safe_kl)
             s.update(module=k, layer=layer_of(k), kind=k.split(".", 1)[1], predictor=p,
-                     module_flops=cost[k], pred_flops=2.0 * n_params, params=n_params, r2_fit=r2)
+                     mode=pred.mode, positions="all" if pred.mode == "all" else "odd",
+                     module_flops=cost[k], pred_flops=2.0 * n_params, params=n_params,
+                     module_bytes=mbytes[k], pred_bytes_fp16=2.0 * n_params,
+                     r2_fit=r2, r2_of="change" if pred.mode == "delta" else "output")
             s["flops_saved"] = cost[k] - s["pred_flops"]
             rows.append(s)
             token_kl[f"{k}|{p}"] = kl.astype(np.float16)
         json.dump({"meta": meta, "sweep": rows}, open(sweep_path, "w"), indent=1)
         np.savez_compressed(tok_path, **token_kl)
-        best = min((r for r in rows if r["module"] == k), key=lambda r: r["kl_mean"])
+        best = min((r for r in rows if r["module"] == k and r["mode"] == "all"), key=lambda r: r["kl_mean"])
         log(f"sweep {n_done}/{len(taps)} {k}: best {best['predictor']} kl={best['kl_mean']:.4f}")
 
     if args.skip_stack:
         log("done (stack skipped)")
         return
 
-    # ---- phase 3: cumulative stacking
+    # ---- phase 3: cumulative stacking (all-position predictors only)
     choice = {}
     for k in taps:
-        ok = [r for r in rows if r["module"] == k and r["kl_mean"] <= args.budget_kl and r["flops_saved"] > 0]
+        ok = [r for r in rows if r["module"] == k and r.get("mode", "all") == "all"
+              and r["kl_mean"] <= args.budget_kl and r["flops_saved"] > 0]
         if ok:
             choice[k] = max(ok, key=lambda r: r["flops_saved"])
     order = sorted(choice, key=lambda k: choice[k]["kl_mean"] / max(choice[k]["flops_saved"], 1.0))
     log(f"stacking {len(order)} sublayers that pass budget_kl={args.budget_kl}")
-    stack_rows, saved, active = [], 0.0, {}
+    stack_rows, saved, saved_b, active = [], 0.0, 0.0, {}
     for step, k in enumerate(order, 1):
-        active[k] = preds[k][choice[k]["predictor"]]
+        A, B, _, _ = fitted[k][choice[k]["predictor"]]
+        active[k] = LinearPredictor(A, B)
         saved += choice[k]["flops_saved"]
+        saved_b += choice[k]["module_bytes"] - choice[k]["pred_bytes_fp16"]
         kls, nlls, ags = [], [], []
         for i, x in enumerate(eval_batches):
             ctl.subs = {}
@@ -548,17 +701,17 @@ def main():
             ctl.subs = dict(active)
             r = compare(b, logprobs(model, x), x)
             ctl.subs = {}
-            kls.append(r[0]); nlls.append(r[1]); ags.append(r[2])
+            kls.append(r[0].ravel()); nlls.append(r[1].ravel()); ags.append(r[2].ravel())
         s = summarize(np.concatenate(kls), np.concatenate(nlls), np.concatenate(ags), base_nll, args.safe_kl)
         s.update(step=step, added=k, predictor=choice[k]["predictor"], single_kl=choice[k]["kl_mean"],
                  frac_sublayer_flops_saved=saved / total_flops,
-                 frac_total_flops_saved=saved / (total_flops + lm_head))
+                 frac_total_flops_saved=saved / (total_flops + lm_head),
+                 frac_sublayer_bytes_saved=saved_b / sum(mbytes.values()))
         stack_rows.append(s)
         json.dump({"meta": meta, "sweep": rows, "stack": stack_rows}, open(sweep_path, "w"), indent=1)
         log(f"stack {step}/{len(order)} +{k}:{s['predictor']} saved={s['frac_sublayer_flops_saved']:.3f} "
             f"kl={s['kl_mean']:.4f} dnll={s['dnll']:+.4f}")
     log("done")
-
 
 if __name__ == "__main__":
     main()

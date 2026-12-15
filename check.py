@@ -107,6 +107,18 @@ def main():
         print(f"[3] zeroing {k}: mean KL {kl.mean():.4f}, top-1 agree {agree.mean():.2f}, "
               f"finite={finite}  {'OK' if finite and kl.mean() > 0 else 'CHECK'}")
 
+    # 4. Anchored delta mode: copying the previous token's output at odd positions.
+    copy = probe.LinearPredictor(np.zeros((d + 1, d)), None, mode="delta")
+    ctl.subs = {first: copy}
+    sub = probe.logprobs(model, ids)
+    ctl.subs = {}
+    kl, _, _ = probe.compare(ref, sub, ids)
+    odd = probe.select(kl, "delta")
+    even_first = float(kl[0, 0])
+    ok4 = bool(np.all(np.isfinite(odd))) and abs(even_first) < 1e-3
+    print(f"[4] delta-copy on {first}: mean KL at odd positions {odd.mean():.4f}, "
+          f"KL at position 0 {even_first:.1e} (must be ~0)  {'OK' if ok4 else 'CHECK'}")
+
     # FLOPs bookkeeping.
     n_exp = probe.cfg(a, "num_experts") or probe.cfg(a, "n_routed_experts") or probe.cfg(a, "num_local_experts")
     k_exp = probe.cfg(a, "num_experts_per_tok")
@@ -126,16 +138,21 @@ def main():
         mx.eval(probe.logprobs(model, x))
     fwd = (time.time() - t) / 3
     per_batch = args.batch_size * args.seq_len
-    n_fit = args.fit_tokens // per_batch
+    per_tap = probe.Stats.nbytes(d, d, True) + probe.Stats.nbytes(d, d, False)
+    stats_gb = per_tap * len(taps) / 1e9
+    passes = max(1, int(np.ceil(stats_gb / 12.0)))
+    n_fit = (args.fit_tokens // per_batch) * passes
     n_eval = max(1, args.eval_tokens // per_batch)
-    sweep = len(taps) * args.n_predictors * n_eval
+    sweep = len(taps) * (args.n_predictors + 4) * n_eval  # + full@odd and 3 delta predictors
     stack = len(taps) * n_eval
     total = (n_fit + sweep + stack) * fwd
     print(f"\nforward pass ({args.batch_size}x{args.seq_len}): {fwd:.2f} s; peak memory so far {peak_mem_gb():.1f} GB")
+    print(f"fit statistics (with delta predictors): {stats_gb:.1f} GB total; "
+          f"{passes} pass(es) over the fit text at the default --stats-gb 12")
     print(f"estimated run: fit {n_fit} + sweep {sweep} + stack <= {stack} forwards "
           f"= ~{total / 3600:.1f} h (fit also adds statistics time)")
-    stats_gb = 16 * (d + 1) ** 2 * len(taps) / 1e9
-    print(f"fit statistics: {stats_gb:.1f} GB total, processed in groups of at most ~8 GB")
+    mb = sum(probe.module_bytes(t.inner, moe_frac) for t in taps.values())
+    print(f"weights loaded per decode token by tapped sublayers: {mb / 1e9:.2f} GB")
 
 
 if __name__ == "__main__":

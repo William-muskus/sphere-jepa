@@ -25,6 +25,21 @@ receives), it fits these predictors of its output:
 | `rank16`, `rank64`, `rank256` | best rank-r linear map (reduced-rank ridge regression) | a few % |
 | `full` | full linear map | about d² MACs |
 
+v1.1 adds, at no extra forward passes unless noted:
+
+- **Shared-component diagnostics** (after SADL, arXiv 2611.21596): for every
+  sublayer input and output, the fraction of energy that varies across
+  tokens (`f`; 1 − f is a component shared by all tokens), effective rank,
+  mean pairwise cosine. Written to `diagnostics.json`.
+- **Anchored delta predictors** (after Counterfactual World Models, arXiv
+  2611.24778): at odd positions, predict only the change from the previous
+  token's measured output (`delta_copy`, `delta_rank64`, `delta_full`),
+  against the from-scratch `full@odd` under the same odd-position
+  substitution. Adds four evaluations per sublayer (about 1.7× sweep time);
+  `--no-delta` turns them off.
+- **Bytes of weights** a decode step loads per sublayer (MoE: active share),
+  reported next to FLOPs.
+
 Then:
 
 1. **sweep**: replace one sublayer at a time, all tokens. Record per-token

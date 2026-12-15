@@ -4,7 +4,9 @@ A transformer that predicts its own computation, so that routine computation
 can be skipped without changing what the model outputs.
 
 Status (2026-12-15): Stage 1 code exists (`probe.py`, `check.py`,
-`report.py`) and has not yet been run on a real model. Everything below
+`report.py`), including the v1.1 items of 5.2. It has been tested end to
+end on a tiny random model (mechanics and statistics checked against
+direct computation) and has not yet been run on a real model. Everything below
 Stage 1 is design. Numbers quoted from papers are the papers' own and have
 not been reproduced here.
 
@@ -175,7 +177,7 @@ replaced by cheap predictors, and at what cost to the output? (H1)
    (the INTACT question: does accurate mean harmless?); per-token analysis
    (are the easy tokens the same across sublayers?) with decoded examples.
 
-### 5.2 To add before the Mac run (v1.1)
+### 5.2 v1.1 additions (implemented)
 
 1. **Shared-component diagnostic (SADL).** For every sublayer input and
    output: f, effective rank, mean pairwise cosine across tokens, and the
