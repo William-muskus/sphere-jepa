@@ -1,5 +1,7 @@
 # selfpred: which operations inside a transformer are cheap to predict?
 
+Full design, stages and sources: [DESIGN.md](DESIGN.md).
+
 ## Hypothesis
 
 Predicting the next token is expensive, but many of the intermediate results
