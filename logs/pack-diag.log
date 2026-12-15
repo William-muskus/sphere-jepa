@@ -1,0 +1,22 @@
+Fetching 17 files:   0%|          | 0/17 [00:00<?, ?it/s]Fetching 17 files: 100%|██████████| 17/17 [00:00<00:00, 4477.44it/s]
+loaded via mlx_vlm
+
+===== check.py-style B=1: ids (1, 256), start_layer=20
+prepare (P=1 parity): True | norm: Qwen4ExpGatedResidual | all_captured: True
+h entering layer 20 : array(1, 256, 8192):mlx.core.bfloat16
+  layer 20 args=tuple[array(1, 256):mlx.core.int32] kwargs={mask=NoneType, cache=NoneType, position_ids=array(1, 256):mlx.core.int32}
+  layer 21 args=tuple[array(1, 256):mlx.core.int32] kwargs={mask=NoneType, cache=NoneType, position_ids=array(1, 256):mlx.core.int32}
+P=1 max|dlogit| = 0.000e+00
+P=2 out (2, 256, 248320) max|dlogit| per lane: 2.242e+00, 2.242e+00  -> FAIL (threshold 1e-3)
+P=4 out (4, 256, 248320) max|dlogit| per lane: 5.548e+00, 5.548e+00, 5.548e+00, 5.548e+00  -> FAIL (threshold 1e-3)
+prepare_pack() returns: False
+
+===== probe.py-style B=4x512: ids (4, 512), start_layer=20
+prepare (P=1 parity): True | norm: Qwen4ExpGatedResidual | all_captured: True
+h entering layer 20 : array(4, 512, 8192):mlx.core.bfloat16
+  layer 20 args=tuple[array(4, 512):mlx.core.int32] kwargs={mask=NoneType, cache=NoneType, position_ids=array(4, 512):mlx.core.int32}
+  layer 21 args=tuple[array(4, 512):mlx.core.int32] kwargs={mask=NoneType, cache=NoneType, position_ids=array(4, 512):mlx.core.int32}
+P=1 max|dlogit| = 0.000e+00
+P=2 out (8, 512, 248320) max|dlogit| per lane: 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00, 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00  -> FAIL (threshold 1e-3)
+P=4 out (16, 512, 248320) max|dlogit| per lane: 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00, 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00, 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00, 4.344e+00, 4.812e+00, 3.484e+00, 2.271e+00  -> FAIL (threshold 1e-3)
+prepare_pack() returns: False

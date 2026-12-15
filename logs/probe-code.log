@@ -1,0 +1,108 @@
+Fetching 17 files:   0%|          | 0/17 [00:00<?, ?it/s]Fetching 17 files: 100%|██████████| 17/17 [00:00<00:00, 4532.08it/s]
+[   0.0 min] loaded mlx-community/Qwen4-35B-A3B-4bit via mlx_vlm: 80/80 taps (40 stateless, 40 stateful), 0 pre-norm taps, d=2048, vocab=248320, moe_active_frac=0.0312
+[   0.0 min] tapped FLOPs/tok 4.690 G (stateless 2.055 G, lm_head 1.017 G); decode weights 1.34 GB (stateless 0.61 GB, per-tok skippable 0.89 GB)
+Generating train split:   0%|          | 0/251820 [00:00<?, ? examples/s]Generating train split:  19%|█▊        | 47000/251820 [00:00<00:00, 460986.90 examples/s]Generating train split:  44%|████▍     | 112000/251820 [00:00<00:00, 566508.74 examples/s]Generating train split:  69%|██████▉   | 174910/251820 [00:00<00:00, 591328.86 examples/s]Generating train split:  96%|█████████▌| 241910/251820 [00:00<00:00, 620249.72 examples/s]Generating train split: 100%|██████████| 251820/251820 [00:00<00:00, 600240.18 examples/s]
+Generating validation split:   0%|          | 0/13914 [00:00<?, ? examples/s]Generating validation split: 100%|██████████| 13914/13914 [00:00<00:00, 611575.02 examples/s]
+Generating test split:   0%|          | 0/14918 [00:00<?, ? examples/s]Generating test split: 100%|██████████| 14918/14918 [00:00<00:00, 612722.68 examples/s]
+[   0.2 min] fit statistics 168 MB per tap; 2 pass(es) over 64 batches (lm_head skipped=True, flush_every=8, gpu_chunk=8)
+[   0.3 min] fit group 1/2 batch 8/64
+[   0.4 min] fit group 1/2 batch 16/64
+[   0.6 min] fit group 1/2 batch 24/64
+[   0.7 min] fit group 1/2 batch 32/64
+[   0.8 min] fit group 1/2 batch 40/64
+[   0.9 min] fit group 1/2 batch 48/64
+[   1.0 min] fit group 1/2 batch 56/64
+[   1.2 min] fit group 1/2 batch 64/64
+[   7.2 min] fit group 2/2 batch 8/64
+[   7.3 min] fit group 2/2 batch 16/64
+[   7.4 min] fit group 2/2 batch 24/64
+[   7.5 min] fit group 2/2 batch 32/64
+[   7.6 min] fit group 2/2 batch 40/64
+[   7.7 min] fit group 2/2 batch 48/64
+[   7.8 min] fit group 2/2 batch 56/64
+[   7.9 min] fit group 2/2 batch 64/64
+[   8.6 min] predictors fitted, diagnostics and pre-norm channel_rms written
+[   8.7 min] BaseCache=w_bar_f32 (121x compact), suffix_runner=single-pass+pack, sweep_pack=16, screen_tokens=0
+[   9.2 min] sweep 1/80 L000.linear_attn [stateful] [suffix]: best full_scaled kl=0.8695
+[   9.7 min] sweep 2/80 L000.mlp_routed [stateless] [suffix]: best full kl=0.2436
+[  10.2 min] sweep 3/80 L001.linear_attn [stateful] [suffix]: best full kl=0.4512
+[  10.6 min] sweep 4/80 L001.mlp_routed [stateless] [suffix]: best full kl=0.1389
+[  11.1 min] sweep 5/80 L002.linear_attn [stateful] [suffix]: best full_scaled kl=0.2312
+[  11.5 min] sweep 6/80 L002.mlp_routed [stateless] [suffix]: best full kl=0.1337
+[  11.9 min] sweep 7/80 L003.mlp_routed [stateless] [suffix]: best full kl=0.1355
+[  12.3 min] sweep 8/80 L003.self_attn [stateful] [suffix]: best full_scaled kl=0.1126
+[  12.8 min] sweep 9/80 L004.linear_attn [stateful] [suffix]: best procrustes kl=0.4690
+[  13.2 min] sweep 10/80 L004.mlp_routed [stateless] [suffix]: best full kl=0.1620
+[  13.6 min] sweep 11/80 L005.linear_attn [stateful] [suffix]: best rank256 kl=0.1517
+[  14.0 min] sweep 12/80 L005.mlp_routed [stateless] [suffix]: best rank256 kl=0.1329
+[  14.4 min] sweep 13/80 L006.linear_attn [stateful] [suffix]: best full kl=0.1526
+[  14.8 min] sweep 14/80 L006.mlp_routed [stateless] [suffix]: best zero kl=0.1353
+[  15.2 min] sweep 15/80 L007.mlp_routed [stateless] [suffix]: best zero kl=0.1234
+[  15.5 min] sweep 16/80 L007.self_attn [stateful] [suffix]: best rank256 kl=0.0793
+[  15.9 min] sweep 17/80 L008.linear_attn [stateful] [suffix]: best full kl=0.0736
+[  16.3 min] sweep 18/80 L008.mlp_routed [stateless] [suffix]: best rank16 kl=0.1035
+[  16.7 min] sweep 19/80 L009.linear_attn [stateful] [suffix]: best rank256 kl=0.0770
+[  17.0 min] sweep 20/80 L009.mlp_routed [stateless] [suffix]: best rank256 kl=0.0837
+[  17.4 min] sweep 21/80 L010.linear_attn [stateful] [suffix]: best full kl=0.0715
+[  17.7 min] sweep 22/80 L010.mlp_routed [stateless] [suffix]: best rank256 kl=0.1013
+[  18.1 min] sweep 23/80 L011.mlp_routed [stateless] [suffix]: best rank64 kl=0.0868
+[  18.4 min] sweep 24/80 L011.self_attn [stateful] [suffix]: best full kl=0.0743
+[  18.7 min] sweep 25/80 L012.linear_attn [stateful] [suffix]: best full kl=0.0789
+[  19.1 min] sweep 26/80 L012.mlp_routed [stateless] [suffix]: best full kl=0.0994
+[  19.4 min] sweep 27/80 L013.linear_attn [stateful] [suffix]: best full kl=0.0832
+[  19.7 min] sweep 28/80 L013.mlp_routed [stateless] [suffix]: best rank256 kl=0.1221
+[  20.0 min] sweep 29/80 L014.linear_attn [stateful] [suffix]: best rank256 kl=0.1100
+[  20.3 min] sweep 30/80 L014.mlp_routed [stateless] [suffix]: best full kl=0.2623
+[  20.6 min] sweep 31/80 L015.mlp_routed [stateless] [suffix]: best zero kl=0.1439
+[  20.9 min] sweep 32/80 L015.self_attn [stateful] [suffix]: best full kl=0.0774
+[  21.2 min] sweep 33/80 L016.linear_attn [stateful] [suffix]: best rank256 kl=0.0972
+[  21.5 min] sweep 34/80 L016.mlp_routed [stateless] [suffix]: best rank256 kl=0.1157
+[  21.8 min] sweep 35/80 L017.linear_attn [stateful] [suffix]: best full_scaled kl=0.1001
+[  22.1 min] sweep 36/80 L017.mlp_routed [stateless] [suffix]: best full kl=0.1081
+[  22.3 min] sweep 37/80 L018.linear_attn [stateful] [suffix]: best full kl=0.0890
+[  22.6 min] sweep 38/80 L018.mlp_routed [stateless] [suffix]: best full kl=0.1513
+[  22.9 min] sweep 39/80 L019.mlp_routed [stateless] [suffix]: best zero kl=0.1828
+[  23.1 min] sweep 40/80 L019.self_attn [stateful] [suffix]: best rank256 kl=0.2076
+[  23.4 min] sweep 41/80 L020.linear_attn [stateful] [suffix]: best rank64 kl=0.1000
+[  23.6 min] sweep 42/80 L020.mlp_routed [stateless] [suffix]: best zero kl=0.1390
+[  23.8 min] sweep 43/80 L021.linear_attn [stateful] [suffix]: best full kl=0.0574
+[  24.1 min] sweep 44/80 L021.mlp_routed [stateless] [suffix]: best rank256 kl=0.1315
+[  24.3 min] sweep 45/80 L022.linear_attn [stateful] [suffix]: best full kl=0.0938
+[  24.5 min] sweep 46/80 L022.mlp_routed [stateless] [suffix]: best rank256 kl=0.1045
+[  24.8 min] sweep 47/80 L023.mlp_routed [stateless] [suffix]: best full kl=0.0975
+[  25.0 min] sweep 48/80 L023.self_attn [stateful] [suffix]: best full kl=0.0728
+[  25.2 min] sweep 49/80 L024.linear_attn [stateful] [suffix]: best rank256 kl=0.3189
+[  25.4 min] sweep 50/80 L024.mlp_routed [stateless] [suffix]: best zero kl=0.2056
+[  25.6 min] sweep 51/80 L025.linear_attn [stateful] [suffix]: best full_scaled kl=0.0590
+[  25.8 min] sweep 52/80 L025.mlp_routed [stateless] [suffix]: best mean kl=0.1311
+[  26.0 min] sweep 53/80 L026.linear_attn [stateful] [suffix]: best full kl=0.0864
+[  26.1 min] sweep 54/80 L026.mlp_routed [stateless] [suffix]: best full kl=0.1347
+[  26.3 min] sweep 55/80 L027.mlp_routed [stateless] [suffix]: best zero kl=0.1634
+[  26.5 min] sweep 56/80 L027.self_attn [stateful] [suffix]: best full kl=0.0369
+[  26.7 min] sweep 57/80 L028.linear_attn [stateful] [suffix]: best rank64 kl=0.1035
+[  26.8 min] sweep 58/80 L028.mlp_routed [stateless] [suffix]: best proc16 kl=0.1911
+[  27.0 min] sweep 59/80 L029.linear_attn [stateful] [suffix]: best full kl=0.0713
+[  27.1 min] sweep 60/80 L029.mlp_routed [stateless] [suffix]: best mean kl=0.2152
+[  27.3 min] sweep 61/80 L030.linear_attn [stateful] [suffix]: best full kl=0.0339
+[  27.4 min] sweep 62/80 L030.mlp_routed [stateless] [suffix]: best mean kl=0.1599
+[  27.5 min] sweep 63/80 L031.mlp_routed [stateless] [suffix]: best mean kl=0.1461
+[  27.7 min] sweep 64/80 L031.self_attn [stateful] [suffix]: best rank256 kl=0.0731
+[  27.8 min] sweep 65/80 L032.linear_attn [stateful] [suffix]: best rank256 kl=0.1236
+[  27.9 min] sweep 66/80 L032.mlp_routed [stateless] [suffix]: best zero kl=0.1094
+[  28.0 min] sweep 67/80 L033.linear_attn [stateful] [suffix]: best full kl=0.0877
+[  28.1 min] sweep 68/80 L033.mlp_routed [stateless] [suffix]: best zero kl=0.1387
+[  28.2 min] sweep 69/80 L034.linear_attn [stateful] [suffix]: best rank256 kl=0.0570
+[  28.3 min] sweep 70/80 L034.mlp_routed [stateless] [suffix]: best mean kl=0.1058
+[  28.4 min] sweep 71/80 L035.mlp_routed [stateless] [suffix]: best rank16 kl=0.1021
+[  28.5 min] sweep 72/80 L035.self_attn [stateful] [suffix]: best mean kl=0.0878
+[  28.6 min] sweep 73/80 L036.linear_attn [stateful] [suffix]: best full kl=0.0733
+[  28.7 min] sweep 74/80 L036.mlp_routed [stateless] [suffix]: best zero kl=0.1569
+[  28.8 min] sweep 75/80 L037.linear_attn [stateful] [suffix]: best full_scaled kl=0.0797
+[  28.8 min] sweep 76/80 L037.mlp_routed [stateless] [suffix]: best mean kl=0.1543
+[  28.9 min] sweep 77/80 L038.linear_attn [stateful] [suffix]: best full kl=0.1117
+[  28.9 min] sweep 78/80 L038.mlp_routed [stateless] [suffix]: best zero kl=0.1232
+[  29.0 min] sweep 79/80 L039.mlp_routed [stateless] [suffix]: best zero kl=0.2178
+[  29.1 min] sweep 80/80 L039.self_attn [stateful] [suffix]: best full kl=0.2134
+[  29.1 min] stack[all] 0 sublayers pass budget_kl=0.01 (metric=bytes)
+[  29.1 min] stack[stateless] 0 sublayers pass budget_kl=0.01 (metric=bytes)
+[  29.1 min] done
