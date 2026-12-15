@@ -1,4 +1,4 @@
-"""Turn a probe.py run into report.md plus figures.
+"""Turn a probe.py run into report.md plus figures (v1.2).
 
     python report.py results/qwen4 [--model <same model, to decode tokens>]
 """
@@ -14,6 +14,92 @@ def fmt(x, n=4):
     return f"{x:.{n}f}"
 
 
+def _rankdata(a):
+    """Average-rank assignment with exact tie handling (no scipy required)."""
+    a = np.asarray(a, dtype=np.float64)
+    n = a.size
+    if n == 0:
+        return np.array([], dtype=np.float64)
+    order = np.argsort(a, kind="mergesort")
+    sa = a[order]
+    ranks = np.empty(n, dtype=np.float64)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and sa[j] == sa[i]:
+            j += 1
+        avg = 0.5 * (i + j - 1)
+        ranks[order[i:j]] = avg
+        i = j
+    return ranks
+
+
+def _spearman(x, y):
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if x.size < 2 or np.all(x == x[0]) or np.all(y == y[0]):
+        return float("nan")
+    rx, ry = _rankdata(x), _rankdata(y)
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def _spearman_matrix(M):
+    """Row-wise tie-aware Spearman correlation matrix for (m, n) array M."""
+    m = M.shape[0]
+    if m < 2:
+        return np.full((m, m), np.nan)
+    R = np.stack([_rankdata(M[i]) for i in range(m)], axis=0)
+    stds = R.std(axis=1)
+    valid = stds > 0
+    C = np.full((m, m), np.nan)
+    if valid.sum() >= 2:
+        sub = np.corrcoef(R[valid])
+        idx = np.where(valid)[0]
+        C[np.ix_(idx, idx)] = sub
+    return C
+
+
+def _headline_block(w, stack, title, denom_label="sublayer", stateless_mode=False):
+    w(f"### {title}\n")
+    if not stack:
+        w("- no qualifying stack entries\n")
+        return
+    metric_key = "frac_sublayer_bytes_saved" if "frac_sublayer_bytes_saved" in stack[0] else "frac_sublayer_flops_saved"
+
+    def best_under(key, lim):
+        ok = [s for s in stack if s[key] <= lim]
+        return max(ok, key=lambda s: s[metric_key]) if ok else None
+
+    for key, lim, label in (
+        ("kl_mean", 0.01, "mean KL <= 0.01"),
+        ("kl_mean", 0.05, "mean KL <= 0.05"),
+        ("dnll", 0.01, "NLL increase <= 0.01 nats"),
+        ("dnll", 0.05, "NLL increase <= 0.05 nats"),
+    ):
+        b = best_under(key, lim)
+        if b:
+            bytes_part = (f", {100 * b['frac_sublayer_bytes_saved']:.1f}% of all sublayer weight bytes"
+                          if "frac_sublayer_bytes_saved" in b else "")
+            st_part = ""
+            if stateless_mode and b.get("frac_stateless_bytes_saved") is not None:
+                st_part = (f" (**{100 * b['frac_stateless_bytes_saved']:.1f}%** of stateless bytes, "
+                           f"{100 * b['frac_stateless_flops_saved']:.1f}% of stateless FLOPs)")
+            w(f"- {label}: {b['step']} sublayers replaced{st_part}, "
+              f"{100 * b['frac_sublayer_flops_saved']:.1f}% of {denom_label} FLOPs "
+              f"({100 * b['frac_total_flops_saved']:.1f}% incl. LM head){bytes_part}, "
+              f"top-1 agreement {100 * b['top1_agree']:.1f}%")
+        else:
+            w(f"- {label}: no stack prefix qualifies")
+    last = stack[-1]
+    n_st = sum(1 for s in stack if s.get("stateful", False))
+    mix = f" ({last['step'] - n_st} stateless, {n_st} stateful)" if not stateless_mode else ""
+    w(f"- all {last['step']} qualifying sublayers{mix}: "
+      f"{100 * last['frac_sublayer_flops_saved']:.1f}% FLOPs"
+      + (f" / {100 * last['frac_sublayer_bytes_saved']:.1f}% bytes" if "frac_sublayer_bytes_saved" in last else "")
+      + f" saved, mean KL {fmt(last['kl_mean'])}, NLL {last['dnll']:+.4f}, "
+      f"top-1 agreement {100 * last['top1_agree']:.1f}%\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run", help="the --out directory of probe.py")
@@ -27,20 +113,32 @@ def main():
     import matplotlib.pyplot as plt
 
     run = Path(args.run)
-    data = json.load(open(run / "sweep.json"))
-    meta, all_rows, stack = data["meta"], data["sweep"], data.get("stack", [])
-    # Main analyses use predictors that replace every position; the odd-position
-    # rows (anchored delta comparison) get their own section.
+    with open(run / "sweep.json") as f:
+        data = json.load(f)
+    meta = data["meta"]
+    all_rows = data["sweep"]
+    stack_all = data.get("stack", [])
+    stack_stateless = data.get("stack_stateless", [])
     rows = [r for r in all_rows if r.get("mode", "all") == "all"]
     odd_rows = [r for r in all_rows if r.get("mode", "all") != "all"]
-    diag = json.load(open(run / "diagnostics.json")) if (run / "diagnostics.json").exists() else {}
-    tok_kl = dict(np.load(run / "token_kl.npz")) if (run / "token_kl.npz").exists() else {}
+
+    diag_path = run / "diagnostics.json"
+    diag = json.load(open(diag_path)) if diag_path.exists() else {}
+    tok_path = run / "token_kl.npz"
+    tok_kl = dict(np.load(tok_path)) if tok_path.exists() else {}
+    if not tok_kl and (run / "token_kl").is_dir():
+        for shard in sorted((run / "token_kl").glob("*.npz")):
+            tok_kl.update(dict(np.load(shard)))
+
     figs = run / "figures"
     figs.mkdir(exist_ok=True)
     md = []
     w = md.append
 
     kinds = sorted({r["kind"] for r in rows})
+    kind_state = {}
+    for r in rows:
+        kind_state.setdefault(r["kind"], r.get("state_kind", "stateful" if r.get("stateful") else "stateless"))
     preds = []
     for r in rows:
         if r["predictor"] not in preds:
@@ -49,244 +147,353 @@ def main():
     budget, safe = meta["budget_kl"], meta["safe_kl"]
 
     w(f"# Sublayer predictability: {meta['model']}\n")
+    w(f"- dataset / text: `{meta.get('dataset', 'wikitext')}`"
+      + (f" (fit={meta['fit_text']})" if meta.get("fit_text") else "")
+      + (f" (eval={meta['eval_text']})" if meta.get("eval_text") else ""))
     w(f"- eval tokens scored: {meta['eval_tokens_scored']}, baseline NLL {fmt(meta['base_nll'])} nats/token")
-    w(f"- tapped sublayers: {meta['n_taps']} ({', '.join(kinds)}), hidden size {meta['d']}, "
-      f"MoE active fraction {meta['moe_active_frac']:.4f}")
-    w(f"- sublayer FLOPs/token {meta['sublayer_flops_total'] / 1e9:.2f} G, LM head {meta['lm_head_flops'] / 1e9:.2f} G")
+    subset_note = (f" (subset of {meta['n_all_taps']} total)"
+                   if meta.get("n_all_taps") and meta["n_all_taps"] != meta["n_taps"] else "")
+    kinds_str = ", ".join(f"{k}[{kind_state.get(k, '?')}]" for k in kinds)
+    w(f"- tapped sublayers: {meta['n_taps']}{subset_note} "
+      f"({meta.get('n_stateless', '?')} stateless, {meta.get('n_stateful', '?')} stateful; "
+      f"kinds: {kinds_str}), "
+      f"hidden size {meta['d']}, MoE active fraction {meta['moe_active_frac']:.4f}")
+    w(f"- sublayer FLOPs/token: {meta['sublayer_flops_total'] / 1e9:.2f} G "
+      + (f"(stateless {meta['stateless_flops_total'] / 1e9:.2f} G), " if "stateless_flops_total" in meta else "")
+      + f"LM head {meta['lm_head_flops'] / 1e9:.2f} G")
     if "sublayer_bytes_total" in meta:
-        w(f"- weights loaded per decode token by tapped sublayers: {meta['sublayer_bytes_total'] / 1e9:.2f} GB")
-    w(f"- single-substitution budget: mean KL <= {budget}; a token counts as unaffected below KL {safe}\n")
+        sb_str = (f" (stateless {meta['stateless_bytes_total'] / 1e9:.2f} GB)"
+                  if "stateless_bytes_total" in meta else "")
+        w(f"- decode weight bytes loaded per token by tapped sublayers: "
+          f"{meta['sublayer_bytes_total'] / 1e9:.2f} GB{sb_str}")
+    w(f"- single-substitution budget: mean KL <= {budget} (stack metric: `{meta.get('stack_metric', 'flops')}`); "
+      f"unaffected token threshold KL < {safe}\n")
 
-    # ---- headline from the stack
+    # ---- headline from dual stacks
     w("## Headline\n")
-    if stack:
-        def best_under(key, lim):
-            ok = [s for s in stack if s[key] <= lim]
-            return max(ok, key=lambda s: s["frac_sublayer_flops_saved"]) if ok else None
-        for key, lim, label in (("kl_mean", 0.01, "mean KL <= 0.01"), ("kl_mean", 0.05, "mean KL <= 0.05"),
-                                ("dnll", 0.01, "NLL increase <= 0.01 nats"), ("dnll", 0.05, "NLL increase <= 0.05 nats")):
-            b = best_under(key, lim)
-            if b:
-                bytes_part = (f", {100 * b['frac_sublayer_bytes_saved']:.1f}% of sublayer weight bytes"
-                              if "frac_sublayer_bytes_saved" in b else "")
-                w(f"- {label}: {b['step']} sublayers replaced, {100 * b['frac_sublayer_flops_saved']:.1f}% of sublayer "
-                  f"FLOPs saved ({100 * b['frac_total_flops_saved']:.1f}% incl. LM head){bytes_part}, top-1 agreement "
-                  f"{100 * b['top1_agree']:.1f}%")
-            else:
-                w(f"- {label}: no stack prefix qualifies")
-        last = stack[-1]
-        w(f"- all {last['step']} qualifying sublayers replaced: {100 * last['frac_sublayer_flops_saved']:.1f}% saved, "
-          f"mean KL {fmt(last['kl_mean'])}, NLL {last['dnll']:+.4f}, top-1 agreement {100 * last['top1_agree']:.1f}%\n")
+    if stack_stateless or stack_all:
+        if stack_stateless:
+            _headline_block(w, stack_stateless,
+                            "Stateless sublayers only (MoE / routed experts / MLP — clean per-token skip target)",
+                            stateless_mode=True)
+        _headline_block(w, stack_all,
+                        "All sublayers (valid for permanent static full-layer drop)",
+                        stateless_mode=False)
     else:
         w("- no stack phase in this run\n")
 
-    # ---- per kind x predictor
+    # ---- one sublayer at a time
     w("## One sublayer at a time\n")
-    w("Median over layers of mean KL, and how many layers pass the budget.\n")
-    w("| kind | " + " | ".join(preds) + " |")
-    w("|---|" + "---|" * len(preds))
+    w("Median over layers of mean KL, and how many layers pass the budget. "
+      "Stateful sublayers (`kv_cache`, `recurrent`) can only be replaced whole in static drop (`mode=all`); "
+      "`MB/tok (per-tok)` lists the honest per-token skippable weight bytes (retaining KV writes / recurrent state).\n")
+    w("| kind | state | MB static | MB per-tok | " + " | ".join(preds) + " |")
+    w("|---|---|---|---|" + "---|" * len(preds))
     for kind in kinds:
+        ksel = [r for r in rows if r["kind"] == kind]
+        mb_stat = np.median([r.get("module_bytes", 0.0) for r in ksel]) / 1e6 if ksel else 0.0
+        mb_sk = np.median([r.get("skippable_bytes_per_tok", r.get("module_bytes", 0.0)) for r in ksel]) / 1e6 if ksel else 0.0
         cells = []
         for p in preds:
-            sel = [r for r in rows if r["kind"] == kind and r["predictor"] == p]
+            sel = [r for r in ksel if r["predictor"] == p]
             if not sel:
                 cells.append("")
                 continue
             kl = np.median([r["kl_mean"] for r in sel])
             npass = sum(r["kl_mean"] <= budget for r in sel)
             cells.append(f"{kl:.3g} ({npass}/{len(sel)})")
-        w(f"| {kind} | " + " | ".join(cells) + " |")
+        w(f"| {kind} | {kind_state[kind]} | {mb_stat:.2f} | {mb_sk:.2f} | " + " | ".join(cells) + " |")
     w("")
-    cost_row = {p: np.median([r["pred_flops"] / r["module_flops"] for r in rows if r["predictor"] == p]) for p in preds}
-    w("Predictor cost as a fraction of the sublayer it replaces (median): " +
-      ", ".join(f"{p} {100 * c:.1f}%" for p, c in cost_row.items()) + "\n")
+    cost_parts = []
+    for p in preds:
+        ratios = [r["pred_flops"] / r["module_flops"] for r in rows
+                  if r["predictor"] == p and r.get("module_flops", 0.0) > 0]
+        if ratios:
+            cost_parts.append(f"{p} {100 * np.median(ratios):.1f}%")
+    if cost_parts:
+        w("Predictor FLOP cost as a fraction of the sublayer it replaces (median): " + ", ".join(cost_parts) + "\n")
 
     # heatmaps
-    fig, axes = plt.subplots(1, len(kinds), figsize=(4 * len(kinds), max(4, len(layers) * 0.12)), squeeze=False)
-    for ax, kind in zip(axes[0], kinds):
-        M = np.full((len(layers), len(preds)), np.nan)
-        for r in rows:
-            if r["kind"] == kind:
-                M[layers.index(r["layer"]), preds.index(r["predictor"])] = np.log10(max(r["kl_mean"], 1e-6))
-        im = ax.imshow(M, aspect="auto", cmap="viridis_r", vmin=-4, vmax=1)
-        ax.set_xticks(range(len(preds)), preds, rotation=45)
-        ax.set_yticks(range(0, len(layers), max(1, len(layers) // 12)),
-                      [layers[i] for i in range(0, len(layers), max(1, len(layers) // 12))])
-        ax.set_title(kind)
-        ax.set_ylabel("layer")
-    fig.colorbar(im, ax=axes[0].tolist(), label="log10 mean KL (lower = safer to replace)")
-    fig.savefig(figs / "kl_heatmap.png", dpi=130, bbox_inches="tight")
-    w("![KL by layer and predictor](figures/kl_heatmap.png)\n")
+    if kinds and layers and preds:
+        fig, axes = plt.subplots(1, len(kinds), figsize=(4 * len(kinds), max(4, len(layers) * 0.14)), squeeze=False)
+        im = None
+        for ax, kind in zip(axes[0], kinds):
+            M = np.full((len(layers), len(preds)), np.nan)
+            for r in rows:
+                if r["kind"] == kind:
+                    M[layers.index(r["layer"]), preds.index(r["predictor"])] = np.log10(max(r["kl_mean"], 1e-6))
+            im = ax.imshow(M, aspect="auto", cmap="viridis_r", vmin=-4, vmax=1)
+            ax.set_xticks(range(len(preds)), preds, rotation=45)
+            step_y = max(1, len(layers) // 12)
+            ax.set_yticks(range(0, len(layers), step_y), [layers[i] for i in range(0, len(layers), step_y)])
+            ax.set_title(f"{kind} ({kind_state[kind]})")
+            ax.set_ylabel("layer")
+        if im is not None:
+            fig.colorbar(im, ax=axes[0].tolist(), label="log10 mean KL (lower = safer to replace)")
+        fig.savefig(figs / "kl_heatmap.png", dpi=130, bbox_inches="tight")
+        plt.close(fig)
+        w("![KL by layer and predictor](figures/kl_heatmap.png)\n")
 
     # value-predictability vs harmlessness
-    fig, ax = plt.subplots(figsize=(6, 4.5))
-    for kind in kinds:
-        sel = [r for r in rows if r["kind"] == kind and r["predictor"] not in ("zero",)]
-        ax.scatter([r["r2_fit"] for r in sel], [max(r["kl_mean"], 1e-6) for r in sel], s=8, label=kind, alpha=0.6)
-    ax.set_yscale("log")
-    ax.set_xlabel("R² of predicted sublayer output (fit set)")
-    ax.set_ylabel("mean KL when substituted (eval set)")
-    ax.axhline(budget, ls="--", lw=0.8, c="grey")
-    ax.legend()
-    fig.savefig(figs / "r2_vs_kl.png", dpi=130, bbox_inches="tight")
-    r2s = np.array([r["r2_fit"] for r in rows if r["predictor"] != "zero"])
-    kls = np.array([np.log(max(r["kl_mean"], 1e-6)) for r in rows if r["predictor"] != "zero"])
-    rho = np.corrcoef(np.argsort(np.argsort(r2s)), np.argsort(np.argsort(kls)))[0, 1]
-    w("## Does an accurate prediction mean a harmless one?\n")
-    w(f"Spearman correlation between predictor R² and substitution KL: {rho:+.2f} "
-      "(strongly negative = accuracy tells you harmlessness; weak = the two come apart).\n")
-    w("![R2 vs KL](figures/r2_vs_kl.png)\n")
+    nz_rows = [r for r in rows if r["predictor"] != "zero"]
+    if nz_rows:
+        fig, ax = plt.subplots(figsize=(6, 4.5))
+        for kind in kinds:
+            sel = [r for r in nz_rows if r["kind"] == kind]
+            if sel:
+                ax.scatter([r["r2_fit"] for r in sel], [max(r["kl_mean"], 1e-6) for r in sel],
+                           s=10, label=f"{kind} ({kind_state[kind]})", alpha=0.6)
+        ax.set_yscale("log")
+        ax.set_xlabel("R² of predicted sublayer output (fit set)")
+        ax.set_ylabel("mean KL when substituted (eval set)")
+        ax.axhline(budget, ls="--", lw=0.8, c="grey")
+        ax.legend(fontsize=8)
+        fig.savefig(figs / "r2_vs_kl.png", dpi=130, bbox_inches="tight")
+        plt.close(fig)
+        rho = _spearman([r["r2_fit"] for r in nz_rows], [np.log(max(r["kl_mean"], 1e-6)) for r in nz_rows])
+        w("## Does an accurate prediction mean a harmless one?\n")
+        w(f"Tie-aware Spearman correlation between predictor R² and substitution KL: {rho:+.2f} "
+          "(strongly negative = accuracy tracks harmlessness; weak = INTACT regime where KL training is needed).\n")
+        w("![R2 vs KL](figures/r2_vs_kl.png)\n")
 
     # per-layer best
     w("## Cheapest passing predictor per sublayer\n")
-    w("| sublayer | predictor | mean KL | tokens unaffected | FLOPs saved | R² |")
-    w("|---|---|---|---|---|---|")
+    w("| sublayer | state | predictor | mean KL | tokens unaffected | bytes saved | FLOPs saved | R² |")
+    w("|---|---|---|---|---|---|---|---|")
     choice = {}
+    stack_metric = meta.get("stack_metric", "bytes")
     for k in sorted({r["module"] for r in rows}):
-        ok = [r for r in rows if r["module"] == k and r["kl_mean"] <= budget and r["flops_saved"] > 0]
+        mod_rows = [r for r in rows if r["module"] == k]
+        sk = mod_rows[0].get("state_kind", "stateless")
+        ok = [r for r in mod_rows if r["kl_mean"] <= budget and r["flops_saved"] > 0
+              and (stack_metric != "bytes" or r.get("bytes_saved", 1.0) > 0)]
         if ok:
-            b = max(ok, key=lambda r: r["flops_saved"])
+            key_fn = (lambda r: r.get("bytes_saved", r["flops_saved"])) if stack_metric == "bytes" else (lambda r: r["flops_saved"])
+            b = max(ok, key=key_fn)
             choice[k] = b["predictor"]
-            w(f"| {k} | {b['predictor']} | {b['kl_mean']:.4f} | {100 * b['frac_tokens_safe']:.1f}% | "
-              f"{100 * b['flops_saved'] / b['module_flops']:.0f}% | {b['r2_fit']:.3f} |")
+            bs_pct = (100 * b["bytes_saved"] / b["module_bytes"]) if b.get("module_bytes", 0) > 0 else 0.0
+            fs_pct = (100 * b["flops_saved"] / b["module_flops"]) if b.get("module_flops", 0) > 0 else 0.0
+            w(f"| {k} | {sk} | {b['predictor']} | {b['kl_mean']:.4f} | {100 * b['frac_tokens_safe']:.1f}% | "
+              f"{bs_pct:.0f}% | {fs_pct:.0f}% | {b['r2_fit']:.3f} |")
         else:
-            best = min((r for r in rows if r["module"] == k), key=lambda r: r["kl_mean"])
-            w(f"| {k} | none (best: {best['predictor']} KL {best['kl_mean']:.3f}) | | "
-              f"{100 * best['frac_tokens_safe']:.1f}% | | {best['r2_fit']:.3f} |")
+            best = min(mod_rows, key=lambda r: r["kl_mean"])
+            w(f"| {k} | {sk} | none (best: {best['predictor']} KL {best['kl_mean']:.3f}) | | "
+              f"{100 * best['frac_tokens_safe']:.1f}% | | | {best['r2_fit']:.3f} |")
     w("")
 
-    # stack curve
-    if stack:
-        fig, ax1 = plt.subplots(figsize=(6.5, 4.5))
-        xs = [100 * s["frac_sublayer_flops_saved"] for s in stack]
-        ax1.plot(xs, [s["kl_mean"] for s in stack], "o-", ms=3, label="mean KL")
-        ax1.plot(xs, [s["dnll"] for s in stack], "s-", ms=3, label="NLL increase (nats)")
+    # stack curves (all vs stateless-only)
+    if stack_all or stack_stateless:
+        fig, ax1 = plt.subplots(figsize=(7.0, 4.5))
+        use_bytes_x = any("frac_sublayer_bytes_saved" in s for s in (stack_all or stack_stateless))
+        xkey = "frac_sublayer_bytes_saved" if use_bytes_x else "frac_sublayer_flops_saved"
+        xlabel = "% of total sublayer decode weight bytes saved" if use_bytes_x else "% of sublayer FLOPs saved"
+        if stack_stateless:
+            xs = [100 * s[xkey] for s in stack_stateless]
+            ax1.plot(xs, [s["kl_mean"] for s in stack_stateless], "o-", ms=4, label="stateless-only mean KL")
+            ax1.plot(xs, [s["dnll"] for s in stack_stateless], "o--", ms=3, alpha=0.7, label="stateless-only ΔNLL")
+        if stack_all:
+            xs = [100 * s[xkey] for s in stack_all]
+            ax1.plot(xs, [s["kl_mean"] for s in stack_all], "s-", ms=3, label="all-sublayers (static) mean KL")
+            ax1.plot(xs, [s["dnll"] for s in stack_all], "s--", ms=3, alpha=0.6, label="all-sublayers ΔNLL")
         ax1.set_yscale("symlog", linthresh=1e-3)
-        ax1.set_xlabel("% of sublayer FLOPs replaced by predictors")
+        ax1.set_xlabel(xlabel)
         ax1.set_ylabel("quality cost")
-        ax2 = ax1.twinx()
-        ax2.plot(xs, [100 * s["top1_agree"] for s in stack], "g--", lw=1, label="top-1 agreement %")
-        ax2.set_ylabel("top-1 agreement with full model (%)")
-        ax1.legend(loc="upper left")
+        ax1.legend(loc="upper left", fontsize=8)
         fig.savefig(figs / "stack_curve.png", dpi=130, bbox_inches="tight")
+        plt.close(fig)
         w("## Stacking substitutions (errors compound)\n")
         w("![stack curve](figures/stack_curve.png)\n")
-        w("| step | added | predictor | single KL | stacked KL | NLL change | top-1 | sublayer FLOPs saved |")
-        w("|---|---|---|---|---|---|---|---|")
-        for s in stack:
-            w(f"| {s['step']} | {s['added']} | {s['predictor']} | {s['single_kl']:.4f} | {s['kl_mean']:.4f} | "
-              f"{s['dnll']:+.4f} | {100 * s['top1_agree']:.1f}% | {100 * s['frac_sublayer_flops_saved']:.1f}% |")
-        w("")
+        for label, st_rows in (("Stateless-only stack", stack_stateless), ("All-sublayers stack (static drop)", stack_all)):
+            if not st_rows:
+                continue
+            w(f"### {label}\n")
+            w("| step | added | state | predictor | single KL | stacked KL | ΔNLL | top-1 | bytes saved | FLOPs saved |")
+            w("|---|---|---|---|---|---|---|---|---|---|")
+            for s in st_rows:
+                bs = f"{100 * s['frac_sublayer_bytes_saved']:.1f}%" if "frac_sublayer_bytes_saved" in s else ""
+                w(f"| {s['step']} | {s['added']} | {s.get('state_kind', 'stateless')} | {s['predictor']} | "
+                  f"{s['single_kl']:.4f} | {s['kl_mean']:.4f} | {s['dnll']:+.4f} | {100 * s['top1_agree']:.1f}% | "
+                  f"{bs} | {100 * s['frac_sublayer_flops_saved']:.1f}% |")
+            w("")
 
-    # ---- token level
-    if tok_kl:
+    # ---- token level (all vs stateless-only)
+    if tok_kl and rows:
         w("## Token level: are the easy tokens the same everywhere?\n")
         mods = sorted({r["module"] for r in rows})
-        keys = []
-        for k in mods:
-            p = args.token_predictor if f"{k}|{args.token_predictor}" in tok_kl else choice.get(k)
-            if p and f"{k}|{p}" in tok_kl:
-                keys.append(f"{k}|{p}")
-        K = np.stack([tok_kl[k].astype(np.float32) for k in keys])  # (modules, tokens)
-        safe_count = (K < safe).sum(0)
-        w(f"Using predictor `{args.token_predictor}` where available ({len(keys)} sublayers). "
-          f"Per token, the number of sublayers whose substitution leaves it unaffected (KL < {safe}):\n")
-        qs = np.quantile(safe_count, [0.1, 0.5, 0.9])
-        w(f"- 10th / 50th / 90th percentile: {qs[0]:.0f} / {qs[1]:.0f} / {qs[2]:.0f} of {len(keys)}")
-        ranks = np.argsort(np.argsort(K, axis=1), axis=1).astype(np.float32)
-        C = np.corrcoef(ranks)
-        off = C[~np.eye(len(keys), dtype=bool)]
-        w(f"- mean pairwise Spearman correlation of per-token KL across sublayers: {off.mean():+.2f} "
-          "(high = some tokens are easy for every sublayer, so one cheap per-token gate could route them)\n")
-        fig, ax = plt.subplots(figsize=(6, 3.5))
-        ax.hist(safe_count, bins=40)
-        ax.set_xlabel(f"sublayers that can be replaced for this token (of {len(keys)})")
-        ax.set_ylabel("tokens")
-        fig.savefig(figs / "token_safe_hist.png", dpi=130, bbox_inches="tight")
-        w("![per-token](figures/token_safe_hist.png)\n")
+        mod_is_stateful = {r["module"]: bool(r.get("stateful", False)) for r in rows}
 
-        ids = np.load(run / "eval_ids.npy")
-        seq = meta["seq_len"]
-        n_seq = len(ids) // seq
-        targets_pos = np.concatenate([np.arange(s * seq, s * seq + seq - 1) for s in range(n_seq)])
-        decode = None
-        if args.model:
-            try:
-                from transformers import AutoTokenizer
-                from huggingface_hub import snapshot_download
-                path = args.model if Path(args.model).exists() else snapshot_download(args.model, allow_patterns=["*.json", "*.txt", "*.model"])
-                t = AutoTokenizer.from_pretrained(path)
-                decode = lambda a: t.decode(list(a)).replace("\n", " ").replace("|", "/")
-            except Exception as e:  # noqa: BLE001
-                w(f"(could not load tokenizer for decoding: {e!r})\n")
-        if decode:
-            order = np.argsort(safe_count)
-            for title, idx in (("most routine", order[::-1][:15]), ("least routine", order[:15])):
-                w(f"**{title} positions** (context up to the position; the next token is predicted from here)\n")
-                w("| replaceable | context | current token |")
-                w("|---|---|---|")
-                for i in idx:
-                    pos = targets_pos[i]
-                    ctx = decode(ids[max(0, pos - 12):pos + 1])
-                    w(f"| {safe_count[i]}/{len(keys)} | …{ctx} | `{decode(ids[pos:pos + 1])}` |")
-                w("")
+        def _collect_keys(mod_list):
+            ks = []
+            for k in mod_list:
+                p = args.token_predictor if f"{k}|{args.token_predictor}" in tok_kl else choice.get(k)
+                if p is None:
+                    cands = [r["predictor"] for r in rows if r["module"] == k and f"{k}|{r['predictor']}" in tok_kl]
+                    p = cands[0] if cands else None
+                if p and f"{k}|{p}" in tok_kl:
+                    ks.append(f"{k}|{p}")
+            return ks
 
-    # ---- shared-component profile (SADL diagnostic)
-    if diag:
-        w("## Shared component and rank (SADL diagnostic)\n")
-        w("Per sublayer, over all fit tokens: **f** = fraction of energy that varies across tokens "
-          "(1 - f is held by a component shared by all tokens), effective rank, mean pairwise cosine. "
-          "Medians over layers.\n")
-        w("| kind | f in | f out | erank in | erank out | cos in | cos out |")
-        w("|---|---|---|---|---|---|---|")
-        dk = {}
-        for k, v in diag.items():
-            dk.setdefault(k.split(".", 1)[1], []).append(v)
-        for kind, vs in sorted(dk.items()):
-            med = lambda side, key: np.median([v[side][key] for v in vs])
-            w(f"| {kind} | {med('in', 'f'):.3f} | {med('out', 'f'):.3f} | {med('in', 'erank'):.1f} | "
-              f"{med('out', 'erank'):.1f} | {med('in', 'mean_cos'):.3f} | {med('out', 'mean_cos'):.3f} |")
+        all_keys = _collect_keys(mods)
+        st_keys = _collect_keys([m for m in mods if not mod_is_stateful.get(m, False)])
+        if all_keys:
+            for lbl, ks in (("All tapped sublayers", all_keys), ("Stateless sublayers only", st_keys)):
+                if not ks:
+                    continue
+                K = np.stack([tok_kl[k].astype(np.float32) for k in ks])
+                sc = (K < safe).sum(0)
+                qs = np.quantile(sc, [0.1, 0.5, 0.9])
+                C = _spearman_matrix(K)
+                off = C[~np.eye(len(ks), dtype=bool)]
+                off = off[np.isfinite(off)]
+                mean_rho = float(off.mean()) if off.size else float("nan")
+                w(f"- **{lbl}** ({len(ks)} sublayers, target `{args.token_predictor}`): "
+                  f"10th / 50th / 90th percentile unaffected = {qs[0]:.0f} / {qs[1]:.0f} / {qs[2]:.0f}; "
+                  f"mean pairwise Spearman rho = {mean_rho:+.2f}")
+            w("")
+            plot_keys = st_keys if st_keys else all_keys
+            plot_lbl = "stateless sublayers" if st_keys else "sublayers"
+            K = np.stack([tok_kl[k].astype(np.float32) for k in plot_keys])
+            safe_count = (K < safe).sum(0)
+            fig, ax = plt.subplots(figsize=(6, 3.5))
+            ax.hist(safe_count, bins=min(40, len(plot_keys) + 1))
+            ax.set_xlabel(f"{plot_lbl} replaceable for this token (of {len(plot_keys)})")
+            ax.set_ylabel("tokens")
+            fig.savefig(figs / "token_safe_hist.png", dpi=130, bbox_inches="tight")
+            plt.close(fig)
+            w("![per-token](figures/token_safe_hist.png)\n")
+
+            eval_ids_path = run / "eval_ids.npy"
+            if args.model and eval_ids_path.exists():
+                ids = np.load(eval_ids_path)
+                seq = meta["seq_len"]
+                n_seq = len(ids) // seq
+                targets_pos = np.concatenate([np.arange(s * seq, s * seq + seq - 1) for s in range(n_seq)])
+                decode = None
+                try:
+                    from transformers import AutoTokenizer
+                    from huggingface_hub import snapshot_download
+                    path = args.model if Path(args.model).exists() else snapshot_download(
+                        args.model, allow_patterns=["*.json", "*.txt", "*.model"]
+                    )
+                    t = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
+                    decode = lambda arr: t.decode(list(arr)).replace("\n", " ").replace("|", "/")
+                except Exception as e:  # noqa: BLE001
+                    w(f"(could not load tokenizer for decoding: {e!r})\n")
+                if decode and len(targets_pos) == len(safe_count):
+                    order = np.argsort(safe_count)
+                    for title, idx in (("most routine", order[::-1][:15]), ("least routine", order[:15])):
+                        w(f"**{title} positions** ({plot_lbl})\n")
+                        w("| replaceable | context | current token |")
+                        w("|---|---|---|")
+                        for i in idx:
+                            pos = targets_pos[i]
+                            ctx = decode(ids[max(0, pos - 12):pos + 1])
+                            w(f"| {safe_count[i]}/{len(plot_keys)} | …{ctx} | `{decode(ids[pos:pos + 1])}` |")
+                        w("")
+
+    # ---- pre-norm residual stream diagnostics (Stage 3 reference)
+    prenorm_diag = {k: v for k, v in diag.items() if k.endswith(".prenorm")}
+    sub_diag = {k: v for k, v in diag.items() if not k.endswith(".prenorm")}
+    if prenorm_diag:
+        w("## Pre-norm residual stream profile (Stage 3 supply-guard reference)\n")
+        w("Captured before each block's entry layernorm. Comparing **raw** vs. **base-RMS-normalized** "
+          "(each channel divided by the frozen Stage 1 per-channel RMS saved in `channel_rms.npz`) shows "
+          "how massive-activation channels skew raw `f`/`erank`/`PR`.\n")
+        pks = sorted(prenorm_diag, key=lambda k: int(k[1:k.index(".")]))
+        pls = [int(k[1:k.index(".")]) for k in pks]
+        raw_f = [prenorm_diag[k]["f"] for k in pks]
+        raw_er = [prenorm_diag[k]["erank"] for k in pks]
+        raw_pr = [prenorm_diag[k].get("pr", float("nan")) for k in pks]
+        raw_fe = [prenorm_diag[k].get("f_exc", float("nan")) for k in pks]
+        mmr = [prenorm_diag[k].get("max_to_median_rms", float("nan")) for k in pks]
+        nf = [prenorm_diag[k].get("rms_normed", {}).get("f", float("nan")) for k in pks]
+        ner = [prenorm_diag[k].get("rms_normed", {}).get("erank", float("nan")) for k in pks]
+        npr = [prenorm_diag[k].get("rms_normed", {}).get("pr", float("nan")) for k in pks]
+        nfe = [prenorm_diag[k].get("rms_normed", {}).get("f_exc", float("nan")) for k in pks]
+        w("| quantity (median over layers) | raw pre-norm | base-RMS-normalized |")
+        w("|---|---|---|")
+        w(f"| f (varying energy fraction) | {np.nanmedian(raw_f):.3f} | {np.nanmedian(nf):.3f} |")
+        w(f"| effective rank (erank) | {np.nanmedian(raw_er):.1f} | {np.nanmedian(ner):.1f} |")
+        w(f"| Participation Ratio (PR, SVD-free) | {np.nanmedian(raw_pr):.1f} | {np.nanmedian(npr):.1f} |")
+        w(f"| SADL excitation (F_exc, Cholesky) | {np.nanmedian(raw_fe):.3f} | {np.nanmedian(nfe):.3f} |")
+        w(f"| max / median channel RMS (massive activations) | {np.nanmedian(mmr):.1f}x | 1.0x |")
         w("")
         fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+        axes[0].plot(pls, raw_f, "o--", ms=3, label="raw f")
+        axes[0].plot(pls, nf, "s-", ms=3, label="RMS-normed f")
+        axes[0].plot(pls, nfe, "^-", ms=3, label="RMS-normed F_exc")
+        axes[0].set_ylabel("fraction / score"); axes[0].set_xlabel("layer"); axes[0].legend(fontsize=8)
+        axes[1].plot(pls, raw_er, "o--", ms=3, label="raw erank")
+        axes[1].plot(pls, ner, "s-", ms=3, label="RMS-normed erank")
+        axes[1].plot(pls, npr, "^-", ms=3, label="RMS-normed PR")
+        axes[1].set_ylabel("effective dimensionality"); axes[1].set_xlabel("layer"); axes[1].legend(fontsize=8)
+        fig.savefig(figs / "prenorm_profile.png", dpi=130, bbox_inches="tight")
+        plt.close(fig)
+        w("![pre-norm residual profile](figures/prenorm_profile.png)\n")
+
+    # ---- sublayer shared-component profile (SADL diagnostic)
+    if sub_diag:
+        w("## Sublayer input/output shared component and rank\n")
+        w("Medians over layers. Note: sublayer inputs sit *after* block RMSNorm; use the pre-norm section "
+          "above for Stage 3 residual-stream references.\n")
+        w("| kind | f in | f out | erank in | erank out | PR out | F_exc out | cos out |")
+        w("|---|---|---|---|---|---|---|---|")
+        dk = {}
+        for k, v in sub_diag.items():
+            dk.setdefault(k.split(".", 1)[1], []).append(v)
         for kind, vs in sorted(dk.items()):
-            ks = sorted(k for k in diag if k.split(".", 1)[1] == kind)
+            med = lambda side, key: np.nanmedian([v[side].get(key, float("nan")) for v in vs])
+            w(f"| {kind} | {med('in', 'f'):.3f} | {med('out', 'f'):.3f} | {med('in', 'erank'):.1f} | "
+              f"{med('out', 'erank'):.1f} | {med('out', 'pr'):.1f} | {med('out', 'f_exc'):.3f} | "
+              f"{med('out', 'mean_cos'):.3f} |")
+        w("")
+        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+        for kind in sorted(dk):
+            ks = sorted((k for k in sub_diag if k.split(".", 1)[1] == kind),
+                        key=lambda k: int(k[1:k.index(".")]))
             ls = [int(k[1:k.index(".")]) for k in ks]
-            axes[0].plot(ls, [diag[k]["out"]["f"] for k in ks], "o-", ms=3, label=f"{kind} out")
-            axes[0].plot(ls, [diag[k]["in"]["f"] for k in ks], ":", lw=1, label=f"{kind} in")
-            axes[1].plot(ls, [diag[k]["out"]["erank"] for k in ks], "o-", ms=3, label=f"{kind} out")
+            axes[0].plot(ls, [sub_diag[k]["out"]["f"] for k in ks], "o-", ms=3, label=f"{kind} out")
+            axes[0].plot(ls, [sub_diag[k]["in"]["f"] for k in ks], ":", lw=1, label=f"{kind} in")
+            axes[1].plot(ls, [sub_diag[k]["out"]["erank"] for k in ks], "o-", ms=3, label=f"{kind} out")
         axes[0].set_ylabel("f (varying share of energy)"); axes[0].set_xlabel("layer"); axes[0].legend(fontsize=7)
-        axes[1].set_ylabel("effective rank of output"); axes[1].set_xlabel("layer")
+        axes[1].set_ylabel("effective rank of output"); axes[1].set_xlabel("layer"); axes[1].legend(fontsize=7)
         fig.savefig(figs / "shared_component.png", dpi=130, bbox_inches="tight")
+        plt.close(fig)
         w("![shared component by layer](figures/shared_component.png)\n")
-        # Does a large shared component explain where the constant predictor works?
-        pairs = [(diag[r["module"]]["out"]["f"], np.log(max(r["kl_mean"], 1e-6)))
-                 for r in rows if r["predictor"] == "mean" and r["module"] in diag]
+        pairs = [(sub_diag[r["module"]]["out"]["f"], np.log(max(r["kl_mean"], 1e-6)))
+                 for r in rows if r["predictor"] == "mean" and r["module"] in sub_diag]
         if len(pairs) > 3:
             a = np.array(pairs)
-            rho = np.corrcoef(np.argsort(np.argsort(a[:, 0])), np.argsort(np.argsort(a[:, 1])))[0, 1]
-            w(f"Spearman correlation between output f and the KL of the constant (`mean`) predictor: "
-              f"{rho:+.2f}. Positive means: the more an output varies across tokens, the more replacing "
-              f"it with a constant costs.\n")
+            rho = _spearman(a[:, 0], a[:, 1])
+            w(f"Tie-aware Spearman correlation between output `f` and constant (`mean`) predictor KL: {rho:+.2f}.\n")
 
-    # ---- anchored delta vs from scratch (Counterfactual World Models)
+    # ---- Counterfactual Residual Reuse & anchored delta vs from-scratch
     if odd_rows:
-        w("## Anchored to the previous token vs. predicted from scratch\n")
-        w("All rows below replace the sublayer output at odd positions only and score those positions. "
-          "`full@odd` predicts from the current input alone; `delta_*` predict the change from the previous "
-          "token's measured output (`delta_copy` = reuse it unchanged). Median mean KL over layers, and how "
-          "many sublayers each beats `full@odd` on.\n")
+        w("## Counterfactual Residual Reuse & anchored delta vs. from-scratch (odd positions)\n")
+        w("All rows below replace the sublayer output at odd positions only and score those positions:\n"
+          "- `full@odd`: factual linear predictor $\\mu(x_t)$ from scratch.\n"
+          "- `cf_*@odd`: **Counterfactual Residual Reuse** (arXiv:2611.24778 Eq. 6), "
+          "$\\hat{y}_t = \\mu(x_t) + (y_{t-1} - \\mu(x_{t-1}))$ using the factual predictor with zero extra params.\n"
+          "- `delta_*@odd`: difference-fitted $\\hat{y}_t = y_{t-1} + W(x_t - x_{t-1}) + b$.\n\n"
+          "> [!NOTE]\n"
+          "> Rows marked `state_preserved` are stateful (`kv_cache` / `recurrent`): in the parallel eval pass, "
+          "their real KV writes / recurrent state updates still ran on odd positions.\n")
         opreds = []
         for r in odd_rows:
             if r["predictor"] not in opreds:
                 opreds.append(r["predictor"])
-        w("| kind | " + " | ".join(opreds) + " |")
-        w("|---|" + "---|" * len(opreds))
+        w("| kind | state | " + " | ".join(opreds) + " |")
+        w("|---|---|" + "---|" * len(opreds))
         okinds = sorted({r["kind"] for r in odd_rows})
         for kind in okinds:
-            ref = {r["module"]: r["kl_mean"] for r in odd_rows if r["kind"] == kind and r["predictor"] == "full@odd"}
+            ksel = [r for r in odd_rows if r["kind"] == kind]
+            ref = {r["module"]: r["kl_mean"] for r in ksel if r["predictor"] == "full@odd"}
+            st_lbl = ksel[0].get("state_kind", "stateless")
+            if any(r.get("state_preserved") for r in ksel):
+                st_lbl += " (state_preserved)"
             cells = []
             for p in opreds:
-                sel = [r for r in odd_rows if r["kind"] == kind and r["predictor"] == p]
+                sel = [r for r in ksel if r["predictor"] == p]
                 if not sel:
                     cells.append("")
                     continue
@@ -296,7 +503,7 @@ def main():
                 else:
                     wins = sum(r["kl_mean"] < ref.get(r["module"], np.inf) for r in sel)
                     cells.append(f"{med:.3g} (beats {wins}/{len(sel)})")
-            w(f"| {kind} | " + " | ".join(cells) + " |")
+            w(f"| {kind} | {st_lbl} | " + " | ".join(cells) + " |")
         w("")
 
     (run / "report.md").write_text("\n".join(md))

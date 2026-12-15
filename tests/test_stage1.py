@@ -1,0 +1,530 @@
+"""Synthetic end-to-end verification suite for selfpred v1.2 (probe, check, report, bench).
+
+Runs on CPU (Linux or macOS) using tiny synthetic dense and Qwen4-like hybrid
+MoE models (Gated DeltaNet + QSA + routed SwitchMLP + shared_expert + massive
+activation channels). No external checkpoints or downloads required.
+
+    python tests/test_stage1.py
+"""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import bench
+import probe
+import report
+
+
+# ------------------------------------------------------- synthetic models
+
+class TinySwitchMLP(nn.Module):
+    """Minimal 3D routed expert layer matching SwitchGLU's (x, inds) -> (B, T, k, d) contract."""
+
+    def __init__(self, d, hidden, n_experts):
+        super().__init__()
+        self.w1 = mx.random.normal((n_experts, d, hidden)) * 0.05
+        self.w2 = mx.random.normal((n_experts, hidden, d)) * 0.05
+
+    def __call__(self, x, inds):
+        # x: (B, T, d), inds: (B, T, k)
+        B, T, d = x.shape
+        k = inds.shape[-1]
+        w1_sel = self.w1[inds]  # (B, T, k, d, hidden)
+        w2_sel = self.w2[inds]  # (B, T, k, hidden, d)
+        h = mx.einsum("btd,btkdh->btkh", x, w1_sel)
+        h = nn.silu(h)
+        return mx.einsum("btkh,btkhd->btkd", h, w2_sel)
+
+
+class TinyMoE(nn.Module):
+    def __init__(self, d, hidden, n_experts=8, top_k=2):
+        super().__init__()
+        self.top_k = top_k
+        self.gate = nn.Linear(d, n_experts, bias=False)
+        self.switch_mlp = TinySwitchMLP(d, hidden, n_experts)
+        self.shared_expert = nn.Sequential(
+            nn.Linear(d, hidden, bias=False),
+            nn.SiLU(),
+            nn.Linear(hidden, d, bias=False),
+        )
+        self.shared_expert_gate = nn.Linear(d, 1, bias=False)
+
+    def __call__(self, x):
+        gates = mx.softmax(self.gate(x), axis=-1)
+        inds = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k:]
+        scores = mx.take_along_axis(gates, inds, axis=-1)
+        scores = scores / mx.maximum(mx.sum(scores, axis=-1, keepdims=True), 1e-6)
+        routed = (self.switch_mlp(x, inds) * scores[..., None]).sum(axis=-2)
+        shared = mx.sigmoid(self.shared_expert_gate(x)) * self.shared_expert(x)
+        return routed + shared
+
+
+class TinyQSA(nn.Module):
+    """Minimal KV-cache attention block with q_proj, k_proj, v_proj, o_proj, indexer."""
+
+    def __init__(self, d, n_heads=2, n_kv_heads=1):
+        super().__init__()
+        self.n_heads = n_heads
+        self.n_kv_heads = n_kv_heads
+        self.hd = d // n_heads
+        self.q_proj = nn.Linear(d, n_heads * self.hd, bias=False)
+        self.k_proj = nn.Linear(d, n_kv_heads * self.hd, bias=False)
+        self.v_proj = nn.Linear(d, n_kv_heads * self.hd, bias=False)
+        self.o_proj = nn.Linear(n_heads * self.hd, d, bias=False)
+        self.indexer = nn.Linear(d, self.hd, bias=False)
+
+    def __call__(self, x, mask=None, cache=None):
+        B, T, _ = x.shape
+        q = self.q_proj(x).reshape(B, T, self.n_heads, self.hd).transpose(0, 2, 1, 3)
+        k = self.k_proj(x).reshape(B, T, self.n_kv_heads, self.hd).transpose(0, 2, 1, 3)
+        v = self.v_proj(x).reshape(B, T, self.n_kv_heads, self.hd).transpose(0, 2, 1, 3)
+        if cache is not None:
+            k, v = cache.update_and_fetch(k, v)
+        if self.n_kv_heads != self.n_heads:
+            rep = self.n_heads // self.n_kv_heads
+            k = mx.repeat(k, rep, axis=1)
+            v = mx.repeat(v, rep, axis=1)
+        scale = self.hd ** -0.5
+        scores = (q @ k.transpose(0, 1, 3, 2)) * scale
+        if T > 1:
+            S = k.shape[2]
+            cmask = mx.triu(mx.full((T, S), -1e9), k=S - T + 1)
+            scores = scores + cmask[None, None, :, :]
+        attn = mx.softmax(scores, axis=-1)
+        out = (attn @ v).transpose(0, 2, 1, 3).reshape(B, T, -1)
+        return self.o_proj(out)
+
+
+class TinyGatedDeltaNet(nn.Module):
+    """Minimal recurrent linear-attention block with in_proj + out_proj."""
+
+    def __init__(self, d):
+        super().__init__()
+        self.in_proj = nn.Linear(d, 2 * d, bias=False)
+        self.out_proj = nn.Linear(d, d, bias=False)
+
+    def __call__(self, x, mask=None, cache=None):
+        u, g = mx.split(self.in_proj(x), 2, axis=-1)
+        y = mx.cumsum(u * mx.sigmoid(g), axis=1) / mx.maximum(mx.arange(1, x.shape[1] + 1)[None, :, None], 1.0)
+        return self.out_proj(y)
+
+
+class TinyHybridBlock(nn.Module):
+    def __init__(self, d, hidden, use_qsa=False, massive_scale=1.0):
+        super().__init__()
+        self.input_layernorm = nn.RMSNorm(d)
+        self.post_attention_layernorm = nn.RMSNorm(d)
+        if use_qsa:
+            self.qsa = TinyQSA(d)
+        else:
+            self.linear_attn = TinyGatedDeltaNet(d)
+        self.mlp = TinyMoE(d, hidden, n_experts=8, top_k=2)
+        self._massive_scale = massive_scale
+
+    def __call__(self, x, mask=None, cache=None):
+        h = self.input_layernorm(x)
+        r = self.qsa(h, mask=mask, cache=cache) if hasattr(self, "qsa") else self.linear_attn(h, mask=mask, cache=cache)
+        x = x + r
+        x = x + self.mlp(self.post_attention_layernorm(x))
+        return x
+
+
+class TinyKVCache:
+    def __init__(self):
+        self.keys = None
+        self.values = None
+        self.offset = 0
+
+    def update_and_fetch(self, k, v):
+        if self.keys is None or self.offset == 0:
+            self.keys, self.values = k, v
+        else:
+            self.keys = mx.concatenate([self.keys[:, :, :self.offset, :], k], axis=2)
+            self.values = mx.concatenate([self.values[:, :, :self.offset, :], v], axis=2)
+        self.offset = self.keys.shape[2]
+        return self.keys, self.values
+
+
+class TinyQwen4Like(nn.Module):
+    """3 Gated DeltaNet + 1 QSA, all with routed+shared MoE + massive activation channels."""
+
+    def __init__(self, vocab=64, d=32, hidden=16, n_layers=4):
+        super().__init__()
+        self.args = SimpleNamespace(
+            model_type="tiny_qwen4",
+            hidden_size=d,
+            num_hidden_layers=n_layers,
+            vocab_size=vocab,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=d // 2,
+            num_experts=8,
+            num_experts_per_tok=2,
+            moe_intermediate_size=hidden,
+        )
+        self.embed_tokens = nn.Embedding(vocab, d)
+        self.layers = [TinyHybridBlock(d, hidden, use_qsa=(i % 4 == 3)) for i in range(n_layers)]
+        self.norm = nn.RMSNorm(d)
+        self.lm_head = nn.Linear(d, vocab, bias=False)
+        # Massive activation constant offset on channels 0 and 1.
+        self._massive = mx.array([80.0, -60.0] + [0.0] * (d - 2))
+
+    def make_cache(self):
+        return [TinyKVCache() if hasattr(b, "qsa") else None for b in self.layers]
+
+    def __call__(self, ids, cache=None):
+        x = self.embed_tokens(ids) + self._massive
+        for i, blk in enumerate(self.layers):
+            c = cache[i] if cache is not None else None
+            x = blk(x, cache=c)
+        return self.lm_head(self.norm(x))
+
+
+# --------------------------------------------------------------- unit tests
+
+def test_centered_rrr_nesting():
+    """Verify centered RRR strictly nests `mean` even under huge shared mean vectors."""
+    rng = np.random.default_rng(42)
+    N, din, dout = 512, 24, 24
+    X = rng.normal(size=(N, din)).astype(np.float32)
+    # True low-rank map + massive constant shared vector across all channels.
+    U = rng.normal(size=(din, 4))
+    V = rng.normal(size=(4, dout))
+    huge_mean = rng.normal(size=(dout,)) * 100.0
+    Y = (X @ U @ V + huge_mean + rng.normal(scale=0.1, size=(N, dout))).astype(np.float32)
+
+    st = probe.Stats(din, dout, diagnostics=True)
+    st.add(mx.array(X), mx.array(Y))
+    fitted = probe.fit_predictors(st, ranks=[2, 4, 8], ridge=1e-4)
+
+    r2_mean = fitted["mean"][4]
+    r2_r2 = fitted["rank2"][4]
+    r2_r4 = fitted["rank4"][4]
+    r2_r8 = fitted["rank8"][4]
+    r2_full = fitted["full"][4]
+    assert abs(r2_mean) < 1e-6, f"mean R2 should be ~0, got {r2_mean}"
+    assert r2_r2 > 0.3 and r2_r4 > 0.95, f"rank4 should capture rank-4 signal cleanly: {r2_r2}, {r2_r4}"
+    assert r2_mean <= r2_r2 <= r2_r4 <= r2_r8 + 1e-5 <= r2_full + 1e-4, (
+        f"R2 not monotone: {r2_mean}, {r2_r2}, {r2_r4}, {r2_r8}, {r2_full}"
+    )
+
+    # Verify LinearPredictor predictions match exact closed-form MSE.
+    for name in ("zero", "mean", "rank4", "full"):
+        W, b, B, _, r2_fit = fitted[name]
+        pred = probe.LinearPredictor(W, b, B)
+        yhat = np.asarray(pred(mx.array(X)))
+        Y64 = Y.astype(np.float64)
+        sst = np.sum((Y64 - Y64.mean(0, keepdims=True)) ** 2)
+        r2_emp = 1.0 - np.sum((Y64 - yhat.astype(np.float64)) ** 2) / sst
+        assert abs(r2_emp - r2_fit) <= 1e-3 * max(1.0, abs(r2_emp)), f"{name}: r2_emp={r2_emp} vs r2_fit={r2_fit}"
+    print("[PASS] centered RRR nesting & massive-mean invariance")
+
+
+def test_counterfactual_residual_reuse():
+    """Verify Counterfactual Residual Reuse recovers additive slow context exactly."""
+    rng = np.random.default_rng(7)
+    B, T, d = 2, 16, 12
+    W_true = rng.normal(size=(d, d)).astype(np.float32) * 0.5
+    b_true = rng.normal(size=(d,)).astype(np.float32)
+    X = rng.normal(size=(B, T, d)).astype(np.float32)
+    # Slow hidden disturbance constant over each pair (2k, 2k+1) — unknown to factual mu!
+    eps = np.repeat(rng.normal(scale=5.0, size=(B, T // 2, d)).astype(np.float32), 2, axis=1)
+    Y = X @ W_true + b_true + eps
+
+    pred_odd = probe.LinearPredictor(W_true, b_true, None, mode="odd")
+    pred_cf = probe.LinearPredictor(W_true, b_true, None, mode="cf_reuse")
+    out_odd = np.asarray(pred_odd.apply(mx.array(X), mx.array(Y)))
+    out_cf = np.asarray(pred_cf.apply(mx.array(X), mx.array(Y)))
+
+    err_odd = np.mean((out_odd[:, 1::2] - Y[:, 1::2]) ** 2)
+    err_cf = np.mean((out_cf[:, 1::2] - Y[:, 1::2]) ** 2)
+    err_even = np.max(np.abs(out_cf[:, 0::2] - Y[:, 0::2]))
+    assert err_odd > 10.0, f"factual-only should fail on large hidden disturbance: {err_odd}"
+    assert err_cf < 1e-5, f"cf_reuse must be exact in additive world: {err_cf}"
+    assert err_even < 1e-6, f"even positions must remain unmodified: {err_even}"
+    print(f"[PASS] Counterfactual Residual Reuse exactness (odd MSE {err_odd:.2f} -> cf_reuse MSE {err_cf:.2e})")
+
+
+def test_prenorm_frozen_rms_diagnostics():
+    """Verify massive activations collapse raw erank/PR while frozen-RMS recovers full rank."""
+    rng = np.random.default_rng(123)
+    N, d = 256, 32
+    H = rng.normal(size=(N, d)).astype(np.float32)
+    H[:, 0] = 200.0 + rng.normal(scale=50.0, size=N)
+    H[:, 1] = -150.0 + rng.normal(scale=40.0, size=N)
+
+    rs = probe.ResidualStats()
+    rs.add(mx.array(H.reshape(4, 64, d)))
+    prof, ch_rms = probe.residual_diagnostics(rs)
+
+    assert prof["max_to_median_rms"] > 100.0, f"expected massive ratio >100, got {prof['max_to_median_rms']}"
+    assert prof["erank"] < 5.0 and prof["pr"] < 5.0, f"raw spectral metrics should be drowned: {prof}"
+    nr = prof["rms_normed"]
+    assert nr["erank"] > 20.0 and nr["pr"] > 18.0, f"RMS-normed metrics should recover full rank: {nr}"
+    assert nr["f_exc"] > prof["f_exc"], f"RMS-normed F_exc should exceed raw: {nr['f_exc']} vs {prof['f_exc']}"
+    assert ch_rms.shape == (d,) and ch_rms[0] > 150.0
+    print(f"[PASS] pre-norm frozen-RMS diagnostics (raw PR={prof['pr']:.1f} -> normed PR={nr['pr']:.1f}, max/med={prof['max_to_median_rms']:.0f}x)")
+
+
+def test_taxonomy_and_cost_accounting():
+    """Verify stateful/stateless separation, routed vs. shared expert scaling, and per-tok skippable bytes."""
+    m = TinyQwen4Like()
+    ctl = probe.Controller()
+    taps = probe.install_taps(m, ctl, moe_routed_only=True)
+    assert taps["L000.linear_attn"]._state_kind == "recurrent"
+    assert taps["L003.qsa"]._state_kind == "kv_cache"
+    assert taps["L000.mlp_routed"]._state_kind == "stateless"
+    assert taps["L000.mlp_routed"]._routed_only is True
+
+    moe_frac = 2 / 8
+    # Whole MoE bytes vs routed-only bytes: shared_expert MUST NOT be multiplied by moe_frac.
+    b_whole = probe.module_bytes(taps["L000.mlp_routed"].inner, moe_frac, exclude_shared=False)
+    b_routed = probe.module_bytes(taps["L000.mlp_routed"].inner, moe_frac, exclude_shared=True)
+    b_shared_exact = (
+        sum(arr.nbytes for _, arr in __import__("mlx.utils", fromlist=["tree_flatten"]).tree_flatten(
+            taps["L000.mlp_routed"].inner.shared_expert.parameters()))
+        + sum(arr.nbytes for _, arr in __import__("mlx.utils", fromlist=["tree_flatten"]).tree_flatten(
+            taps["L000.mlp_routed"].inner.shared_expert_gate.parameters()))
+    )
+    assert abs((b_whole - b_routed) - b_shared_exact) < 1e-3, (
+        f"shared expert miscounted: diff={b_whole - b_routed}, exact={b_shared_exact}"
+    )
+
+    # Stateful per-token skippable bytes < full static bytes.
+    b_qsa = probe.module_bytes(taps["L003.qsa"].inner, moe_frac)
+    _, sb_qsa = probe.skippable_per_token_costs("L003.qsa", taps["L003.qsa"].inner, m.args, 32, moe_frac, "kv_cache")
+    assert 0 < sb_qsa < b_qsa, f"QSA per-tok skippable bytes should exclude k/v/indexer: {sb_qsa} vs {b_qsa}"
+
+    b_dn = probe.module_bytes(taps["L000.linear_attn"].inner, moe_frac)
+    _, sb_dn = probe.skippable_per_token_costs("L000.linear_attn", taps["L000.linear_attn"].inner, m.args, 32, moe_frac, "recurrent")
+    assert 0 < sb_dn < b_dn, f"DeltaNet per-tok skippable bytes should keep only out_proj: {sb_dn} vs {b_dn}"
+    print("[PASS] stateful/stateless taxonomy, shared-vs-routed bytes, and honest per-token skippable costs")
+
+
+def test_routed_only_tap_parity_and_end_to_end():
+    """Run full Stage 1 pipeline (fit, sweep, dual stack, report.py, bench.py) on TinyQwen4Like."""
+    mx.random.seed(0)
+    np.random.seed(0)
+    m = TinyQwen4Like(vocab=64, d=32, hidden=16, n_layers=4)
+    ids = mx.array(np.random.randint(0, 64, (2, 16), dtype=np.int32))
+    ref = probe.logprobs(m, ids)
+    mx.eval(ref)
+
+    ctl = probe.Controller()
+    taps = probe.install_taps(m, ctl, moe_routed_only=True)
+    ptaps = probe.install_prenorm_taps(m, ctl)
+    assert len(taps) == 8 and len(ptaps) == 4
+
+    # 1. Bit-exact pass-through.
+    tapped = probe.logprobs(m, ids)
+    assert float(mx.max(mx.abs(tapped - ref)).item()) < 1e-5
+
+    # 2. Routed-only zeroing leaves shared_expert exact!
+    tap0 = taps["L000.mlp_routed"]
+    x_test = mx.random.normal((2, 8, 32))
+    tap0._tuple_out = False
+    ctl.subs = {"L000.mlp_routed": probe.LinearPredictor(np.zeros((32, 32)), np.zeros(32))}
+    out_zeroed = tap0(x_test)
+    ctl.subs = {}
+    out_shared = probe.shared_expert_output(tap0.inner, x_test)
+    assert float(mx.max(mx.abs(out_zeroed - out_shared)).item()) < 1e-5
+
+    # 3. Full fit + sweep + dual stack + report.py into temp dir.
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "run"
+        (out / "predictors").mkdir(parents=True)
+        (out / "token_kl").mkdir(parents=True)
+        batches = [mx.array(np.random.randint(0, 64, (2, 16), dtype=np.int32)) for _ in range(4)]
+
+        ctl.stats = {k: probe.Stats(diagnostics=True) for k in taps}
+        ctl.dstats = {k: probe.Stats(diagnostics=False) for k in taps}
+        ctl.prenorm = {k: probe.ResidualStats() for k in ptaps}
+        ctl.record = True
+        for b in batches:
+            mx.eval(probe.logprobs(m, b))
+        ctl.record = False
+
+        fitted, dfitted, diag, ch_rms = {}, {}, {}, {}
+        for k in taps:
+            fitted[k] = probe.fit_predictors(ctl.stats[k], [4, 8], 1e-3)
+            probe.save_predictors(out / "predictors" / f"{k}.npz", fitted[k])
+            loaded = probe.load_predictors(out / "predictors" / f"{k}.npz")
+            assert set(loaded.keys()) == set(fitted[k].keys())
+            dfitted[k] = probe.fit_predictors(ctl.dstats[k], [4], 1e-3)
+            diag[k] = probe.diagnostics(ctl.stats[k])
+        for k in ptaps:
+            diag[k], ch_rms[k] = probe.residual_diagnostics(ctl.prenorm[k])
+        probe._write_json_atomic(out / "diagnostics.json", diag)
+        np.savez(out / "channel_rms.npz", **ch_rms)
+        ctl.stats, ctl.dstats, ctl.prenorm = {}, {}, {}
+
+        eval_batches = [mx.array(np.random.randint(0, 64, (2, 16), dtype=np.int32)) for _ in range(2)]
+        np.save(out / "eval_ids.npy", np.concatenate([np.asarray(b).ravel() for b in eval_batches]))
+        base = probe.BaseCache(m, eval_batches, 64, 1.0)
+        base_nll2d = [probe.compare(base(i), base(i), x)[1] for i, x in enumerate(eval_batches)]
+        base_nll = np.concatenate([arr.ravel() for arr in base_nll2d])
+
+        moe_frac = 2 / 8
+        cost = {k: probe.sublayer_flops(k, t.inner, m.args, 16, moe_frac, t._state_kind, t._routed_only) for k, t in taps.items()}
+        mbytes = {k: probe.module_bytes(t.inner, moe_frac, t._routed_only) for k, t in taps.items()}
+        sk_cost, sk_bytes = {}, {}
+        for k, t in taps.items():
+            sk_cost[k], sk_bytes[k] = probe.skippable_per_token_costs(k, t.inner, m.args, 16, moe_frac, t._state_kind, t._routed_only)
+
+        rows, tok_kl = [], {}
+        for k, t in taps.items():
+            pset = {p: (probe.LinearPredictor(W, b, B), n, r2) for p, (W, b, B, n, r2) in fitted[k].items()}
+            W, b, B, n, r2 = fitted[k]["full"]
+            pset["full@odd"] = (probe.LinearPredictor(W, b, B, "odd"), n, r2)
+            pset["cf_full@odd"] = (probe.LinearPredictor(W, b, B, "cf_reuse"), n, r2)
+            W, b, B, n, r2 = dfitted[k]["zero"]
+            pset["delta_copy@odd"] = (probe.LinearPredictor(W, b, B, "delta"), n, r2)
+            for p, (pred, n_params, r2) in pset.items():
+                kls, nlls, ags = [], [], []
+                for i, x in enumerate(eval_batches):
+                    bv = base(i)
+                    ctl.subs = {k: pred}
+                    r = probe.compare(bv, probe.logprobs(m, x), x)
+                    ctl.subs = {}
+                    kls.append(probe.select(r[0], pred.mode))
+                    nlls.append(probe.select(r[1], pred.mode))
+                    ags.append(probe.select(r[2], pred.mode))
+                kl = np.concatenate(kls)
+                bn = np.concatenate([probe.select(arr, pred.mode) for arr in base_nll2d])
+                s = probe.summarize(kl, np.concatenate(nlls), np.concatenate(ags), bn, 0.01)
+                s.update(
+                    module=k, layer=probe.layer_of(k), kind=k.split(".", 1)[1],
+                    stateful=t.is_stateful, state_kind=t._state_kind, routed_only=t._routed_only,
+                    state_preserved=bool(t.is_stateful and pred.mode != "all"),
+                    predictor=p, mode=pred.mode, positions="all" if pred.mode == "all" else "odd",
+                    module_flops=cost[k], pred_flops=2.0 * n_params, params=n_params,
+                    module_bytes=mbytes[k], pred_bytes_fp16=2.0 * n_params,
+                    skippable_flops_per_tok=sk_cost[k], skippable_bytes_per_tok=sk_bytes[k],
+                    flops_saved=cost[k] - 2.0 * n_params, bytes_saved=mbytes[k] - 2.0 * n_params,
+                    r2_fit=r2, r2_of="change" if pred.mode == "delta" else "output",
+                )
+                rows.append(s)
+                tok_kl[f"{k}|{p}"] = np.clip(np.maximum(kl, 0.0), 0.0, 65500.0).astype(np.float16)
+
+        assert any(r["state_preserved"] for r in rows), "stateful odd rows must flag state_preserved=True"
+        assert not any(r["state_preserved"] for r in rows if not r["stateful"])
+
+        # Run dual stacking with generous budget so both stacks populate.
+        stack_all = probe.run_stack(
+            m, ctl, eval_batches, base, base_nll, taps, fitted, rows,
+            budget_kl=10.0, safe_kl=0.01, stack_metric="bytes",
+            total_flops=sum(cost.values()), total_bytes=sum(mbytes.values()),
+            lm_head=2.0 * 32 * 64, stateless_only=False,
+        )
+        stack_st = probe.run_stack(
+            m, ctl, eval_batches, base, base_nll, taps, fitted, rows,
+            budget_kl=10.0, safe_kl=0.01, stack_metric="bytes",
+            total_flops=sum(cost.values()), total_bytes=sum(mbytes.values()),
+            lm_head=2.0 * 32 * 64, stateless_only=True,
+        )
+        assert len(stack_st) > 0 and all(not s["stateful"] for s in stack_st)
+        assert len(stack_all) >= len(stack_st)
+
+        meta = dict(
+            model="tiny-qwen4", dataset="wikitext", seq_len=16, batch_size=2,
+            budget_kl=10.0, safe_kl=0.01, stack_metric="bytes",
+            n_taps=len(taps), n_all_taps=len(taps), n_stateless=4, n_stateful=4,
+            d=32, vocab=64, moe_active_frac=moe_frac,
+            sublayer_flops_total=sum(cost.values()),
+            stateless_flops_total=sum(cost[k] for k, t in taps.items() if not t.is_stateful),
+            lm_head_flops=2.0 * 32 * 64, base_nll=float(base_nll.mean()),
+            eval_tokens_scored=int(base_nll.size),
+            sublayer_bytes_total=sum(mbytes.values()),
+            stateless_bytes_total=sum(mbytes[k] for k, t in taps.items() if not t.is_stateful),
+        )
+        probe._write_json_atomic(out / "sweep.json", {
+            "meta": meta, "sweep": rows, "stack": stack_all, "stack_stateless": stack_st,
+        })
+        np.savez_compressed(out / "token_kl.npz", **tok_kl)
+
+        # 4. Run report.py end-to-end and verify generated markdown & figures.
+        old_argv = sys.argv
+        try:
+            sys.argv = ["report.py", str(out), "--token-predictor", "rank8"]
+            report.main()
+        finally:
+            sys.argv = old_argv
+
+        md = (out / "report.md").read_text()
+        assert "Stateless sublayers only" in md
+        assert "Pre-norm residual stream profile" in md
+        assert "Counterfactual Residual Reuse" in md
+        assert "state_preserved" in md
+        for fig_name in ("kl_heatmap.png", "r2_vs_kl.png", "stack_curve.png",
+                         "token_safe_hist.png", "prenorm_profile.png", "shared_component.png"):
+            assert (out / "figures" / fig_name).exists(), f"missing figure {fig_name}"
+    print("[PASS] routed-only tap parity, full 3-phase probe, dual stacks, and report.py figures")
+
+
+def test_spearman_ties():
+    """Verify tie-aware Spearman handles tied zeros exactly (double-argsort fails here)."""
+    x = np.array([0.0, 0.0, 0.0, 0.0, 1.0])
+    y = np.array([0.0, 0.0, 0.0, 0.0, -1.0])
+    rho = report._spearman(x, y)
+    assert abs(rho - (-1.0)) < 1e-12, f"expected exact -1.0 on tied zeros + opposite spike, got {rho}"
+    rho2 = report._spearman([0.0, 0.0, 0.0, 0.0, 1.0, 2.0], [0.0, 0.0, 0.0, 0.0, 2.0, 1.0])
+    assert abs(rho2 - 0.92) < 1e-12, f"expected exact 0.92, got {rho2}"
+    assert np.isnan(report._spearman(np.zeros(5), np.arange(5)))
+    print("[PASS] tie-aware Spearman rank correlation")
+
+
+def test_bench_on_synthetic_hybrid_moe():
+    """Verify bench.py parts A, B, C, D run cleanly on TinyQwen4Like."""
+    m = TinyQwen4Like(vocab=64, d=32, hidden=16, n_layers=4)
+    ms, _ = bench._prefill_and_decode(m, 64, prompt_len=8, steps=4, warmup=2)
+    assert ms > 0 and np.isfinite(ms)
+    breakdown, sample_moe = bench._time_isolated_components(m, m.layers, 64, prompt_len=8, iters=3)
+    assert len(breakdown) >= 4 and sample_moe is not None
+    assert any("shared_expert" in r["attr"] for r in breakdown)
+    sync_res = bench._bench_sync_overhead(m, m.layers, 64, prompt_len=8, steps=4, strides=(1, 2))
+    assert "no_mid_sync" in sync_res and "every_1_layers" in sync_res
+    topk_rows = bench._bench_dynamic_topk(sample_moe, m.args, iters=5)
+    assert topk_rows is not None and len(topk_rows) >= 2
+    print("[PASS] bench.py Parts A/B/C/D end-to-end on synthetic hybrid MoE")
+
+
+def test_check_main():
+    """Verify check.py main() runs cleanly end-to-end on TinyQwen4Like."""
+    import check
+
+    class DummyTok:
+        def encode(self, text):
+            return [ord(c) % 64 for c in text[:32]]
+
+    orig_load = probe.load_model
+    orig_argv = sys.argv
+    try:
+        probe.load_model = lambda path, loader="auto": (TinyQwen4Like(), DummyTok(), "synthetic")
+        sys.argv = ["check.py", "--model", "synthetic-qwen4", "--moe-routed-only", "--seq-len", "16", "--batch-size", "2"]
+        check.main()
+    finally:
+        probe.load_model = orig_load
+        sys.argv = orig_argv
+    print("[PASS] check.py main() end-to-end on synthetic hybrid MoE")
+
+
+if __name__ == "__main__":
+    test_centered_rrr_nesting()
+    test_counterfactual_residual_reuse()
+    test_prenorm_frozen_rms_diagnostics()
+    test_taxonomy_and_cost_accounting()
+    test_routed_only_tap_parity_and_end_to_end()
+    test_spearman_ties()
+    test_bench_on_synthetic_hybrid_moe()
+    test_check_main()
+    print("\nALL TESTS PASSED")
