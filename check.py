@@ -73,6 +73,7 @@ def main():
     ap.add_argument("--ranks", default="16,64,256")
     ap.add_argument("--no-delta", action="store_true")
     ap.add_argument("--no-cf", action="store_true")
+    ap.add_argument("--no-plato-ab", action="store_true")
     args = ap.parse_args()
 
     model, tok, loader = probe.load_model(args.model, args.loader)
@@ -239,6 +240,8 @@ def main():
 
     ranks = [int(r) for r in args.ranks.split(",") if r]
     n_all_preds = 3 + len(ranks)  # zero, mean, ranks..., full
+    if not args.no_plato_ab:
+        n_all_preds += 2 * (len(ranks) + 1)  # *_scaled and proc*/procrustes
     n_odd_preds = 0
     if not args.no_cf or not args.no_delta:
         n_odd_preds += 1  # full@odd

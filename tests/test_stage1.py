@@ -219,8 +219,8 @@ def test_centered_rrr_nesting():
     )
 
     # Verify LinearPredictor predictions match exact closed-form MSE.
-    for name in ("zero", "mean", "rank4", "full"):
-        W, b, B, _, r2_fit = fitted[name]
+    for name in ("zero", "mean", "rank4", "rank4_scaled", "proc4", "full", "full_scaled", "procrustes"):
+        W, b, B, _, r2_fit, _ = fitted[name]
         pred = probe.LinearPredictor(W, b, B)
         yhat = np.asarray(pred(mx.array(X)))
         Y64 = Y.astype(np.float64)
@@ -228,6 +228,52 @@ def test_centered_rrr_nesting():
         r2_emp = 1.0 - np.sum((Y64 - yhat.astype(np.float64)) ** 2) / sst
         assert abs(r2_emp - r2_fit) <= 1e-3 * max(1.0, abs(r2_emp)), f"{name}: r2_emp={r2_emp} vs r2_fit={r2_fit}"
     print("[PASS] centered RRR nesting & massive-mean invariance")
+
+
+def test_plato_ab_invariants():
+    """Verify matched-cost Plato A/B: exact Frobenius spread preservation & anisotropic Procrustes recovery."""
+    rng = np.random.default_rng(99)
+    N, d = 512, 16
+    # Strongly anisotropic X (channel scales span 100x).
+    scales = np.geomspace(0.1, 10.0, d)
+    X = (rng.normal(size=(N, d)) * scales + rng.normal(scale=5.0, size=(1, d))).astype(np.float32)
+    # Random orthogonal rotation Q + global scale 3.5 + constant offset.
+    Q, _ = np.linalg.qr(rng.normal(size=(d, d)))
+    mu_y = rng.normal(scale=10.0, size=(1, d))
+    Y_clean = (3.5 * (X - X.mean(0, keepdims=True)) @ Q + mu_y).astype(np.float32)
+
+    st = probe.Stats(d, d, diagnostics=True)
+    st.add(mx.array(X), mx.array(Y_clean))
+    fitted = probe.fit_predictors(st, ranks=[4, 8], ridge=1e-3, plato_ab=True)
+
+    # 1. Exact matched parameter counts across all 3 arms at every cost tier.
+    for r in (4, 8):
+        assert fitted[f"rank{r}"][3] == fitted[f"rank{r}_scaled"][3] == fitted[f"proc{r}"][3]
+    assert fitted["full"][3] == fitted["full_scaled"][3] == fitted["procrustes"][3]
+
+    # 2. Orthogonal Procrustes recovers Q and s=3.5 exactly even on 100x anisotropic X!
+    W_p, b_p, B_p, _, r2_p, meta_p = fitted["procrustes"]
+    assert abs(meta_p["scale_factor"] - 3.5) < 1e-3, f"expected scale 3.5, got {meta_p['scale_factor']}"
+    assert r2_p > 0.9999, f"Procrustes should recover anisotropic rotation exactly: R2={r2_p}"
+
+    # 3. Spread-matched RRR restores exact centered Frobenius norm when noise shrinks raw RRR.
+    Y_noisy = (Y_clean + rng.normal(scale=20.0, size=(N, d))).astype(np.float32)
+    st2 = probe.Stats(d, d, diagnostics=True)
+    st2.add(mx.array(X), mx.array(Y_noisy))
+    f2 = probe.fit_predictors(st2, ranks=[4], ridge=1e-2, plato_ab=True)
+    Yc = Y_noisy.astype(np.float64) - Y_noisy.astype(np.float64).mean(0, keepdims=True)
+    target_norm = np.linalg.norm(Yc)
+    for raw_k, sc_k in (("rank4", "rank4_scaled"), ("full", "full_scaled")):
+        W_r, b_r, B_r = f2[raw_k][:3]
+        W_s, b_s, B_s, _, _, ms = f2[sc_k]
+        yh_r = np.asarray(probe.LinearPredictor(W_r, b_r, B_r)(mx.array(X)), dtype=np.float64)
+        yh_s = np.asarray(probe.LinearPredictor(W_s, b_s, B_s)(mx.array(X)), dtype=np.float64)
+        nr = np.linalg.norm(yh_r - yh_r.mean(0, keepdims=True))
+        ns = np.linalg.norm(yh_s - yh_s.mean(0, keepdims=True))
+        assert nr < target_norm * 0.98, f"raw {raw_k} should shrink under noise: {nr} vs {target_norm}"
+        assert abs(ns - target_norm) / target_norm < 1e-3, f"{sc_k} must match target Frobenius spread: {ns} vs {target_norm}"
+        assert ms["scale_factor"] > 1.0
+    print("[PASS] Plato's Key A/B invariants (matched params, exact anisotropic Procrustes, exact Frobenius spread)")
 
 
 def test_counterfactual_residual_reuse():
@@ -383,13 +429,14 @@ def test_routed_only_tap_parity_and_end_to_end():
 
         rows, tok_kl = [], {}
         for k, t in taps.items():
-            pset = {p: (probe.LinearPredictor(W, b, B), n, r2) for p, (W, b, B, n, r2) in fitted[k].items()}
-            W, b, B, n, r2 = fitted[k]["full"]
-            pset["full@odd"] = (probe.LinearPredictor(W, b, B, "odd"), n, r2)
-            pset["cf_full@odd"] = (probe.LinearPredictor(W, b, B, "cf_reuse"), n, r2)
-            W, b, B, n, r2 = dfitted[k]["zero"]
-            pset["delta_copy@odd"] = (probe.LinearPredictor(W, b, B, "delta"), n, r2)
-            for p, (pred, n_params, r2) in pset.items():
+            pset = {p: (probe.LinearPredictor(W, b, B), n, r2, pmeta)
+                    for p, (W, b, B, n, r2, pmeta) in fitted[k].items()}
+            W, b, B, n, r2, pmeta = fitted[k]["full"]
+            pset["full@odd"] = (probe.LinearPredictor(W, b, B, "odd"), n, r2, pmeta)
+            pset["cf_full@odd"] = (probe.LinearPredictor(W, b, B, "cf_reuse"), n, r2, pmeta)
+            W, b, B, n, r2, pmeta = dfitted[k]["zero"]
+            pset["delta_copy@odd"] = (probe.LinearPredictor(W, b, B, "delta"), n, r2, pmeta)
+            for p, (pred, n_params, r2, pmeta) in pset.items():
                 kls, nlls, ags = [], [], []
                 for i, x in enumerate(eval_batches):
                     bv = base(i)
@@ -406,7 +453,11 @@ def test_routed_only_tap_parity_and_end_to_end():
                     module=k, layer=probe.layer_of(k), kind=k.split(".", 1)[1],
                     stateful=t.is_stateful, state_kind=t._state_kind, routed_only=t._routed_only,
                     state_preserved=bool(t.is_stateful and pred.mode != "all"),
-                    predictor=p, mode=pred.mode, positions="all" if pred.mode == "all" else "odd",
+                    predictor=p, mode=pred.mode,
+                    family=pmeta.get("family", "rrr_raw"),
+                    base_pred=pmeta.get("base_pred", p),
+                    scale_factor=float(pmeta.get("scale_factor", 1.0)),
+                    positions="all" if pred.mode == "all" else "odd",
                     module_flops=cost[k], pred_flops=2.0 * n_params, params=n_params,
                     module_bytes=mbytes[k], pred_bytes_fp16=2.0 * n_params,
                     skippable_flops_per_tok=sk_cost[k], skippable_bytes_per_tok=sk_bytes[k],
@@ -464,11 +515,13 @@ def test_routed_only_tap_parity_and_end_to_end():
         assert "Stateless sublayers only" in md
         assert "Pre-norm residual stream profile" in md
         assert "Counterfactual Residual Reuse" in md
+        assert "A/B attribution: scale shrinkage & orthogonal geometry" in md
+        assert "Scale-effect stratification" in md
         assert "state_preserved" in md
-        for fig_name in ("kl_heatmap.png", "r2_vs_kl.png", "stack_curve.png",
+        for fig_name in ("kl_heatmap.png", "r2_vs_kl.png", "plato_ab.png", "stack_curve.png",
                          "token_safe_hist.png", "prenorm_profile.png", "shared_component.png"):
             assert (out / "figures" / fig_name).exists(), f"missing figure {fig_name}"
-    print("[PASS] routed-only tap parity, full 3-phase probe, dual stacks, and report.py figures")
+    print("[PASS] routed-only tap parity, full 3-phase probe, dual stacks, Plato A/B, and report.py figures")
 
 
 def test_spearman_ties():
@@ -520,6 +573,7 @@ def test_check_main():
 
 if __name__ == "__main__":
     test_centered_rrr_nesting()
+    test_plato_ab_invariants()
     test_counterfactual_residual_reuse()
     test_prenorm_frozen_rms_diagnostics()
     test_taxonomy_and_cost_accounting()

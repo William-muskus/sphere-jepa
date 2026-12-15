@@ -572,15 +572,24 @@ def residual_diagnostics(rs):
     return prof, ch_rms.astype(np.float32)
 
 
-def fit_predictors(st, ranks, ridge):
+def fit_predictors(st, ranks, ridge, plato_ab=True):
     """Closed-form predictors from sufficient statistics.
 
-    Returns {name: (W, b, B, n_params, r2_fit)}; prediction = (x @ W) (@ B) + b.
+    Returns {name: (W, b, B, n_params, r2_fit, meta_dict)};
+    prediction = (x @ W) (@ B) + b.
+
     Centered reduced-rank regression (Izenman 1975): ridge in per-dimension
     RMS-standardized coordinates, top-r eigenvectors of the CENTERED fitted
     output covariance, and an unconstrained full d_out intercept b = mu_y - mu_x @ W_r.
-    This guarantees `mean` is nested inside every `rank_r` predictor even under
-    massive shared components.
+
+    When plato_ab=True (and st.yty is available), also fits matched-cost A/B
+    variants inspired by Plato's Key (Hazy Research, 2026):
+      - `rank{r}_scaled`, `full_scaled`: exact same W_r rescaled by
+        s = sqrt(tr(Sigma_Y) / tr(Sigma_Yhat)) to remove MSE variance shrinkage
+        (isolates scale effect at identical subspace, params, FLOPs, bytes).
+      - `proc{r}`, `procrustes`: orthogonal Procrustes rotation + Frobenius
+        spread matching in top-r PCs or full space (isolates orthogonal
+        spectrum-preserving geometry at identical params, FLOPs, bytes).
     """
     d1, dout = st.xty.shape
     din = d1 - 1
@@ -606,18 +615,41 @@ def fit_predictors(st, ranks, ridge):
         sse = st.yy - 2.0 * np.sum(Wp * st.xty) + np.sum(Wp * (st.xtx @ Wp))
         return float(1.0 - sse / sst)
 
+    C_xx = st.xtx[:-1, :-1] - n * np.outer(mu_x, mu_x)
+    C_xx = 0.5 * (C_xx + C_xx.T)
+    C_xy = st.xty[:-1, :] - n * np.outer(mu_x, mu_y)
+    tr_y = max(sst, 0.0)  # sum of squared centered target norms = n * tr(Sigma_Y)
+    tr_x = max(float(np.trace(C_xx)), 0.0)
+
+    def _frob_scale(W_mat):
+        tr_yh = float(np.sum(W_mat * (C_xx @ W_mat)))
+        if tr_yh <= 1e-12 or tr_y <= 1e-12:
+            return 1.0
+        return float(math.sqrt(tr_y / tr_yh))
+
     out = {}
     z_w = np.zeros((din, dout), dtype=np.float64)
     z_b = np.zeros(dout, dtype=np.float64)
-    out["zero"] = (z_w, z_b, None, 0, r2(z_w, z_b))
-    out["mean"] = (z_w, mu_y.copy(), None, dout, r2(z_w, mu_y))
+    out["zero"] = (z_w, z_b, None, 0, r2(z_w, z_b), {"family": "baseline", "base_pred": "zero", "scale_factor": 0.0})
+    out["mean"] = (z_w, mu_y.copy(), None, dout, r2(z_w, mu_y), {"family": "baseline", "base_pred": "mean", "scale_factor": 0.0})
 
     # Centered fitted-output covariance for Izenman reduced-rank regression.
-    C_xx = st.xtx[:-1, :-1] - n * np.outer(mu_x, mu_x)
     M = W_slope.T @ C_xx @ W_slope
     M = 0.5 * (M + M.T)
     evals, evecs = np.linalg.eigh(M)
     order = np.argsort(evals)[::-1]
+
+    # Optional PC bases for low-rank Procrustes A/B (Plato's Key Fig. 4b).
+    can_plato = bool(plato_ab and st.yty is not None)
+    Px_all = Py_all = C_yy = None
+    if can_plato:
+        C_yy = st.yty - n * np.outer(mu_y, mu_y)
+        C_yy = 0.5 * (C_yy + C_yy.T)
+        ex, vx = np.linalg.eigh(C_xx)
+        ey, vy = np.linalg.eigh(C_yy)
+        Px_all = vx[:, np.argsort(ex)[::-1]]
+        Py_all = vy[:, np.argsort(ey)[::-1]]
+
     for r in ranks:
         if r >= min(din, dout):
             continue
@@ -627,8 +659,48 @@ def fit_predictors(st, ranks, ridge):
         W_r = A @ B                # (din, dout)
         b_r = mu_y - mu_x @ W_r    # unconstrained d_out intercept
         n_params = din * r + r * dout + dout
-        out[f"rank{r}"] = (A, b_r, B, n_params, r2(W_r, b_r))
-    out["full"] = (W_slope, b_full, None, din * dout + dout, r2(W_slope, b_full))
+        out[f"rank{r}"] = (A, b_r, B, n_params, r2(W_r, b_r),
+                           {"family": "rrr_raw", "base_pred": f"rank{r}", "scale_factor": 1.0})
+        if can_plato:
+            # A/B 1: spread-matched RRR (exact same subspace/params, removes MSE norm shrinkage).
+            s_r = _frob_scale(W_r)
+            A_s = A * s_r
+            W_rs = W_r * s_r
+            b_rs = mu_y - mu_x @ W_rs
+            out[f"rank{r}_scaled"] = (A_s, b_rs, B, n_params, r2(W_rs, b_rs),
+                                      {"family": "rrr_scaled", "base_pred": f"rank{r}", "scale_factor": s_r})
+            # A/B 2: PC-subspace orthogonal Procrustes (Plato's Key Fig. 4b).
+            Px = Px_all[:, :r]
+            Py = Py_all[:, :r]
+            Mr = Px.T @ C_xy @ Py
+            Ur, _, Vtr = np.linalg.svd(Mr, full_matrices=False)
+            Rr = Ur @ Vtr
+            tx_r = max(float(np.sum(Px * (C_xx @ Px))), 0.0)
+            ty_r = max(float(np.sum(Py * (C_yy @ Py))), 0.0)
+            s_p = float(math.sqrt(ty_r / tx_r)) if (tx_r > 1e-12 and ty_r > 1e-12) else 1.0
+            A_p = (Px @ Rr) * s_p
+            B_p = Py.T
+            W_p = A_p @ B_p
+            b_p = mu_y - mu_x @ W_p
+            out[f"proc{r}"] = (A_p, b_p, B_p, n_params, r2(W_p, b_p),
+                               {"family": "procrustes", "base_pred": f"rank{r}", "scale_factor": s_p})
+
+    n_full = din * dout + dout
+    out["full"] = (W_slope, b_full, None, n_full, r2(W_slope, b_full),
+                   {"family": "rrr_raw", "base_pred": "full", "scale_factor": 1.0})
+    if can_plato:
+        s_f = _frob_scale(W_slope)
+        W_fs = W_slope * s_f
+        b_fs = mu_y - mu_x @ W_fs
+        out["full_scaled"] = (W_fs, b_fs, None, n_full, r2(W_fs, b_fs),
+                              {"family": "rrr_scaled", "base_pred": "full", "scale_factor": s_f})
+        U, _, Vt = np.linalg.svd(C_xy, full_matrices=False)
+        R_full = U @ Vt
+        s_pf = float(math.sqrt(tr_y / tr_x)) if (tr_x > 1e-12 and tr_y > 1e-12) else 1.0
+        W_pf = R_full * s_pf
+        b_pf = mu_y - mu_x @ W_pf
+        out["procrustes"] = (W_pf, b_pf, None, n_full, r2(W_pf, b_pf),
+                             {"family": "procrustes", "base_pred": "full", "scale_factor": s_pf})
     return out
 
 
@@ -686,12 +758,21 @@ class LinearPredictor:
 
 def save_predictors(path, fitted):
     arrays, info = {}, {}
-    for p, (W, b, B, n, r2) in fitted.items():
+    for p, entry in fitted.items():
+        W, b, B, n, r2 = entry[:5]
+        pmeta = entry[5] if len(entry) > 5 else {}
         arrays[f"{p}__W"] = np.asarray(W, dtype=np.float32)
         arrays[f"{p}__b"] = np.asarray(b, dtype=np.float32)
         if B is not None:
             arrays[f"{p}__B"] = np.asarray(B, dtype=np.float32)
-        info[p] = {"params": int(n), "r2_fit": float(r2), "fmt": "v1.2"}
+        info[p] = {
+            "params": int(n),
+            "r2_fit": float(r2),
+            "family": pmeta.get("family", "rrr_raw"),
+            "base_pred": pmeta.get("base_pred", p),
+            "scale_factor": float(pmeta.get("scale_factor", 1.0)),
+            "fmt": "v1.2",
+        }
     np.savez(path, **arrays, __info__=np.array(json.dumps(info)))
 
 
@@ -710,7 +791,12 @@ def load_predictors(path):
             B = z[f"{p}__B"] if f"{p}__B" in z else None
             W = A[:-1]
             b = A[-1] @ B if B is not None else A[-1]
-        out[p] = (W, b, B, v["params"], v["r2_fit"])
+        pmeta = {
+            "family": v.get("family", "rrr_raw"),
+            "base_pred": v.get("base_pred", p),
+            "scale_factor": float(v.get("scale_factor", 1.0)),
+        }
+        out[p] = (W, b, B, v["params"], v["r2_fit"], pmeta)
     return out
 
 
@@ -838,7 +924,7 @@ def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
                 continue
             ok.append(r)
         if ok:
-            key_fn = (lambda r: r["bytes_saved"]) if stack_metric == "bytes" else (lambda r: r["flops_saved"])
+            key_fn = (lambda r: (r["bytes_saved"], -r["kl_mean"])) if stack_metric == "bytes" else (lambda r: (r["flops_saved"], -r["kl_mean"]))
             choice[k] = max(ok, key=key_fn)
 
     denom_key = "bytes_saved" if stack_metric == "bytes" else "flops_saved"
@@ -853,7 +939,7 @@ def run_stack(model, ctl, eval_batches, base, base_nll, taps, fitted, rows,
 
     stack_rows, saved_f, saved_b, active = [], 0.0, 0.0, {}
     for step, k in enumerate(order, 1):
-        W, b, B, _, _ = fitted[k][choice[k]["predictor"]]
+        W, b, B = fitted[k][choice[k]["predictor"]][:3]
         active[k] = LinearPredictor(W, b, B)
         saved_f += choice[k]["flops_saved"]
         saved_b += choice[k]["bytes_saved"]
@@ -929,6 +1015,8 @@ def main():
                     help="memory for fit statistics; more taps than fit are fitted in extra passes")
     ap.add_argument("--no-delta", action="store_true", help="skip difference-fitted anchored delta predictors")
     ap.add_argument("--no-cf", action="store_true", help="skip Counterfactual Residual Reuse predictors")
+    ap.add_argument("--no-plato-ab", action="store_true",
+                    help="skip spread-matched (*_scaled) and Procrustes (proc*, procrustes) A/B predictors")
     ap.add_argument("--delta-rank", type=int, default=64)
     ap.add_argument("--skip-stack", action="store_true")
     ap.add_argument("--resume", action="store_true",
@@ -995,6 +1083,7 @@ def main():
     ranks = [int(r) for r in args.ranks.split(",") if r]
     use_delta = not args.no_delta
     use_cf = not args.no_cf
+    use_plato = not args.no_plato_ab
     pdir = out / "predictors"
     diag_path = out / "diagnostics.json"
     rms_path = out / "channel_rms.npz"
@@ -1039,11 +1128,11 @@ def main():
                     log(f"fit group {g_idx + 1}/{n_groups} batch {j + 1}/{len(fit_batches)}")
             ctl.record = False
             for k in names:
-                fitted[k] = fit_predictors(ctl.stats[k], ranks, args.ridge)
+                fitted[k] = fit_predictors(ctl.stats[k], ranks, args.ridge, plato_ab=use_plato)
                 save_predictors(pdir / f"{k}.npz", fitted[k])
                 diag[k] = diagnostics(ctl.stats[k])
                 if use_delta:
-                    dfitted[k] = fit_predictors(ctl.dstats[k], [args.delta_rank], args.ridge)
+                    dfitted[k] = fit_predictors(ctl.dstats[k], [args.delta_rank], args.ridge, plato_ab=False)
                     save_predictors(pdir / f"{k}.delta.npz", dfitted[k])
             for k in pnames:
                 if ctl.prenorm[k].n > 0:
@@ -1057,23 +1146,27 @@ def main():
         log("predictors fitted, diagnostics and pre-norm channel_rms written")
 
     def predictor_set(k):
-        """name -> (predictor, n_params, r2 of its fitted target)."""
-        ps = {p: (LinearPredictor(W, b, B), n, r2) for p, (W, b, B, n, r2) in fitted[k].items()}
+        """name -> (predictor, n_params, r2, pmeta)."""
+        ps = {}
+        for p, (W, b, B, n, r2, pmeta) in fitted[k].items():
+            if not use_plato and pmeta.get("family") in ("rrr_scaled", "procrustes"):
+                continue
+            ps[p] = (LinearPredictor(W, b, B), n, r2, pmeta)
         if use_cf or use_delta:
-            W, b, B, n, r2 = fitted[k]["full"]
-            ps["full@odd"] = (LinearPredictor(W, b, B, "odd"), n, r2)
+            W, b, B, n, r2, pmeta = fitted[k]["full"]
+            ps["full@odd"] = (LinearPredictor(W, b, B, "odd"), n, r2, pmeta)
         if use_cf:
             for src, dst in ((f"rank{args.delta_rank}", f"cf_rank{args.delta_rank}"), ("full", "cf_full")):
                 if src in fitted[k]:
-                    W, b, B, n, r2 = fitted[k][src]
-                    ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "cf_reuse"), n, r2)
+                    W, b, B, n, r2, pmeta = fitted[k][src]
+                    ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "cf_reuse"), n, r2, pmeta)
         if use_delta:
             rename = {"zero": "delta_copy", f"rank{args.delta_rank}": f"delta_rank{args.delta_rank}",
                       "full": "delta_full"}
             for src, dst in rename.items():
                 if src in dfitted[k]:
-                    W, b, B, n, r2 = dfitted[k][src]
-                    ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "delta"), n, r2)
+                    W, b, B, n, r2, pmeta = dfitted[k][src]
+                    ps[f"{dst}@odd"] = (LinearPredictor(W, b, B, "delta"), n, r2, pmeta)
         return ps
 
     # ---- phase 2: one-at-a-time sweep
@@ -1114,7 +1207,7 @@ def main():
         mod_tok_path = out / "token_kl" / f"{k}.npz"
         mod_tok = dict(np.load(mod_tok_path)) if mod_tok_path.exists() else {}
         tap = taps[k]
-        for p, (pred, n_params, r2) in missing:
+        for p, (pred, n_params, r2, pmeta) in missing:
             kls, nlls, ags = [], [], []
             for i, x in enumerate(eval_batches):
                 bv = base(i)
@@ -1135,6 +1228,9 @@ def main():
                 routed_only=tap._routed_only,
                 state_preserved=bool(tap.is_stateful and pred.mode != "all"),
                 predictor=p, mode=pred.mode,
+                family=pmeta.get("family", "rrr_raw"),
+                base_pred=pmeta.get("base_pred", p),
+                scale_factor=float(pmeta.get("scale_factor", 1.0)),
                 positions="all" if pred.mode == "all" else "odd",
                 module_flops=cost[k], pred_flops=pred_flops, params=n_params,
                 module_bytes=mbytes[k], pred_bytes_fp16=pred_bytes,

@@ -217,20 +217,21 @@ over directly—along with their exact failure modes.
 | **LeWorldModel** ([arXiv 2603.19312](https://arxiv.org/abs/2603.19312)) & **LeJEPA** ([arXiv 2511.08544](https://arxiv.org/abs/2511.08544)) | Two-term JEPA (`MSE + λ·SIGReg`), 15M params, no EMA/stop-grad. Details in 4.3. | Base model of INTACT and SADL; confirmed KL > MSE, predictor width knee, dropout 0.1, pre-norm guard placement, and failure of isotropic prior on anisotropic manifolds. |
 | **LeVJEPA** ([arXiv 2608.27395](https://arxiv.org/abs/2608.27395)) | Random token dropping cuts video pretraining compute 5.6–20.8× while improving accuracy. | Measured evidence of large token-level redundancy in transformers. |
 | **Seq-VCR** ([arXiv 2411.02344](https://arxiv.org/abs/2411.02344)), **MCR²** ([arXiv 2006.08558](https://arxiv.org/abs/2006.08558)) | Intermediate variance-covariance and log-det coding-rate regularization. | Basis of SADL's $F_{\text{exc}}$ and alternative Stage 3 guard baseline. |
+| **Plato's Key** ([Hazy Research, Nov 2026](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)) | Across 12 base LLMs (8 families, 1.5B–27B), a closed-form orthogonal Procrustes rotation + single global Frobenius scale transfers factual keys at 41% accuracy (73% of self-swap); chains $A \to B \to C$ retain 99%; top 256 PCs retain 74% (16 PCs: 4%, 512 PCs: 87%); unlocks 18% of dark memories. Unrescaled ridge and MLPs lose 11–1 to Procrustes; rescaling ridge to match target spread makes it competitive (4–3); **whitening hurts** (2–5); selecting swap layers by geometric mKNN yields 4.5% vs. 41% by functional transfer. | **(a)** Directly exposes **MSE scale-shrinkage**: Stage 1 runs a matched-cost A/B separating scale (`*_scaled` vs. `raw`) and orthogonal geometry (`proc*` vs. `*_scaled`), stratified by $R^2$. **(b)** Independently confirms INTACT (geometric similarity $\neq$ functional transfer) and LeWM (whitening/isotropic priors destroy useful anisotropic spectra; ~256D semantic knee). **(c)** Motivates a Stage 2/3 **cross-model Platonic donor** variant (`Qwen3-0.6B → rotate → Qwen4-35B` upper layers). |
 
 #### 4.2.1 Synthesis: `selfpred` as a Depth-Wise JEPA
 
-Each 2026 JEPA paper solves one piece of the same problem—and leaves a gap
-that the others fill:
-- **Selective collapse (INTACT + SADL):** The point of a JEPA is *not* to
-  preserve every dimension isotropically (which wastes capacity on nuisance),
-  nor to let predictors collapse everything (which destroys control). Collapse
-  is desirable in the **null space of the decision quotient** and fatal inside
-  the **decision-relevant subspace**. In `selfpred`, the frozen LLM's
-  next-token distribution $P(w_{t+1} \mid x_{\le t})$ gives us a universal,
-  dense decision quotient across language and code, while frozen-RMS SADL
-  guards the encoder/residual supply from collapsing beneath the base model's
-  natural floor.
+Each 2026 JEPA paper (and *Plato's Key* on LLMs) solves one piece of the same
+problem—and leaves a gap that the others fill:
+- **Selective collapse + anisotropic scale preservation (INTACT + SADL + Plato's Key):**
+  The point of a JEPA is *not* to whiten representations into an isotropic
+  Gaussian (which hurts both LeWM on Two-Room and *Plato's Key* Fig. 2b), nor
+  to let MSE shrink variance toward the mean. Collapse is desirable in the
+  **null space of the decision quotient** and fatal inside the
+  **decision-relevant subspace** (roughly ~256–512D in LLMs). In `selfpred`,
+  the frozen LLM's next-token distribution $P(w_{t+1} \mid x_{\le t})$ gives a
+  universal, dense decision quotient, while frozen-RMS SADL guards the
+  pre-norm residual supply from dropping below the base model's natural floor.
 - **Hidden state via residual reuse (Counterfactual WM):** Local predictors
   lack access to long-range context (KV cache / DeltaNet state). Carrying the
   last full-compute token's factual residual $r_{t-1} = y_{t-1} - \mu(x_{t-1})$
@@ -239,7 +240,7 @@ that the others fill:
 - **Short hops anchored by waypoints (H-JEPA + Short Hops + Guarded A):**
   Never run long open-loop skips; substitute short spans inside macro-blocks
   and re-anchor at exact compute boundaries or batched self-speculative
-  verification.
+  verification (or test cross-model Platonic handoff from a tiny dense donor).
 
 ### 4.3 LeWorldModel, full paper: what it confirms and what it changes
 
@@ -314,18 +315,29 @@ the Mac Studio? (H1 + systems reality check)
      `w.dtype.size * 8 / bits` for quantized packing, and for KV-attention
      separately tracks **per-token skippable** read/output weights (`q_proj`,
      `o_proj`) vs. non-skippable KV-write weights (`k_proj`, `v_proj`).
-3. **Fit (closed-form, centered RRR).** On fit text, accumulates float64
-   sufficient statistics per sublayer (processed in memory-bounded groups) and
-   fits:
+3. **Fit (closed-form centered RRR + matched-cost Plato's Key A/B).** On fit
+   text, accumulates float64 sufficient statistics per sublayer (processed in
+   memory-bounded groups) and fits, at **zero extra forward passes**:
    - `zero` (skip), `mean` (constant update),
-   - **Centered reduced-rank ridge regression** (`rank16`, `rank64`, `rank256`):
-     ridge in per-dimension RMS-standardized coordinates, top-$r$ eigenvectors
-     of the **centered** fitted-output covariance, plus an **unconstrained full
-     `d_out` bias** $b = \bar{y} - \bar{x} W_r$ applied after $B$
-     ($(x A) B + b$). Centering keeps the massive shared mean vector from
-     consuming rank dimensions and guarantees `mean` $\subset$ `rank16`
+   - **Centered reduced-rank ridge regression** (`rank16`, `rank64`, `rank256`,
+     `full`): ridge in per-dimension RMS-standardized coordinates, top-$r$
+     eigenvectors of the **centered** fitted-output covariance, plus an
+     **unconstrained full `d_out` bias** $b = \bar{y} - \bar{x} W_r$ applied
+     after $B$ ($(x A) B + b$), guaranteeing `mean` $\subset$ `rank16`
      $\subset$ `rank64` $\subset$ `rank256` $\subset$ `full`.
-   - `full` linear map.
+   - **Matched-cost A/B attribution (Plato's Key, enabled by default;
+     `--no-plato-ab` disables):** at identical parameter count, FLOPs, and
+     decode bytes for every rank $r$ and `full`:
+     - *A/B 1 — Pure scale-shrinkage effect (`rank{r}_scaled`, `full_scaled`
+       vs. `rank{r}`, `full`):* exact same matrix $W_r$ rescaled by
+       $s = \sqrt{\operatorname{tr}(\Sigma_Y) / \operatorname{tr}(\Sigma_{\hat{Y}})}$
+       to match the target's centered Frobenius spread (isolating MSE norm
+       shrinkage alone).
+     - *A/B 2 — Orthogonal geometry effect (`proc{r}`, `procrustes` vs.
+       `rank{r}_scaled`, `full_scaled`):* closed-form orthogonal Procrustes
+       rotation + Frobenius spread in top-$r$ PCs or full space (isolating
+       spectrum-preserving orthogonality vs. unconstrained linear maps at
+       identical scale and cost).
 4. **Pre-norm residual stream diagnostics & frozen per-channel RMS.** Alongside
    sublayer input/output profiles, captures each transformer block's **pre-norm
    residual input** (handling both standard `(B, T, d)` and Qwen4's multi-stream
@@ -350,17 +362,22 @@ the Mac Studio? (H1 + systems reality check)
      updates still ran on odd positions).
 6. **Dual cumulative stacking.** Runs **two** cumulative stacks (configurable
    metric `--stack-metric bytes|flops`, requiring positive savings so FP16
-   predictors never increase 4-bit decode bytes):
+   predictors never increase 4-bit decode bytes, breaking cost ties by lower
+   KL):
    - **`stack_all`**: all qualifying sublayers (honest for permanent static
      full-layer replacement), and
    - **`stack_stateless`**: **stateless sublayers only** (MoE / routed experts /
      MLP — the honest baseline for per-token dynamic skipping without touching
      KV cache or DeltaNet state).
 7. **Report (`report.py`).** Reports **stateless vs. stateful separately** in
-   the headline, tables, heatmaps, stack curves, and token-level overlap; flags
-   `state_preserved` caveats on stateful odd-position rows; plots pre-norm
-   residual diagnostics (raw vs. base-RMS-normalized `f`, `erank`, `pr`,
-   `f_exc`); and uses tie-aware Spearman rank correlation.
+   the headline, tables, heatmaps, stack curves, and token-level overlap;
+   adds a paired **Plato's Key A/B attribution** section (paired layer & token
+   win rates, median relative ΔKL %, median ΔR², stratified by
+   `stateless`/`stateful` and raw $R^2$ bucket to guard against Simpson's
+   paradox, plus `plato_ab.png`); flags `state_preserved` caveats on stateful
+   odd-position rows; plots pre-norm residual diagnostics (raw vs.
+   base-RMS-normalized `f`, `erank`, `pr`, `f_exc`); and uses tie-aware
+   Spearman rank correlation.
 
 ### 5.2 Stage 1.5: Apple Silicon / MLX Profiling & Sync Microbenchmark (`bench.py`)
 
@@ -720,4 +737,5 @@ safetensors header counts and NeMo AutoModel documentation.
 - NVFP4 training: https://arxiv.org/abs/2509.25149
 - Full-Stack FP4: https://arxiv.org/abs/2607.04422
 - mlx-lm: https://github.com/ml-explore/mlx-lm
+- Plato's Key (Hazy Research, Nov 2026): https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key
 - Qwen4-35B-A3B release & safetensors audit: https://huggingface.co/Qwen/Qwen4-35B-A3B, https://www.saliltrehan.com/post/qwen4-35b-a3b-architecture, https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/qwen/Qwen4-35B-A3B

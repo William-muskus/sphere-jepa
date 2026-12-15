@@ -256,6 +256,124 @@ def main():
           "(strongly negative = accuracy tracks harmlessness; weak = INTACT regime where KL training is needed).\n")
         w("![R2 vs KL](figures/r2_vs_kl.png)\n")
 
+    # ---- Plato's Key A/B attribution: scale shrinkage & orthogonal geometry
+    by_mod_pred = {(r["module"], r["predictor"]): r for r in rows}
+    ab_tiers = []
+    for base_p in preds:
+        if f"{base_p}_scaled" in preds:
+            proc_p = "procrustes" if base_p == "full" else f"proc{base_p.removeprefix('rank')}"
+            ab_tiers.append((base_p, f"{base_p}_scaled", proc_p if proc_p in preds else None))
+
+    if ab_tiers:
+        w("## A/B attribution: scale shrinkage & orthogonal geometry (Plato's Key)\n")
+        w("Matched-cost paired A/B comparisons at identical parameter count, FLOPs, and decode bytes:\n"
+          "- **Scale effect (`scaled` vs. `raw`)**: exact same subspace $W_r$, rescaled by Frobenius spread "
+          "$s = \\sqrt{\\mathrm{tr}(\\Sigma_Y)/\\mathrm{tr}(\\Sigma_{\\hat{Y}})}$ to remove MSE norm shrinkage.\n"
+          "- **Geometry effect (`proc` vs. `scaled`)**: orthogonal Procrustes rotation vs. unconstrained linear map "
+          "at identical cost and Frobenius spread.\n"
+          "- **Combined (`proc` vs. `raw`)**: directly tests *Plato's Key* Fig. 2b inside a single LLM's sublayers.\n")
+
+        def _paired_stats(pairs_list):
+            if not pairs_list:
+                return None
+            kl_a = np.array([a["kl_mean"] for a, _ in pairs_list], dtype=np.float64)
+            kl_b = np.array([b["kl_mean"] for _, b in pairs_list], dtype=np.float64)
+            dr2 = np.array([b["r2_fit"] - a["r2_fit"] for a, b in pairs_list], dtype=np.float64)
+            layer_wins = int(np.sum(kl_b < kl_a))
+            rel = (kl_b - kl_a) / np.maximum(kl_a, 1e-6)
+            tok_wins, tok_tot = 0, 0
+            for a, b in pairs_list:
+                ka = tok_kl.get(f"{a['module']}|{a['predictor']}")
+                kb = tok_kl.get(f"{b['module']}|{b['predictor']}")
+                if ka is not None and kb is not None and ka.size == kb.size:
+                    tok_wins += int(np.sum(kb < ka))
+                    tok_tot += int(ka.size)
+            tok_str = f"{100.0 * tok_wins / tok_tot:.1f}%" if tok_tot > 0 else "n/a"
+            return {
+                "n": len(pairs_list),
+                "layer_win_str": f"{layer_wins}/{len(pairs_list)} ({100.0 * layer_wins / len(pairs_list):.0f}%)",
+                "tok_win_str": tok_str,
+                "med_rel_pct": float(100.0 * np.median(rel)),
+                "med_dr2": float(np.median(dr2)),
+            }
+
+        w("### Matched-cost summary (all tapped sublayers)\n")
+        w("| tier | comparison | layer wins (B < A) | paired token wins | median ΔKL % | median ΔR² |")
+        w("|---|---|---|---|---|---|")
+        scale_pts, geom_pts = [], []
+        mods_all = sorted({r["module"] for r in rows})
+        for base_p, sc_p, pr_p in ab_tiers:
+            sc_pairs = [(by_mod_pred[(m, base_p)], by_mod_pred[(m, sc_p)])
+                        for m in mods_all if (m, base_p) in by_mod_pred and (m, sc_p) in by_mod_pred]
+            st_sc = _paired_stats(sc_pairs)
+            if st_sc:
+                w(f"| {base_p} | `{sc_p}` vs `{base_p}` (scale) | {st_sc['layer_win_str']} | "
+                  f"{st_sc['tok_win_str']} | {st_sc['med_rel_pct']:+.1f}% | {st_sc['med_dr2']:+.3f} |")
+            for a, b in sc_pairs:
+                scale_pts.append((a["r2_fit"], np.log10(max(b["kl_mean"], 1e-6) / max(a["kl_mean"], 1e-6)),
+                                  bool(a.get("stateful", False)), base_p))
+            if pr_p:
+                gm_pairs = [(by_mod_pred[(m, sc_p)], by_mod_pred[(m, pr_p)])
+                            for m in mods_all if (m, sc_p) in by_mod_pred and (m, pr_p) in by_mod_pred]
+                st_gm = _paired_stats(gm_pairs)
+                if st_gm:
+                    w(f"| {base_p} | `{pr_p}` vs `{sc_p}` (geometry) | {st_gm['layer_win_str']} | "
+                      f"{st_gm['tok_win_str']} | {st_gm['med_rel_pct']:+.1f}% | {st_gm['med_dr2']:+.3f} |")
+                for a, b in gm_pairs:
+                    raw_r = by_mod_pred.get((a["module"], base_p), a)
+                    geom_pts.append((raw_r["r2_fit"], np.log10(max(b["kl_mean"], 1e-6) / max(a["kl_mean"], 1e-6)),
+                                     bool(a.get("stateful", False)), base_p))
+                cb_pairs = [(by_mod_pred[(m, base_p)], by_mod_pred[(m, pr_p)])
+                            for m in mods_all if (m, base_p) in by_mod_pred and (m, pr_p) in by_mod_pred]
+                st_cb = _paired_stats(cb_pairs)
+                if st_cb:
+                    w(f"| {base_p} | `{pr_p}` vs `{base_p}` (combined) | {st_cb['layer_win_str']} | "
+                      f"{st_cb['tok_win_str']} | {st_cb['med_rel_pct']:+.1f}% | {st_cb['med_dr2']:+.3f} |")
+        w("")
+
+        # Stratified by stateless/stateful and raw R² bucket to guard against Simpson's paradox.
+        w("### Scale-effect stratification (`scaled` vs `raw`, pooled across ranks)\n")
+        w("| stratum | pairs | layer wins | paired token wins | median ΔKL % | median scale s |")
+        w("|---|---|---|---|---|---|")
+        all_sc_pairs = []
+        for base_p, sc_p, _ in ab_tiers:
+            for m in mods_all:
+                if (m, base_p) in by_mod_pred and (m, sc_p) in by_mod_pred:
+                    all_sc_pairs.append((by_mod_pred[(m, base_p)], by_mod_pred[(m, sc_p)]))
+        strata = [
+            ("stateless", [p for p in all_sc_pairs if not p[0].get("stateful", False)]),
+            ("stateful", [p for p in all_sc_pairs if p[0].get("stateful", False)]),
+            ("raw R² < 0.25 (low signal)", [p for p in all_sc_pairs if p[0]["r2_fit"] < 0.25]),
+            ("0.25 <= raw R² < 0.60", [p for p in all_sc_pairs if 0.25 <= p[0]["r2_fit"] < 0.60]),
+            ("raw R² >= 0.60 (high signal)", [p for p in all_sc_pairs if p[0]["r2_fit"] >= 0.60]),
+        ]
+        for lbl, plist in strata:
+            st = _paired_stats(plist)
+            if st:
+                med_s = float(np.median([b.get("scale_factor", 1.0) for _, b in plist]))
+                w(f"| {lbl} | {st['n']} | {st['layer_win_str']} | {st['tok_win_str']} | "
+                  f"{st['med_rel_pct']:+.1f}% | {med_s:.2f}x |")
+        w("")
+
+        if scale_pts:
+            fig, axes = plt.subplots(1, 2, figsize=(11, 4.0))
+            for ax, pts, title, ylabel in (
+                (axes[0], scale_pts, "Scale effect: scaled RRR vs. raw RRR", "log10(KL_scaled / KL_raw)  [<0 = scaled wins]"),
+                (axes[1], geom_pts, "Geometry effect: Procrustes vs. scaled RRR", "log10(KL_proc / KL_scaled)  [<0 = Procrustes wins]"),
+            ):
+                for is_st, lbl, mk in ((False, "stateless", "o"), (True, "stateful", "^")):
+                    sub = [p for p in pts if p[2] == is_st]
+                    if sub:
+                        ax.scatter([p[0] for p in sub], [p[1] for p in sub], s=14, alpha=0.65, marker=mk, label=lbl)
+                ax.axhline(0.0, ls="--", lw=0.9, c="grey")
+                ax.set_xlabel("raw R² (fit set)")
+                ax.set_ylabel(ylabel)
+                ax.set_title(title)
+                ax.legend(fontsize=8)
+            fig.savefig(figs / "plato_ab.png", dpi=130, bbox_inches="tight")
+            plt.close(fig)
+            w("![Plato's Key A/B attribution](figures/plato_ab.png)\n")
+
     # per-layer best
     w("## Cheapest passing predictor per sublayer\n")
     w("| sublayer | state | predictor | mean KL | tokens unaffected | bytes saved | FLOPs saved | R² |")
@@ -268,7 +386,7 @@ def main():
         ok = [r for r in mod_rows if r["kl_mean"] <= budget and r["flops_saved"] > 0
               and (stack_metric != "bytes" or r.get("bytes_saved", 1.0) > 0)]
         if ok:
-            key_fn = (lambda r: r.get("bytes_saved", r["flops_saved"])) if stack_metric == "bytes" else (lambda r: r["flops_saved"])
+            key_fn = (lambda r: (r.get("bytes_saved", r["flops_saved"]), -r["kl_mean"])) if stack_metric == "bytes" else (lambda r: (r["flops_saved"], -r["kl_mean"]))
             b = max(ok, key=key_fn)
             choice[k] = b["predictor"]
             bs_pct = (100 * b["bytes_saved"] / b["module_bytes"]) if b.get("module_bytes", 0) > 0 else 0.0
