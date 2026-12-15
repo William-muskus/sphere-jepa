@@ -8,7 +8,8 @@ Status (2026-12-15): Stage 1 code exists (`probe.py`, `check.py`,
 end on a tiny random model (mechanics and statistics checked against
 direct computation) and has not yet been run on a real model. Everything below
 Stage 1 is design. Numbers quoted from papers are the papers' own and have
-not been reproduced here.
+not been reproduced here. Revision of 2026-12-15: LeWorldModel read in full
+(Section 4.3); a survey of 2026 training-speed papers added (Section 4.4).
 
 ---
 
@@ -136,7 +137,7 @@ its own computation, so their 2026 results carry over directly.
 | **Counterfactual World Models** ([arXiv 2611.24778](https://arxiv.org/abs/2611.24778)) | Predict the difference from an observed outcome instead of the outcome: counterfactual R² from 38–46% to 86–96%, with a proof that factual-only models can't do it alone | **Anchor to a measured value.** Predictor input: the previous token's actual output at the same sublayer, predicting only the change |
 | **Short Hops, Long Plans** ([arXiv 2612.11606](https://arxiv.org/abs/2612.11606)) | Success falls from 92% to 17% as the goal moves from 25 to 75 steps; the planner exploits prediction errors at long horizons; short hops between waypoints recover 63% | **Errors compound with distance.** Predicting k sublayers ahead must be measured as a function of k; stacking must be tested, not assumed |
 | **H-JEPA** ([arXiv 2610.06805](https://arxiv.org/abs/2610.06805)) | A hierarchy where higher levels predict farther ahead and drop fast, unpredictable detail: AntMaze 18% → 73% with less planner compute | Coarse predictors for the predictable part, full computation for the rest; supports multi-depth predictors in Stage 3 |
-| **LeWorldModel** ([arXiv 2603.19312](https://arxiv.org/abs/2603.19312)) | Two-term JEPA (prediction + Gaussian regularizer), 15M parameters | Base model of INTACT and SADL; its "stable" claim was later qualified by SADL |
+| **LeWorldModel** ([arXiv 2603.19312](https://arxiv.org/abs/2603.19312)) | Two-term JEPA (next-embedding MSE + SIGReg Gaussian regularizer, one effective weight λ), 15M parameters, trained on one GPU in hours. Details in 4.3 | Base model of INTACT and SADL; its "stable" claim (3 seeds) was later qualified by SADL (collapse in 5/10 seeds) |
 | **LeVJEPA** ([arXiv 2608.27395](https://arxiv.org/abs/2608.27395)) | Random token dropping cuts video pretraining compute 5.6–20.8× and improves accuracy | Measured evidence of large redundancy in transformer inputs; input-side analogue of H1 |
 | LeJEPA / SIGReg ([arXiv 2511.08544](https://arxiv.org/abs/2511.08544)) | Isotropic-Gaussian regularizer on embeddings | The regularizer SADL shows is insufficient on its own |
 | Seq-VCR ([arXiv 2411.02344](https://arxiv.org/abs/2411.02344)) | Variance-covariance regularization on intermediate transformer representations | Alternative to the SADL guard for Stage 3 |
@@ -145,6 +146,80 @@ its own computation, so their 2026 results carry over directly.
 Not transferred: the claim that LLMs are the wrong path. None of these
 papers compares against an LLM, and all control results are simulated or
 offline. This project uses the JEPA results only for their mechanisms.
+
+### 4.3 LeWorldModel, full paper: what it confirms and what it changes
+
+LeWM (Maes, Le Lidec, Scieur, LeCun, Balestriero) is a 5M-parameter ViT-Tiny
+encoder plus a 10M-parameter transformer predictor, trained jointly from
+pixels on offline trajectories with `L = MSE(ẑ_{t+1}, z_{t+1}) + λ·SIGReg(Z)`.
+SIGReg projects embeddings onto M random directions and applies a
+univariate normality test (Epps–Pulley) to each, pushing the embedding
+distribution toward an isotropic Gaussian. Evaluated on four simulated
+control tasks (Two-Room, Reacher, Push-T, OGBench-Cube).
+
+Findings that bear on this project, with the transfer:
+
+| LeWM finding | Where in the paper | Consequence here |
+|---|---|---|
+| Adding a reconstruction loss slightly *lowers* planning success | Appendix G, Table 7 | Same lesson as INTACT from a different group: train on the deployment target. Supports KL, not output MSE, as the Stage 2 loss (6.1) |
+| Predictor size: ViT-S best; ViT-T worse; ViT-B no gain and slightly worse | Table 6 | Predictor capacity saturates early. Stage 2 sweeps predictor width and expects a knee (6.1) |
+| Predictor dropout 0.1 clearly best; 0 and higher values worse | Table 9 | Use dropout around 0.1 in Stage 2 predictors (6.1) |
+| Embedding dimension: performance drops below ~184 dims, flat above | Figure 15 | Expect a rank threshold, not smooth gains. Stage 1's rank sweep (16, 64, 256) should locate it per sublayer |
+| A batch-norm projector after the encoder is *required*, because the encoder's final LayerNorm stops SIGReg from being optimized | Section 3, model architecture | LLM sublayer inputs are RMS-normalized. Any distribution penalty in Stage 3 must read the pre-norm residual stream. SADL adds that the same batch-norm projector hides the shared component from every loss, so the guard must not sit behind one either (7.2) |
+| SIGReg's isotropic-Gaussian target hurts on the low-intrinsic-dimension task (Two-Room), where LeWM loses to both baselines | Section 4, Figure 6; Limitations | LLM residual streams are strongly anisotropic by nature (massive activations, high cross-token cosine). A fixed isotropic target is the wrong reference. Confirms the design choice of using the base model's own statistics as the reference (7.2) |
+| Latent trajectories straighten over training without any term asking for it; LeWM is straighter than PLDM, which has an explicit smoothness term | Appendix, Figure 17 | Emergent straightness went with good results here, while INTACT found that *forcing* straightness cut success from 83% to 18%. Measure straightness, never regularize toward it (5.3, 7.3) |
+| Surprise (prediction error) spikes on physically impossible events (teleport), significant at p < 0.01; weaker for visual changes (color) | Section 5, Figure 8 | A predictor's own error is a cheap signal of "this step is not routine". Use the previous token's measured predictor error as a gate input (6.2) |
+| Planning is 48× faster than DINO-WM mostly because the latent uses ~200× fewer tokens | Figure 3 | The speedup came from shrinking what is computed, not from a cleverer predictor. Here, savings come only from skipping weight loads (Section 2); predictor tricks without skipped loads save nothing |
+| Autoregressive rollouts accumulate error; LeWM plans only 5 steps ahead and replans (MPC) | Section 3, planning; Limitations | Same as Short Hops. Keep predicted spans short and verify (6.3, 7.1) |
+| One effective hyperparameter (λ), robust over [0.01, 0.2], tuned by bisection; λ = 0.5 breaks it | Figure 16 | Stage 3 keeps a single guard weight and tunes it on a log grid |
+
+**Verdict on direction.** Nothing in the full LeWM paper argues against
+this design; five points support choices already made (KL over
+reconstruction, short spans plus verification, base-referenced guard
+instead of an isotropic prior, small predictors, savings must come from
+skipped work). Three details are new and are added below: predictor dropout
+and a width sweep, the pre-norm placement of the Stage 3 guard, and
+straightness and surprise as measured signals. The limits of this evidence:
+LeWM is a 15M-parameter vision model on four simulated tasks with three
+seeds, and every transfer above is by analogy.
+
+### 4.4 2026 training-speed papers: what applies on a Mac
+
+A survey of 2026 arXiv papers claiming large pretraining or training
+speedups (abstracts read by a survey agent, not by me in full). Most target
+datacenter pretraining: FP4 training (NVFP4, [arXiv 2509.25149](https://arxiv.org/abs/2509.25149);
+Full-Stack FP4, [arXiv 2607.04422](https://arxiv.org/abs/2607.04422)),
+token superposition ([arXiv 2605.06546](https://arxiv.org/abs/2605.06546), up to 2.5×),
+Mixture-of-Loops ([arXiv 2611.34923](https://arxiv.org/abs/2611.34923)),
+expert-threshold routing ([arXiv 2603.11535](https://arxiv.org/abs/2603.11535)),
+Muon variants ([arXiv 2601.14603](https://arxiv.org/abs/2601.14603)). None
+of these applies here: Stages 2 and 3 train small predictors and LoRA
+adapters on a frozen or nearly frozen model, on Apple silicon, without FP4
+training kernels.
+
+What does apply:
+
+- **Optimizer: AdamW.** "Do Pretraining Optimizer Gains Transfer to KL
+  Distillation?" ([arXiv 2611.19419](https://arxiv.org/abs/2611.19419))
+  found matrix optimizers' pretraining gains do not carry over to
+  short-horizon KL distillation, where AdamW reached the lowest KL; "Pretraining
+  Data Scale Reverses the Muon-AdamW Fine-Tuning Gap"
+  ([arXiv 2611.03633](https://arxiv.org/abs/2611.03633)) points the same way for
+  fine-tuning. Stage 2 is short-horizon KL distillation, so AdamW is the
+  default.
+- **Cache the teacher.** The largest available speedup is not an
+  optimizer: precompute and store the 35B model's sublayer inputs and
+  top-k logits once, so predictor training never reruns the full model
+  for its targets (6.1).
+- **Related ideas, not speedups for this project:** NCP-ArchPreview
+  ([arXiv 2609.10715](https://arxiv.org/abs/2609.10715), a language model
+  predicting latent "concepts", about 1.2× at matched compute), LIFT
+  ([arXiv 2609.38149](https://arxiv.org/abs/2609.38149), feeding deep
+  representations back to shallow layers with teacher supervision), and LET
+  ([arXiv 2602.05393](https://arxiv.org/abs/2602.05393), training early layers
+  on a larger model's late-layer states, up to 1.6×). All three train modules
+  on another model's hidden states, which is what Stage 2 does; they are
+  prior art to cite, not methods to adopt.
 
 ## 5. Stage 1: map the routine share (inference only, no training)
 
@@ -196,7 +271,17 @@ replaced by cheap predictors, and at what cost to the output? (H1)
    step would load (for MoE: only the active experts). Reported next to
    FLOPs.
 
-### 5.3 Outputs and decision gate
+### 5.3 v1.2 candidates (not implemented)
+
+1. **Token-to-token straightness (from LeWM).** Per sublayer output, the
+   mean cosine between consecutive deltas `v_t = y_{t+1} − y_t` and
+   `v_{t+1}`. High straightness predicts that the anchored delta predictor
+   works. Needs one extra accumulator per sublayer.
+2. **Surprise vs. harm (from LeWM).** Per token, the predictor's error at
+   token t−1 against the substitution KL at token t. If correlated, the
+   previous token's error is a free gate input for Stage 2.
+
+### 5.4 Outputs and decision gate
 
 Output: `report.md` with the routine-share table, heatmaps, R²-vs-KL
 correlation, shared-component profile, and token-level overlap.
@@ -217,7 +302,8 @@ decides per token, how much real time is saved at fixed quality? (H2)
 
 - **Architecture.** Small MLPs (one hidden layer, width chosen so cost is
   ≤ 10% of the sublayer replaced), one per targeted sublayer. Initialized
-  from the Stage 1 closed-form fit.
+  from the Stage 1 closed-form fit. Width swept over at least three sizes,
+  expecting a knee (LeWM, Table 6). Dropout about 0.1 (LeWM, Table 9).
 - **Inputs**, tested as variants: current sublayer input; previous token's
   actual output (anchored delta); the residual stream k sublayers earlier
   (predicting k ahead, with quality measured as a function of k, per Short
@@ -226,16 +312,22 @@ decides per token, how much real time is saved at fixed quality? (H2)
   distribution and the substituted model's, with the substitution active
   in the forward pass, so the predictor learns what matters to the output.
   Output-matching MSE is kept only as an auxiliary term if it helps
-  optimization. Base model frozen.
+  optimization (LeWM found reconstruction slightly harmful). Base model
+  frozen. Optimizer AdamW (Section 4.4).
 - **Data.** A few million tokens of mixed-domain text; held-out evaluation
   as in Stage 1.
+- **Teacher cache.** Store sublayer inputs and the full model's top-k
+  logits (for example k = 64, plus the tail mass) to disk once. With the
+  substitution active, the forward pass from the substituted sublayer
+  onward must still run, but the full-model target does not.
 
 ### 6.2 Gate
 
 - **Per (sublayer, token) classifier** that predicts whether substitution
   will leave the token unaffected. Inputs: the sublayer input and cheap
   statistics (input norm, predictor confidence, previous token's gate
-  decision). Labels: the per-token KL saved in Stage 1 and recomputed with
+  decision, and the previous token's measured predictor error, the LeWM
+  "surprise" signal). Labels: the per-token KL saved in Stage 1 and recomputed with
   Stage 2 predictors.
 - **Calibration** (CALM). Choose the threshold on held-out data so that a
   target quality budget holds, and report the budget actually achieved.
@@ -299,12 +391,22 @@ computation predictable, without degrading? (H3)
   - *Penalty:* one-sided, `[log((q + ε)/(k + ε))]₊²` per layer, active only
     when the fine-tuned model's variation falls below the base model's.
     No effect while the model keeps its diversity.
+  - *Placement:* on the pre-norm residual stream. LeWM needed a batch-norm
+    projector because LayerNorm blocked its regularizer, and SADL showed
+    such a projector hides the shared component; normalized activations
+    would hide exactly what the guard must see.
+  - *Not an isotropic-Gaussian target* (SIGReg). LeWM's own results show
+    it fails when the data's intrinsic dimension is low, and LLM residual
+    streams are anisotropic by construction.
+  - *One weight*, tuned on a log grid (LeWM's single-λ practice).
   - Alternative to compare: Seq-VCR variance-covariance regularization.
 
 ### 7.3 Monitoring and success criteria
 
 - Track per layer, during training: f, effective rank, mean cosine,
-  routine share, KL to the base model, downstream benchmark.
+  token-to-token straightness, routine share, KL to the base model,
+  downstream benchmark. Straightness is watched, not optimized: INTACT
+  found forcing it harmful, LeWM found it emerging alongside good results.
 - **Collapse alarm:** effective rank or f falling below the base model's
   values, or a rising routine share with a rising downstream error.
 - **Success:** at the same quality budget, a higher routine share and
@@ -324,11 +426,13 @@ computation predictable, without degrading? (H3)
 | Quantization noise mistaken for routine computation | 4-bit vs 8-bit/BF16 runs disagree | Report both |
 | Model cheats in Stage 3 by erasing distinctions | f and effective rank fall | Supply guard; ablate it to measure |
 | Gains specific to WikiText | Domain runs disagree | Report per domain |
+| Guard uses the wrong reference distribution | Representation statistics drift away from the base model in either direction | Base-model reference, pre-norm placement (7.2); never an isotropic target |
+| Predictor training dominated by rerunning the 35B model | Stage 2 time per epoch | Teacher cache (6.1) |
 
 ## 9. Open decisions
 
-1. Whether to add the v1.1 items (5.2) before the first Mac run, or run v1
-   first and add them after.
+1. Whether to add the v1.2 candidates (5.3) before the first Mac run. They
+   are cheap but not needed to pass the Stage 1 gate.
 2. Which text domains matter most (prose, code, chat, French).
 3. Whether wall-clock speed on the Mac is the target, or FLOPs/research
    result is enough (this decides how much engineering goes into Stage 2).
@@ -336,10 +440,10 @@ computation predictable, without degrading? (H3)
 
 ## 10. Sources
 
-Papers read in full for this design: INTACT, SADL. Abstracts read: LeWM,
-LeVJEPA, H-JEPA, Counterfactual World Models, Short Hops. The LLM-efficiency
-works in 4.1 are cited from prior knowledge and were not re-read for this
-document.
+Papers read in full for this design: INTACT, SADL, LeWorldModel. Abstracts
+read: LeVJEPA, H-JEPA, Counterfactual World Models, Short Hops. Section 4.4
+papers: abstracts read by a survey agent. The LLM-efficiency works in 4.1 are
+cited from prior knowledge and were not re-read for this document.
 
 - INTACT: https://arxiv.org/abs/2607.26056, code https://github.com/zju3dv/INTACT-JEPA
 - SADL: https://arxiv.org/abs/2611.21596, code https://github.com/zju3dv/SADL
@@ -367,5 +471,17 @@ document.
 - Anisotropy of contextual representations: https://arxiv.org/abs/1909.00512
 - Knowledge distillation: https://arxiv.org/abs/1503.02531
 - LoRA: https://arxiv.org/abs/2106.09685
+- Do Pretraining Optimizer Gains Transfer to KL Distillation?: https://arxiv.org/abs/2611.19419
+- Pretraining Data Scale Reverses the Muon-AdamW Fine-Tuning Gap: https://arxiv.org/abs/2611.03633
+- NCP-ArchPreview: https://arxiv.org/abs/2609.10715
+- LIFT (Latent Information Feedback Transformers): https://arxiv.org/abs/2609.38149
+- LET (Late-to-Early Training): https://arxiv.org/abs/2602.05393
+- Token Superposition: https://arxiv.org/abs/2605.06546
+- Mixture-of-Loops: https://arxiv.org/abs/2611.34923
+- Expert Threshold routing: https://arxiv.org/abs/2603.11535
+- Variance-Adaptive Muon: https://arxiv.org/abs/2601.14603
+- NVFP4 training: https://arxiv.org/abs/2509.25149
+- Full-Stack FP4: https://arxiv.org/abs/2607.04422
+- Temporal straightening (Hénaff et al., Nature Neuroscience 2019), cited by LeWM
 - mlx-lm: https://github.com/ml-explore/mlx-lm
 - Qwen4-35B-A3B coverage: https://letsdatascience.com/news/alibaba-qwen-releases-open-weight-qwen4-35b-a3b-under-apache-dfa38350
