@@ -1201,6 +1201,7 @@ class FiberSBJEPA(nn.Module):
             hidden_dim=int(enc_hidden), normalize=False, use_coord_conv=self.use_coord_conv,
         )
         if self.causal_enc:
+            self.enc_bn = nn.BatchNorm(emb_dim, affine=False)
             self.obs_fc1 = nn.Linear(emb_dim, 48)
             self.obs_fc2 = nn.Linear(48, fiber_dim)
 
@@ -1245,16 +1246,28 @@ class FiberSBJEPA(nn.Module):
         # for Causal-Decoupled anti-nuisance training (never used at inference!).
         self.idm_fc1 = nn.Linear(2 * emb_dim, 32)
         self.idm_fc2 = nn.Linear(32, act_dim)
+        self.idm_fc2.weight = self.idm_fc2.weight * 0.05
+        self.idm_fc2.bias = mx.zeros_like(self.idm_fc2.bias)
         self.midm_fc1 = nn.Linear(2 * emb_dim, 32)
         self.midm_fc2 = nn.Linear(32, act_dim)
+        self.midm_fc2.weight = self.midm_fc2.weight * 0.05
+        self.midm_fc2.bias = mx.zeros_like(self.midm_fc2.bias)
+
+    def _encode_causal_raw(self, imgs):
+        raw = self.enc(imgs)
+        lead = raw.shape[:-1]
+        raw_f = raw.reshape(-1, self.emb_dim)
+        if (not self.training) or raw_f.shape[0] > 1:
+            raw_f = self.enc_bn(raw_f)
+        return _l2_normalize(raw_f.reshape(lead + (self.emb_dim,)))
 
     def encode_both(self, imgs):
         """imgs: (..., H, W, C) -> (e in S^{emb_dim-1}, y in (-2, 2)^{fiber_dim})."""
-        raw = self.enc(imgs)
         if self.causal_enc:
-            e = _l2_normalize(raw)
+            e = self._encode_causal_raw(imgs)
             y = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e))))
         else:
+            raw = self.enc(imgs)
             e = _l2_normalize(raw[..., :self.emb_dim])
             y = 2.0 * mx.tanh(raw[..., self.emb_dim:])
         return e, y
@@ -1333,7 +1346,7 @@ class FiberSBJEPA(nn.Module):
           (optional if return_states): b_seq (B, L, S), z_seq (B, L, fiber_dim)
         """
         if self.causal_enc:
-            e_raw = _l2_normalize(self.enc(img_chunks))
+            e_raw = self._encode_causal_raw(img_chunks)
             if idm_weight > 0.0 or ac_weight > 0.0:
                 a_p = float(passive_enc_scale)
                 e_chunks = a_p * e_raw + (1.0 - a_p) * mx.stop_gradient(e_raw)

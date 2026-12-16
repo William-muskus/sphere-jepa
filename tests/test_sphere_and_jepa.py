@@ -1003,6 +1003,180 @@ def test_rockets_a_b_c_end_to_end():
     print("[PASS] Rockets A (CoordConv Fiber), B (HighDOF FactoredBundle), C (Stage 2 Qwen4 4-bit Draft World Models)")
 
 
+def test_rocket_fixes_qwen4_capture_and_factor_indep():
+    """Verify Step 1-3 fixes: Rocket C (pos2d + batch-variant lm_head_hook zero-matmul capture),
+    Rocket B (per-factor act_lin_W/factor_emb, joint_fiber InfoNCE, cross-factor MI+CC penalty),
+    and Rocket A (small-init idm_fc2/midm_fc2 bounded step-1 IDM loss)."""
+    from types import SimpleNamespace
+    import factored_bundle_jepa as fbj
+    import probe
+    import stage2_draft as s2
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(79)
+    rng = np.random.default_rng(79)
+
+    # --- Rocket C (Mock A): inner requires position_ids (B, T) when cache=None, outer forbids skip_logits
+    class _StrictPos2DInner(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(vocab, d)
+            self.layers = [nn.Linear(d, d, bias=False)]
+            self.norm = nn.RMSNorm(d)
+
+        def __call__(self, ids, position_ids=None, cache=None):
+            if position_ids is None and cache is None:
+                raise AttributeError("'NoneType' object has no attribute 'offset'")
+            pos_bias = 0.05 * position_ids.astype(mx.float32)[:, :, None] if position_ids is not None else 0.0
+            h = self.embed_tokens(ids) + pos_bias
+            for blk in self.layers:
+                h = h + 0.2 * nn.silu(blk(h))
+            return self.norm(h)
+
+    class _StrictPos2DQwen4Mock(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.args = SimpleNamespace(model_type="mock_qwen4_strict", hidden_size=d, vocab_size=vocab)
+            self.model = _StrictPos2DInner(vocab=vocab, d=d)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def __call__(self, ids):
+            B, T = int(ids.shape[0]), int(ids.shape[1])
+            pos = mx.broadcast_to(mx.arange(T, dtype=mx.int32)[None, :], (B, T))
+            h = self.model(ids, position_ids=pos)
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    mock_a = _StrictPos2DQwen4Mock(vocab=32, d=32)
+    fit_a = s2._make_mock_batches(vocab=32, n_seq=8, seq_len=16, batch_size=4, seed=79)
+    h_a = s2._extract_pre_head_hidden(mock_a, fit_a[0], verbose=False)
+    z_a_from_h = mock_a.lm_head(h_a).astype(mx.float32)
+    z_a_ref = probe.raw_logits(mock_a, fit_a[0]).astype(mx.float32)
+    mx.eval(h_a, z_a_from_h, z_a_ref)
+    assert s2._get_cached_strategy(mock_a) == "inner_pos2d", f"Unexpected strategy: {s2._get_cached_strategy(mock_a)}"
+    assert float(mx.max(mx.abs(z_a_from_h - z_a_ref)).item()) < 1e-4
+    harv_a = s2.harvest_teacher_dataset(mock_a, fit_a, top_k=16, max_chunk_tokens=32)
+    assert harv_a["h"].shape == (8, 16, 32)
+
+    # --- Rocket C (Mock B): inner always crashes, outer adds batch-size-dependent offset,
+    #     so lm_head_hook must fire, restore lm_head, and skip lm_head matmul once cached.
+    class _CountingHead(nn.Module):
+        def __init__(self, d, vocab):
+            super().__init__()
+            self.proj = nn.Linear(d, vocab, bias=False)
+            self.calls = 0
+
+        def __call__(self, x):
+            self.calls += 1
+            return self.proj(x)
+
+    class _CrashingInner(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(vocab, d)
+            self.layers = []
+
+        def __call__(self, *args, **kwargs):
+            raise AttributeError("'NoneType' object has no attribute 'offset'")
+
+    class _HookOnlyBatchVariantMock(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.args = SimpleNamespace(model_type="mock_qwen4_batchvar", hidden_size=d, vocab_size=vocab)
+            self.model = _CrashingInner(vocab=vocab, d=d)
+            self.norm = nn.RMSNorm(d)
+            self.lm_head = _CountingHead(d, vocab)
+
+        def __call__(self, ids):
+            B = int(ids.shape[0])
+            h = self.norm(self.model.embed_tokens(ids)) + 3.0 * float(B - 1)
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    mock_b = _HookOnlyBatchVariantMock(vocab=32, d=32)
+    orig_head = mock_b.lm_head
+    ids_b4 = fit_a[0]
+    assert int(ids_b4.shape[0]) == 4
+    h_b1 = s2._extract_pre_head_hidden(mock_b, ids_b4, verbose=False)
+    mx.eval(h_b1)
+    assert s2._get_cached_strategy(mock_b) == "lm_head_hook", f"Expected lm_head_hook, got {s2._get_cached_strategy(mock_b)}"
+    assert mock_b.lm_head is orig_head, "lm_head was not restored after hook capture"
+
+    calls_before = orig_head.calls
+    h_b2 = s2._extract_pre_head_hidden(mock_b, ids_b4, verbose=False)
+    mx.eval(h_b2)
+    assert orig_head.calls == calls_before, f"Cached lm_head_hook still executed lm_head matmul ({orig_head.calls - calls_before} calls)"
+    assert mock_b.lm_head is orig_head
+    z_b_from_h = orig_head(h_b2).astype(mx.float32)
+    z_b_ref = probe.raw_logits(mock_b, ids_b4).astype(mx.float32)
+    mx.eval(z_b_from_h, z_b_ref)
+    assert float(mx.max(mx.abs(z_b_from_h - z_b_ref)).item()) < 1e-4
+
+    # --- Rocket B: per-factor act_lin_W / factor_emb, joint_fiber, and cross-factor independence
+    B2, L2, K, S2, f_dim, act_dim = 3, 8, 4, 12, 4, 10
+    imgs_const = mx.full((B2, L2, 16, 16, 3), 0.42, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B2, L2, 16, 16, 3)).astype(np.float32))
+    acts_hi = mx.array(rng.uniform(-0.4, 0.4, size=(B2, L2 - 1, act_dim)).astype(np.float32))
+
+    fb = fbj.FactoredAdaptiveBundleJEPA(
+        obs_dim=0, img_size=16, n_factors=K, n_states=S2, factor_dim=6, tangent_dim=f_dim,
+        act_dim=act_dim, use_coord_conv=True, seed=79,
+    )
+    lc, _, _ = fb.forward_filter(imgs_const, acts_hi, rollout_steps=2, joint_fiber=True, factor_indep_weight=0.5)
+    mx.eval(lc, fb._last_factor_mi)
+    assert abs(float(lc.item())) < 2.5e-3, f"Collapse loss failed under joint_fiber+factor_indep: {float(lc.item())}"
+    assert float(fb._last_factor_mi.item()) < 1e-3, f"Nonzero constant-input factor MI: {float(fb._last_factor_mi.item())}"
+
+    l0, _, _ = fb.forward_filter(imgs_var, acts_hi, rollout_steps=2, joint_fiber=True, factor_indep_weight=0.0)
+    (l1, _, _), grads_b = nn.value_and_grad(
+        fb, lambda m: m.forward_filter(imgs_var, acts_hi, rollout_steps=2, joint_fiber=True, factor_indep_weight=0.5)
+    )(fb)
+    mx.eval(l0, l1, grads_b, fb._last_factor_mi)
+    assert math.isfinite(float(l1.item()))
+    assert float(l1.item()) > float(l0.item()), f"Expected factor_indep penalty > 0: l1={float(l1.item())}, l0={float(l0.item())}"
+    for key in ("act_lin_W", "factor_emb", "u_base", "u_P", "u_Q", "kappa_logit"):
+        assert float(mx.sum(mx.abs(grads_b[key])).item()) > 0.0, f"Zero grad on Rocket B param {key}"
+    assert float(mx.sum(mx.abs(grads_b["dyn_sigma"]["weight"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(grads_b["enc"]["conv1"]["weight"])).item()) > 0.0
+
+    # --- Rocket A: small-init IDM heads + enc_bn de-clustering on sparse frames & eval() single-frame check
+    fib = vsj.FiberSBJEPA(
+        img_size=16, emb_dim=12, fiber_dim=12, act_dim=2, n_states=8, n_basis=4,
+        init_identity=True, causal_enc=True, seed=79,
+    )
+    assert float(mx.max(mx.abs(fib.idm_fc2.weight)).item()) < 0.1
+    assert float(mx.max(mx.abs(fib.midm_fc2.weight)).item()) < 0.1
+    fib.train()
+    small_acts = mx.array(rng.normal(0.0, 0.1, size=(B2, L2 - 1, 2)).astype(np.float32))
+    la, _, _ = fib.forward_filter(imgs_var, small_acts, rollout_steps=0, idm_weight=1.0, ac_weight=1.0, passive_enc_scale=0.8)
+    mx.eval(la, fib._last_idm_loss)
+    assert float(fib._last_idm_loss.item()) < 3.5, f"Unbounded step-1 IDM loss on small actions: {float(fib._last_idm_loss.item())}"
+
+    sparse_np = np.full((B2, L2, 16, 16, 3), 0.97, dtype=np.float32)
+    for b_i in range(B2):
+        for t_i in range(L2):
+            ry = int((b_i * 4 + t_i * 2) % 14)
+            rx = int((b_i * 3 + t_i * 3) % 14)
+            sparse_np[b_i, t_i, ry : ry + 2, rx : rx + 2] = [0.15, 0.45, 0.90]
+    sparse_mx = mx.array(sparse_np)
+    e_sparse = fib._encode_causal_raw(sparse_mx)
+    mx.eval(e_sparse, fib.parameters())
+    e_sp_np = np.asarray(e_sparse).reshape(-1, 12)
+    mean_cos_sp = float(np.mean(e_sp_np @ e_sp_np.T))
+    assert mean_cos_sp < 0.25, f"enc_bn failed to prevent white-canvas cone collapse: mean_cos={mean_cos_sp}"
+
+    lc_fib, _, _ = fib.forward_filter(imgs_const, small_acts, align_weight=0.2, idm_weight=0.0, ac_weight=1.0)
+    mx.eval(lc_fib)
+    assert abs(float(lc_fib.item())) < 2.5e-3, f"Fiber collapse immunity broken with enc_bn: {float(lc_fib.item())}"
+
+    fib.eval()
+    e_single = fib.encode(sparse_mx[:1, :1])
+    mx.eval(e_single)
+    assert e_single.shape == (1, 1, 12)
+    e_single_np = np.asarray(e_single)
+    assert np.all(np.isfinite(e_single_np)), f"Non-finite eval() single-frame encoding: {e_single_np}"
+    assert abs(float(np.linalg.norm(e_single_np)) - 1.0) < 1e-4
+    print("[PASS] Rocket fixes: Qwen4 pos2d+batch-variant hook capture, FactoredBundle factor_indep+act_lin_W, Fiber enc_bn+small-init IDM")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -1023,4 +1197,5 @@ if __name__ == "__main__":
     test_causal_decoupled_encoder_and_zero_align_leak()
     test_minidoom_env_and_coordconv_bundle()
     test_rockets_a_b_c_end_to_end()
+    test_rocket_fixes_qwen4_capture_and_factor_indep()
     print("\nALL SPHERE & JEPA TESTS PASSED")

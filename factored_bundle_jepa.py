@@ -295,8 +295,10 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         self.u_P = mx.array((rng.normal(scale=0.15 / math.sqrt(Ra), size=(K, R, S, Ra))).astype(np.float32))
         self.u_Q = mx.array((rng.normal(scale=0.15 / math.sqrt(Ra), size=(K, R, Ra, S))).astype(np.float32))
 
-        # Per-factor chart embeddings: (K, S, 8)
+        # Per-factor chart embeddings: (K, S, 8) & per-factor identity embeddings: (K, 8)
         self.chart_emb = mx.array((rng.normal(scale=0.2, size=(K, S, 8))).astype(np.float32))
+        self.factor_emb = mx.array((rng.normal(scale=0.25, size=(K, 8))).astype(np.float32))
+        self._last_factor_mi = mx.array(0.0, dtype=mx.float32)
 
         # Gap #3b: O(K * d) shared slot-attention causal gate (only if K > 1 and R > 1)
         if K > 1 and R > 1:
@@ -304,12 +306,13 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         else:
             self.causal_gate = None
 
-        # Shared per-factor parallel-transport tangent dynamics + aleatoric uncertainty head (Gap #7b)
-        self.act_lin = nn.Linear(act_dim, f)
-        self.act_lin.weight = self.act_lin.weight * 0.1
-        self.act_lin.bias = mx.zeros_like(self.act_lin.bias)
+        # Per-factor parallel-transport tangent dynamics + aleatoric uncertainty head (Gap #7b)
+        self.act_lin_W = mx.array(
+            rng.normal(scale=0.05 / math.sqrt(max(act_dim, 1)), size=(K, act_dim, f)).astype(np.float32)
+        )
+        self.act_lin_b = mx.zeros((K, f), dtype=mx.float32)
 
-        self.dyn_fc1 = nn.Linear(f + 8 + act_dim, 32)
+        self.dyn_fc1 = nn.Linear(f + 8 + 8 + act_dim, 32)
         self.dyn_fc2 = nn.Linear(32, f)
         self.dyn_fc2.weight = mx.zeros_like(self.dyn_fc2.weight)
         self.dyn_fc2.bias = mx.zeros_like(self.dyn_fc2.bias)
@@ -325,7 +328,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         self.gate_fc2 = nn.Linear(24, f)
 
         # Per-factor readout -> S^{d_k - 1}
-        self.read_fc1 = nn.Linear(f + 8, 32)
+        self.read_fc1 = nn.Linear(f + 8 + 8, 32)
         self.read_fc2 = nn.Linear(32, d_k)
 
     def kappas(self):
@@ -389,7 +392,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         gamma = self.act_gamma(act_t).reshape(B, K, R, Ra)  # (B, K, R, Ra)
         # Delta_u[b, k, r, i, j] = sum_q (P[k, r, i, q] * gamma[b, k, r, q]) * Q[k, r, q, j]
         Pg = self.u_P[None] * gamma[:, :, :, None, :]  # (B, K, R, S, Ra)
-        du = mx.matmul(Pg, self.u_Q[None])             # (B, K, R, S, S)
+        du = 2.0 * mx.tanh(mx.matmul(Pg, self.u_Q[None]) / 2.0)  # (B, K, R, S, S)
         u = self.u_base[None] + du
         u2 = u * u
         return u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
@@ -398,9 +401,14 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         """Parallel-transport per-factor tangent fibers Z (B, K, S, f) along T_eff (B, K, S, S)."""
         B, K, S, f = Z.shape
         ce = mx.broadcast_to(self.chart_emb[None], (B, K, S, 8))
+        fe = mx.broadcast_to(self.factor_emb[None, :, None, :], (B, K, S, 8))
         a_exp = mx.broadcast_to(act_t[:, None, None, :], (B, K, S, self.act_dim))
-        h = nn.silu(self.dyn_fc1(mx.concatenate([Z, ce, a_exp], axis=-1)))
-        delta = self.act_lin(a_exp) + self.dyn_fc2(h)
+        h = nn.silu(self.dyn_fc1(mx.concatenate([Z, ce, fe, a_exp], axis=-1)))
+        a_lin = (
+            mx.matmul(act_t[:, None, None, :], self.act_lin_W[None, :, :, :])[:, :, 0, :]
+            + self.act_lin_b[None]
+        )  # (B, K, f)
+        delta = a_lin[:, :, None, :] + self.dyn_fc2(h)
         sigma = 0.05 + 1.45 * mx.sigmoid(self.dyn_sigma(h))  # aleatoric uncertainty (B, K, S, f)
         Z_ev = 3.0 * mx.tanh((0.99 * Z + 0.25 * delta) / 3.0)
 
@@ -423,6 +431,8 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         return_states=False,
         rollout_steps=0,
         align_weight=0.20,
+        joint_fiber=True,
+        factor_indep_weight=0.0,
     ):
         """Exact O(S^K) compositional vMF InfoNCE + Factored Parallel-Transport Fiber filtering."""
         e_chunks, y_chunks = self.encode_both(obs_chunks)  # (B, L, K, d_k), (B, L, K, f)
@@ -447,8 +457,10 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         adj_sum = mx.zeros((K, K), dtype=mx.float32)
         align_sum = mx.array(0.0, dtype=mx.float32)
         n_align = 0
-        b_list = [b] if return_states else None
+        need_b = return_states or (factor_indep_weight > 0.0 and K > 1)
+        b_list = [b] if need_b else None
         Z_list = [Z] if return_states else None
+        fe_r = mx.broadcast_to(self.factor_emb[None, :, :], (B, K, 8))
 
         for t in range(L - 1):
             a_t = act_chunks[:, t, :]  # (B, act_dim)
@@ -471,7 +483,9 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
             # Predictive readout per factor -> (B, K, d_k)
             z_mean = mx.sum(b_pred[:, :, :, None] * Z_pred, axis=2)
             c_mean = mx.sum(b_pred[:, :, :, None] * self.chart_emb[None], axis=2)
-            e_hat = _l2_normalize(self.read_fc2(nn.silu(self.read_fc1(mx.concatenate([z_mean, c_mean], axis=-1)))))
+            e_hat = _l2_normalize(
+                self.read_fc2(nn.silu(self.read_fc1(mx.concatenate([z_mean, c_mean, fe_r], axis=-1))))
+            )
             e_hat_list.append(e_hat)
 
             lrt = log_r[:, t + 1]  # (B, K, S)
@@ -507,8 +521,9 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
                 Z = Z_pred
 
             usage = usage + mx.sum(b, axis=0)
-            if return_states:
+            if need_b:
                 b_list.append(b)
+            if return_states:
                 Z_list.append(Z)
 
         # ---- Exact O(S^K) Compositional Sphere InfoNCE in O(K*M*N*S) via Distributive Law!
@@ -532,21 +547,57 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         log_z_joint = mx.logsumexp(log_joint_mn, axis=-1) - math.log(max(N_bank, 1.0))
         sphere_joint_loss = -mx.mean(pos_joint - log_z_joint)
 
-        # ---- Per-factor fiber predictive InfoNCE (exact 0.0 on collapsed encoder!)
+        # ---- Joint vs per-factor fiber predictive InfoNCE (exact 0.0 on collapsed encoder!)
         e_hat_seq = mx.stack(e_hat_list, axis=1)  # (B, L-1, K, d_k)
         kaps = self.kappas()  # (K,)
         eh_k = e_hat_seq.reshape(M_q, K, d_k).transpose(1, 0, 2)             # (K, M_q, d_k)
         et_k = e_chunks[:, 1:].reshape(M_q, K, d_k).transpose(1, 0, 2)       # (K, M_q, d_k)
         eb_k = e_chunks.reshape(-1, K, d_k).transpose(1, 0, 2)               # (K, N, d_k)
         pos_f = kaps[:, None] * mx.sum(eh_k * et_k, axis=-1)                 # (K, M_q)
-        log_zf = mx.logsumexp(kaps[:, None, None] * mx.matmul(eh_k, eb_k.transpose(0, 2, 1)), axis=-1) - math.log(
-            float(eb_k.shape[1])
-        )
-        fiber_loss = -mx.mean(mx.sum(pos_f - log_zf, axis=0))
+        sim_f = kaps[:, None, None] * mx.matmul(eh_k, eb_k.transpose(0, 2, 1))  # (K, M_q, N)
+        if joint_fiber:
+            pos_f_joint = mx.sum(pos_f, axis=0)  # (M_q,)
+            sim_f_mn = mx.sum(sim_f, axis=0)     # (M_q, N)
+            log_zf_joint = mx.logsumexp(sim_f_mn, axis=-1) - math.log(float(eb_k.shape[1]))
+            fiber_loss = -mx.mean(pos_f_joint - log_zf_joint)
+        else:
+            log_zf = mx.logsumexp(sim_f, axis=-1) - math.log(float(eb_k.shape[1]))
+            fiber_loss = -mx.mean(mx.sum(pos_f - log_zf, axis=0))
 
         total_pred_loss = 0.5 * sphere_joint_loss + 0.5 * fiber_loss
         if align_weight > 0.0 and n_align > 0:
             total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
+
+        if factor_indep_weight > 0.0 and K > 1:
+            b_all = mx.stack(b_list, axis=1)  # (B, L, K, S)
+            bk = b_all.reshape(-1, K, S).transpose(1, 0, 2)  # (K, N_b, S)
+            pk = mx.mean(bk, axis=1)  # (K, S)
+            n_b = float(bk.shape[1])
+
+            ek = e_chunks.reshape(-1, K, d_k).transpose(1, 0, 2)  # (K, N_e, d_k)
+            ek_c = ek - mx.mean(ek, axis=1, keepdims=True)
+            ek_n = ek_c / mx.sqrt(mx.mean(ek_c * ek_c, axis=1, keepdims=True) + 1e-3)
+            n_e = float(ek.shape[1])
+
+            mi_sum = mx.array(0.0, dtype=mx.float32)
+            cc_sum = mx.array(0.0, dtype=mx.float32)
+            n_pairs = 0
+            for k in range(K):
+                for j in range(k + 1, K):
+                    P_kj = mx.matmul(bk[k].T, bk[j]) / n_b
+                    outer = pk[k][:, None] * pk[j][None, :]
+                    mi_kj = mx.sum(P_kj * (mx.log(mx.maximum(P_kj, 1e-12)) - mx.log(mx.maximum(outer, 1e-12))))
+                    mi_sum = mi_sum + mx.maximum(mi_kj, 0.0)
+
+                    C_kj = mx.matmul(ek_n[k].T, ek_n[j]) / n_e
+                    cc_sum = cc_sum + mx.mean(C_kj * C_kj)
+                    n_pairs += 1
+            belief_mi = mi_sum / float(max(n_pairs, 1))
+            emb_cc = cc_sum / float(max(n_pairs, 1))
+            self._last_factor_mi = mx.stop_gradient(belief_mi)
+            total_pred_loss = total_pred_loss + float(factor_indep_weight) * (belief_mi + 2.0 * emb_cc)
+        else:
+            self._last_factor_mi = mx.array(0.0, dtype=mx.float32)
 
         p_bar = usage / mx.maximum(mx.sum(usage, axis=-1, keepdims=True), 1e-12)
         ent_usage = mx.mean(-mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)), axis=-1))

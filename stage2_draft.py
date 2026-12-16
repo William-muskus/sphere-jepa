@@ -32,6 +32,7 @@ import json
 import math
 import sys
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,23 +68,211 @@ def _find_embed_tokens(model):
     raise RuntimeError("could not find embed_tokens on model")
 
 
-def _extract_pre_head_hidden(model, ids):
+def _unwrap_hidden(out):
+    if isinstance(out, tuple) and out:
+        out = out[0]
+    hs = getattr(out, "hidden_states", None)
+    if hs is not None:
+        out = hs
+    if isinstance(out, (list, tuple)) and out:
+        out = out[-1]
+    return out
+
+
+class _CapturedHidden(Exception):
+    """Internal control-flow exception raised to short-circuit lm_head matmul and return pre-head hidden h."""
+
+    def __init__(self, h):
+        super().__init__("captured pre-lm_head hidden state")
+        self.h = h
+
+
+class _HeadInputCapture:
+    """Temporarily replaces lm_head / as_linear to raise _CapturedHidden(x) with zero wasted (B, T, V) matmul."""
+
+    def __call__(self, x):
+        raise _CapturedHidden(x)
+
+
+def _hook_lm_head_hidden(tm, inner, ids):
+    if getattr(tm, "lm_head", None) is not None:
+        orig = tm.lm_head
+        tm.lm_head = _HeadInputCapture()
+        try:
+            tm(ids)
+        except _CapturedHidden as cap:
+            return cap.h
+        finally:
+            tm.lm_head = orig
+        raise RuntimeError("lm_head hook did not fire")
+
+    emb = getattr(inner, "embed_tokens", None) if inner is not None else None
+    if emb is None:
+        emb = getattr(tm, "embed_tokens", None)
+    if emb is not None and hasattr(emb, "as_linear"):
+        had_dict_attr = "as_linear" in getattr(emb, "__dict__", {})
+        orig = emb.as_linear
+        emb.as_linear = _HeadInputCapture()
+        try:
+            tm(ids)
+        except _CapturedHidden as cap:
+            return cap.h
+        finally:
+            if had_dict_attr:
+                emb.as_linear = orig
+            else:
+                try:
+                    delattr(emb, "as_linear")
+                except AttributeError:
+                    emb.as_linear = orig
+        raise RuntimeError("embed_tokens.as_linear hook did not fire")
+
+    raise AttributeError("no lm_head or tied embed_tokens.as_linear to hook")
+
+
+def _make_fresh_cache(model, tm, inner):
+    n_inner = len(getattr(inner, "layers", []) or [])
+    for builder in (
+        lambda: tm.make_cache() if hasattr(tm, "make_cache") else None,
+        lambda: model.make_cache() if hasattr(model, "make_cache") else None,
+    ):
+        try:
+            cache = builder()
+        except Exception:  # noqa: BLE001
+            cache = None
+        if cache is not None:
+            if isinstance(cache, list) and n_inner and 0 < n_inner < len(cache):
+                cache = cache[:n_inner]
+            return cache
+    try:
+        from mlx_lm.models.cache import make_prompt_cache
+
+        cache = make_prompt_cache(tm)
+        if cache is not None:
+            if isinstance(cache, list) and n_inner and 0 < n_inner < len(cache):
+                cache = cache[:n_inner]
+            return cache
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _pre_head_candidates(model, tm, inner):
+    """Ordered, exception-safe strategies. mlx-vlm Qwen3.5/Qwen4 inner models crash on
+    `cache.offset` when called with cache=None and no position_ids, so outer skip_logits,
+    explicit position_ids, and cache builders are tried before bare inner(x) / hook."""
+    cands = [("tm_skip_logits", lambda x: tm(x, skip_logits=True))]
+    if inner is not None and callable(inner):
+        cands.append((
+            "inner_pos2d",
+            lambda x: inner(
+                x,
+                position_ids=mx.broadcast_to(
+                    mx.arange(int(x.shape[1]), dtype=mx.int32)[None, :],
+                    (int(x.shape[0]), int(x.shape[1])),
+                ),
+            ),
+        ))
+        cands.append((
+            "inner_pos3d",
+            lambda x: inner(
+                x,
+                position_ids=mx.broadcast_to(
+                    mx.arange(int(x.shape[1]), dtype=mx.int32)[None, None, :],
+                    (3, int(x.shape[0]), int(x.shape[1])),
+                ),
+            ),
+        ))
+
+        def _inner_cache(x):
+            cache = _make_fresh_cache(model, tm, inner)
+            if cache is None:
+                raise AttributeError("no cache builder")
+            return inner(x, cache=cache)
+
+        cands.append(("inner_cache", _inner_cache))
+        cands.append(("inner_kw", lambda x: inner(inputs=x)))
+        cands.append(("inner", lambda x: inner(x)))
+    cands.append(("lm_head_hook", lambda x: _hook_lm_head_hidden(tm, inner, x)))
+    return cands
+
+
+_PRE_HEAD_STRATEGY = weakref.WeakKeyDictionary()
+_PRE_HEAD_STRATEGY_FALLBACK = {}
+
+
+def _get_cached_strategy(model):
+    try:
+        return _PRE_HEAD_STRATEGY.get(model)
+    except TypeError:
+        return _PRE_HEAD_STRATEGY_FALLBACK.get((id(model), type(model)))
+
+
+def _set_cached_strategy(model, name):
+    try:
+        _PRE_HEAD_STRATEGY[model] = name
+    except TypeError:
+        _PRE_HEAD_STRATEGY_FALLBACK[(id(model), type(model))] = name
+
+
+def _extract_pre_head_hidden(model, ids, parity_tol=1e-2, verbose=True):
     """Run frozen backbone on token ids (B, T) and return pre-lm_head hidden states h (B, T, D).
 
-    Handles:
-      - mlx-vlm Qwen4ExpModel (inner(ids) already applies hyper_connection_mixer; NO separate .norm!)
-      - mlx-lm standard transformers (inner(ids) already applies .norm at the end!)
-      - Custom flat models (no .model attribute, e.g. TinyQwen4Like) via embed -> layers -> norm.
+    On first call per model, runs a tiny fixed-shape parity probe xs = ids[:1, :8] so
+    batch-size-non-invariant models (e.g. mlx-vlm Qwen4) are compared at identical shape (1, <=8),
+    then caches the verified strategy and runs it on the full `ids` batch. Handles:
+      - mlx-vlm Qwen3.5/Qwen4 (outer skip_logits / pos2d / pos3d / fresh cache / abort hook)
+      - mlx-lm standard transformers (inner(ids) already applies .norm)
+      - Custom flat models (no .model attribute) via embed -> layers -> norm.
     """
     tm = probe.text_model(model)
     inner = getattr(tm, "model", None)
+    cands = _pre_head_candidates(model, tm, inner)
+    cached_name = _get_cached_strategy(model)
+    if cached_name is not None:
+        fn = dict(cands).get(cached_name)
+        if fn is not None:
+            return _unwrap_hidden(fn(ids))
+
+    _, lm_head = probe._find_norm_and_lm_head(model)
+    if lm_head is None:
+        raise RuntimeError("could not find lm_head on model")
+
+    xs = ids[:1, : min(8, int(ids.shape[1]))]
+    z_ref = probe.raw_logits(model, xs).astype(mx.float32)
+    mx.eval(z_ref)
+    scale = float(mx.max(mx.abs(z_ref)).item()) + 1e-6
+
+    errors = []
+    for name, fn in cands:
+        try:
+            h_probe = _unwrap_hidden(fn(xs))
+            if not isinstance(h_probe, mx.array) or h_probe.ndim != 3 or tuple(h_probe.shape[:2]) != tuple(xs.shape[:2]):
+                errors.append(f"{name}: bad output {type(h_probe).__name__} {getattr(h_probe, 'shape', None)}")
+                continue
+            z_h = lm_head(h_probe).astype(mx.float32)
+            if tuple(z_h.shape) != tuple(z_ref.shape):
+                errors.append(f"{name}: logit shape {tuple(z_h.shape)} != {tuple(z_ref.shape)}")
+                continue
+            rel_err = float(mx.max(mx.abs(z_h - z_ref)).item()) / scale
+            if not (math.isfinite(rel_err) and rel_err <= parity_tol):
+                errors.append(f"{name}: parity rel_err={rel_err:.3g}")
+                continue
+            _set_cached_strategy(model, name)
+            if verbose:
+                print(
+                    f"[stage2] pre-head capture strategy='{name}' parity rel_err={rel_err:.2e} "
+                    f"probe_shape={tuple(h_probe.shape)}",
+                    flush=True,
+                )
+                if errors:
+                    print("[stage2]   rejected: " + " | ".join(errors), flush=True)
+            return _unwrap_hidden(fn(ids))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
+
     if inner is not None:
-        h = inner(ids)
-        if isinstance(h, tuple):
-            h = h[0]
-        if hasattr(h, "hidden_states") and h.hidden_states is not None:
-            h = h.hidden_states
-        return h
+        raise RuntimeError("could not capture pre-lm_head hidden states: " + " | ".join(errors))
 
     # Flat model fallback (embed_tokens -> layers -> norm/hyper_connection_mixer)
     emb = _find_embed_tokens(model)
@@ -1063,6 +1252,7 @@ def main():
         "model": "mock" if args.mock else args.model,
         "dataset": args.dataset,
         "seed": args.seed,
+        "capture_strategy": _get_cached_strategy(model) or "flat_fallback",
         "native_mtp_attrs": mtp_attrs,
         "massive_rms_max_over_median": round(rms_ratio, 2),
         "val_teacher_entropy_nats": round(float(val_data["ent"].mean()), 4),

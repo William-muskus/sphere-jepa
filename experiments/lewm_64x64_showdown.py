@@ -1229,15 +1229,16 @@ def run_fiber(
 
     warm_roll = max(int(0.20 * steps), 1)
     warm_ent = max(int(0.40 * steps), 1)
+    warm_idm = max(int(0.05 * steps), 30)
     ent_target = 0.015 if use_sphere else 0.0
     align_w = 0.25
     idm_w = 1.0 if causal_enc else 0.0
     ac_w = 1.0 if causal_enc else 0.0
 
-    def loss_fn(m, bi, ba, r_steps, cur_ent_w, cur_a_p):
+    def loss_fn(m, bi, ba, r_steps, cur_ent_w, cur_idm_w, cur_a_p):
         pred_loss, ent_usage, _ = m.forward_filter(
             bi, ba, rollout_steps=r_steps, align_weight=align_w,
-            idm_weight=idm_w, ac_weight=ac_w, passive_enc_scale=cur_a_p,
+            idm_weight=cur_idm_w, ac_weight=ac_w, passive_enc_scale=cur_a_p,
         )
         return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage, m._last_sphere_pmi, m._last_idm_loss)
 
@@ -1245,6 +1246,7 @@ def run_fiber(
     t0 = time.perf_counter()
     ema_sph_pmi = 0.0
     ema_idm = 2.0
+    model.train()
     for step in range(1, steps + 1):
         bi, ba = _sample_chunks(tr, batch_size, chunk_len, rng)
         cur_roll = 0 if step <= warm_roll else rollout_steps
@@ -1255,16 +1257,25 @@ def run_fiber(
             frac = min(1.0, float(step - warm_ent) / max(float(steps - warm_ent) * 0.5, 1.0))
             cur_ent_w = ent_target * frac
 
-        # Self-regulating passive_enc_scale (ZERO per-env tuning!):
-        # - During warmup (<=60) or when IDM locks on fast (<1.0, e.g. Two-Room): stays low (~0.15-0.25) so lighting can't hijack enc.
-        # - If IDM stalls (>1.3, e.g. tiny contact-driven Push-T objects): rises smoothly up to 0.70 so passive PMI wakes up the sphere!
-        if (not causal_enc) or step <= 60:
-            cur_a_p = 0.15
+        cur_idm_w = (idm_w * min(1.0, float(step) / float(warm_idm))) if causal_enc else 0.0
+        # Self-regulating passive_enc_scale driven jointly by (ema_idm, ema_sph_pmi):
+        # Keeps passive signal high (>=0.80) until sphere PMI wakes up, preventing Push-T collapse.
+        if not causal_enc:
+            cur_a_p = 1.0
         else:
-            z_gate = max(-10.0, min(10.0, 4.0 * (ema_idm - 1.25)))
-            cur_a_p = 0.15 + 0.55 / (1.0 + math.exp(-z_gate))
+            z_gate = max(-10.0, min(10.0, 4.0 * (ema_idm - 1.15)))
+            a_from_idm = 0.15 + 0.65 / (1.0 + math.exp(-z_gate))
+            if ema_sph_pmi < 0.50:
+                cur_a_p = max(a_from_idm, 0.80)
+            elif ema_sph_pmi < 1.25:
+                blend = (1.25 - ema_sph_pmi) / 0.75
+                cur_a_p = max(a_from_idm, 0.15 + 0.65 * blend)
+            else:
+                cur_a_p = a_from_idm
 
-        (_, (pred_loss, ent_u, sph_pmi, idm_val)), grads = val_and_grad(model, bi, ba, cur_roll, cur_ent_w, cur_a_p)
+        (_, (pred_loss, ent_u, sph_pmi, idm_val)), grads = val_and_grad(
+            model, bi, ba, cur_roll, cur_ent_w, cur_idm_w, cur_a_p,
+        )
 
         g_trans = {"basis_param": grads["basis_param"]}
         g_enc = {k: v for k, v in grads.items() if k != "basis_param"}
@@ -1294,6 +1305,7 @@ def run_fiber(
                 f"(roll={cur_roll}, ent_w={cur_ent_w:.3f}, {time.perf_counter()-t0:.1f}s)"
             )
     dt = time.perf_counter() - t0
+    model.eval()
     res = _evaluate_arm(env_name, env, "fiber", model, cal, te, n_tasks=n_tasks, seed=seed)
     res["Time"] = dt
     return res

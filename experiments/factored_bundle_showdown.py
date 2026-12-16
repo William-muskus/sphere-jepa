@@ -606,15 +606,16 @@ def run_factored_bundle(
     )
     opt_enc = optim.AdamW(learning_rate=3e-3, weight_decay=1e-4)
     opt_trans = optim.Adam(learning_rate=0.06)
-    trans_keys = {"u_base", "u_P", "u_Q"}
+    trans_keys = {"u_base"}
 
-    def loss_fn(m, bi, ba, cur_roll, cur_ent_w, cur_gate_sp):
+    def loss_fn(m, bi, ba, cur_roll, cur_ent_w, cur_gate_sp, cur_indep_w):
         pred_loss, ent_u, c_graph = m.forward_filter(
             bi, ba, update_running_log_z=True, rollout_steps=cur_roll, align_weight=0.20,
+            joint_fiber=True, factor_indep_weight=cur_indep_w,
         )
         # Encourage sparse, readable SlotCausalGate graph AFTER factors form (zero premature null slam!)
         loss = pred_loss - cur_ent_w * ent_u + cur_gate_sp * mx.mean(c_graph)
-        return loss, (pred_loss, ent_u, c_graph)
+        return loss, (pred_loss, ent_u, c_graph, m._last_factor_mi)
 
     vg = nn.value_and_grad(model, loss_fn)
     last_graph = None
@@ -622,9 +623,11 @@ def run_factored_bundle(
         bi, ba = _sample_chunks(tr, batch_size, chunk_len, rng)
         cur_roll = rollout_steps if step > steps // 3 else 0
         cur_gate_sp = 0.005 if step > steps // 3 else 0.0
+        indep_frac = min(1.0, float(step) / max(steps * 0.25, 1.0))
+        cur_indep_w = 0.25 + 0.55 * indep_frac
         frac = min(step / max(steps * 0.7, 1.0), 1.0)
         cur_ent_w = 0.08 * (1.0 - frac) + 0.015 * frac
-        (_, (pl, eu, cg)), grads = vg(model, bi, ba, cur_roll, cur_ent_w, cur_gate_sp)
+        (_, (pl, eu, cg, fmi)), grads = vg(model, bi, ba, cur_roll, cur_ent_w, cur_gate_sp, cur_indep_w)
 
         params = model.parameters()
         g_trans = {k: v for k, v in grads.items() if k in trans_keys}
@@ -636,13 +639,13 @@ def run_factored_bundle(
         model.update(p_enc)
         model.update(p_trans)
         model.project_params()
-        mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pl, eu, cg)
+        mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pl, eu, cg, fmi)
         last_graph = cg
         if step % max(steps // 4, 1) == 0 or step == steps:
             kaps = [round(float(v), 1) for v in np.asarray(model.kappas())]
             print(
                 f"    step {step:4d}/{steps}: pmi={-float(pl.item())/math.log(2.0):.3f} bits "
-                f"H={float(eu.item()):.2f} kappas={kaps} ({time.perf_counter()-t0:.1f}s)"
+                f"H={float(eu.item()):.2f} fMI={float(fmi.item()):.2f} kappas={kaps} ({time.perf_counter()-t0:.1f}s)"
             )
 
     def _extract(data):
