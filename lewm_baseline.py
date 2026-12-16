@@ -200,6 +200,7 @@ class LeWorldModel(nn.Module):
         num_slices=256,
         tc_window=0,
         max_len=36,
+        use_coord_conv=False,
     ):
         super().__init__()
         self.img_size = int(img_size)
@@ -211,7 +212,7 @@ class LeWorldModel(nn.Module):
 
         self.enc = PixelConvEncoder(
             emb_dim=latent_dim, img_size=img_size, in_channels=in_channels,
-            hidden_dim=int(enc_hidden), normalize=False,
+            hidden_dim=int(enc_hidden), normalize=False, use_coord_conv=bool(use_coord_conv),
         )
         # Faithful LeWM projector with BatchNorm (prevents SIGReg z=0 saddle collapse!).
         self.proj_fc1 = nn.Linear(latent_dim, latent_dim)

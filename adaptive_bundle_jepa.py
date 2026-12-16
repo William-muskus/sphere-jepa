@@ -54,6 +54,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
         tau=2.5,
         enc_hidden=96,
         causal_enc=False,
+        use_coord_conv=False,
         seed=0,
     ):
         super().__init__()
@@ -66,6 +67,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
         self.n_basis = int(n_basis)
         self._fixed_kappa = float(kappa)
         self.causal_enc = bool(causal_enc)
+        self.use_coord_conv = bool(use_coord_conv)
 
         rng = np.random.default_rng(seed)
 
@@ -78,6 +80,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
             in_channels=in_channels,
             hidden_dim=int(enc_hidden),
             normalize=False,
+            use_coord_conv=self.use_coord_conv,
         )
         if self.causal_enc:
             self.obs_fc1 = nn.Linear(emb_dim, 32)
@@ -505,7 +508,9 @@ class AdaptiveBundleSBJEPA(nn.Module):
 
     # ======================================== Gap #6: Global Sphere-Graph Bellman Planner
 
-    def compute_global_goal_value(self, r_goal, fast_basis=None, gamma=0.92, n_iters=25, n_act_grid=16):
+    def compute_global_goal_value(
+        self, r_goal, fast_basis=None, gamma=0.92, n_iters=25, n_act_grid=16, act_lim=None
+    ):
         """Exact <0.5 ms Bellman value iteration over the learned sparse Fisher-Rao sphere graph!
 
         Computes the global long-horizon goal value V(s) in R^S by maximizing over a
@@ -516,11 +521,35 @@ class AdaptiveBundleSBJEPA(nn.Module):
         short-horizon CEM local minima!
         """
         bp = self.basis_param if fast_basis is None else fast_basis
-        # Build representative ring + center of continuous actions (act_dim=2)
+        # Build representative action grid for Bellman maximization
         if self.act_dim == 2:
+            lim = 0.30 if act_lim is None else float(np.mean(act_lim))
             angs = np.linspace(0.0, 2.0 * math.pi, n_act_grid, endpoint=False, dtype=np.float32)
-            acts_ring = np.stack([np.cos(angs), np.sin(angs)], axis=-1) * 0.30
+            acts_ring = np.stack([np.cos(angs), np.sin(angs)], axis=-1) * lim
             acts_grid = np.concatenate([acts_ring, np.zeros((1, 2), dtype=np.float32)], axis=0)
+        elif self.act_dim == 3:
+            # Canonical SE(2) egocentric Doom actions: [v_fwd, v_strafe, d_yaw]
+            lim = np.array([0.35, 0.24, 0.42], dtype=np.float32) if act_lim is None else np.asarray(act_lim, dtype=np.float32) * 0.90
+            vf, vs, vy = float(lim[0]), float(lim[1]), float(lim[2])
+            acts_grid = np.array([
+                [0.0, 0.0, 0.0],
+                [vf, 0.0, 0.0],
+                [-0.6 * vf, 0.0, 0.0],
+                [0.0, vs, 0.0],
+                [0.0, -vs, 0.0],
+                [0.0, 0.0, vy],
+                [0.0, 0.0, -vy],
+                [0.0, 0.0, 0.5 * vy],
+                [0.0, 0.0, -0.5 * vy],
+                [vf, 0.0, 0.65 * vy],
+                [vf, 0.0, -0.65 * vy],
+                [0.7 * vf, 0.7 * vs, 0.0],
+                [0.7 * vf, -0.7 * vs, 0.0],
+                [0.6 * vf, 0.6 * vs, 0.6 * vy],
+                [0.6 * vf, -0.6 * vs, -0.6 * vy],
+                [-0.5 * vf, 0.0, vy],
+                [-0.5 * vf, 0.0, -vy],
+            ], dtype=np.float32)
         else:
             rng = np.random.default_rng(0)
             acts_grid = rng.uniform(-0.3, 0.3, size=(n_act_grid, self.act_dim)).astype(np.float32)

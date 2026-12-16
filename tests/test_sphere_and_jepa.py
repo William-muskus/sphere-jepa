@@ -865,6 +865,59 @@ def test_causal_decoupled_encoder_and_zero_align_leak():
     print("[PASS] Zero align_weight encoder leak & Causal-Decoupled (sg passive + IDM(1+4) + AC-CMI) on Fiber & AdaptiveBundle")
 
 
+def test_minidoom_env_and_coordconv_bundle():
+    """Verify 3D textured MiniDoomEnv (SE(2), 100% Oracle, slammed door) + CoordConv keypoints + act_dim=3 models."""
+    import adaptive_bundle_jepa as abj
+    import lewm_baseline as lwm
+    from minidoom_env import MiniDoomEnv
+
+    mx.random.seed(67)
+    env = MiniDoomEnv(img_size=64)
+    data = env.collect_episodes(n_episodes=3, ep_len=8, seed=67, slam_north_door=False)
+    assert data["imgs"].shape == (3, 8, 64, 64, 3)
+    assert data["acts"].shape == (3, 7, 3)
+    assert float(data["imgs"].min()) >= 0.0 and float(data["imgs"].max()) <= 1.0
+    assert float(data["imgs"].std()) > 0.05, "Rendered 3D Doom frames lack visual contrast"
+
+    # Slammed North door must physically differ visually when looking East down the North passage (y=9.4)!
+    p_door = np.array([3.6, 9.4, 0.0], dtype=np.float32)
+    f_open = env.render_frame(p_door, slam_north_door=False)
+    f_slam = env.render_frame(p_door, slam_north_door=True)
+    assert float(np.mean(np.abs(f_open - f_slam))) > 0.02, "Slammed blast door not visible in 3D render"
+
+    # Oracle must achieve 100% on both CrossNav and Slammed BlastDoor!
+    base = env.eval_oracle_and_random(n_tasks=6, seed=67)
+    assert base["CrossNav"]["Oracle%"] == 100.0, f"MiniDoom CrossNav Oracle failed: {base}"
+    assert base["BlastDoor"]["Oracle%"] == 100.0, f"MiniDoom BlastDoor Oracle failed: {base}"
+
+    # CoordConv + 8-keypoint Spatial Soft-Argmax on act_dim=3 AdaptiveBundle & LeWM!
+    imgs_mx = mx.array(data["imgs"][:2, :6])
+    acts_mx = mx.array(data["acts"][:2, :5])
+
+    bun = abj.AdaptiveBundleSBJEPA(
+        img_size=64, emb_dim=16, tangent_dim=6, act_dim=3, n_states=12, n_basis=6,
+        enc_hidden=48, causal_enc=True, use_coord_conv=True, seed=67,
+    )
+    loss_b, grads_b = nn.value_and_grad(
+        bun, lambda m: m.forward_filter(imgs_mx, acts_mx, update_running_log_z=True, rollout_steps=2, idm_weight=1.0, ac_weight=1.0)[0]
+    )(bun)
+    V_se2 = bun.compute_global_goal_value(mx.ones((12,), dtype=mx.float32), gamma=0.94, n_iters=8, act_lim=env.act_lim)
+    mx.eval(loss_b, grads_b, V_se2)
+    assert math.isfinite(float(loss_b.item()))
+    assert float(mx.sum(mx.abs(grads_b["enc"]["kp_conv"]["weight"])).item()) > 0.0, "Zero grad on CoordConv keypoint head"
+    assert V_se2.shape == (12,) and math.isfinite(float(mx.sum(V_se2).item()))
+
+    lewm = lwm.LeWorldModel(
+        img_size=64, latent_dim=32, act_dim=3, n_layers=1, n_heads=2,
+        enc_hidden=48, num_slices=32, use_coord_conv=True,
+    )
+    loss_l, grads_l = nn.value_and_grad(lewm, lambda m: m.forward_sequence(imgs_mx, acts_mx)[0])(lewm)
+    mx.eval(loss_l, grads_l)
+    assert math.isfinite(float(loss_l.item()))
+    assert float(mx.sum(mx.abs(grads_l["enc"]["kp_conv"]["weight"])).item()) > 0.0, "Zero grad on LeWM CoordConv keypoint head"
+    print("[PASS] MiniDoomEnv 3D raycaster (SE(2), 100% Oracle, slammed door) + CoordConv keypoints + act_dim=3 Bundle & LeWM")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -883,4 +936,5 @@ if __name__ == "__main__":
     test_adaptive_bundle_parallel_transport_adapt_and_bellman()
     test_parallel_hmm_scan_and_factored_adaptive_bundle()
     test_causal_decoupled_encoder_and_zero_align_leak()
+    test_minidoom_env_and_coordconv_bundle()
     print("\nALL SPHERE & JEPA TESTS PASSED")

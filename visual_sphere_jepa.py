@@ -40,26 +40,50 @@ class PixelConvEncoder(nn.Module):
     convs for img_size >= 64 (e.g. 64x64 -> 4x4x64) for full spatial receptive field.
     """
 
-    def __init__(self, emb_dim=16, img_size=16, in_channels=3, hidden_dim=64, normalize=True):
+    def __init__(
+        self,
+        emb_dim=16,
+        img_size=16,
+        in_channels=3,
+        hidden_dim=64,
+        normalize=True,
+        use_coord_conv=False,
+        n_keypoints=8,
+    ):
         super().__init__()
         self.emb_dim = int(emb_dim)
         self.img_size = int(img_size)
         self.in_channels = int(in_channels)
         self.normalize = bool(normalize)
+        self.use_coord_conv = bool(use_coord_conv)
+        self.n_keypoints = int(n_keypoints) if self.use_coord_conv else 0
         self.use_conv4 = self.img_size >= 64
         # 16x16x3 -> 8x8x24 -> 4x4x48 -> 2x2x48
         # 64x64x3 -> 32x32x24 -> 16x16x48 -> 8x8x64 -> 4x4x64
+        c_in = self.in_channels + (2 if self.use_coord_conv else 0)
         c3 = 64 if self.use_conv4 else 48
-        self.conv1 = nn.Conv2d(in_channels, 24, kernel_size=3, stride=2, padding=1)
+        self.conv1 = nn.Conv2d(c_in, 24, kernel_size=3, stride=2, padding=1)
         self.conv2 = nn.Conv2d(24, 48, kernel_size=3, stride=2, padding=1)
         self.conv3 = nn.Conv2d(48, c3, kernel_size=3, stride=2, padding=1)
         if self.use_conv4:
             self.conv4 = nn.Conv2d(c3, 64, kernel_size=3, stride=2, padding=1)
             grid = max(self.img_size // 16, 1)
-            flat_dim = grid * grid * 64
+            c_last = 64
         else:
             grid = max(self.img_size // 8, 1)
-            flat_dim = grid * grid * 48
+            c_last = 48
+        flat_dim = grid * grid * c_last + 2 * self.n_keypoints
+        if self.use_coord_conv:
+            # Differentiable 2D Spatial Soft-Argmax keypoint head (exact perspective landmark coords!)
+            self.kp_conv = nn.Conv2d(c_last, self.n_keypoints, kernel_size=1)
+            # Precompute static normalized pixel & feature-grid coordinates
+            g_in = np.linspace(-1.0, 1.0, self.img_size, dtype=np.float32)
+            uu_i, vv_i = np.meshgrid(g_in, g_in)
+            self._in_coords = mx.array(np.stack([uu_i, vv_i], axis=-1)[None])  # (1, H, W, 2)
+            g_kp = np.linspace(-1.0, 1.0, grid, dtype=np.float32)
+            uu_k, vv_k = np.meshgrid(g_kp, g_kp)
+            self._kp_u = mx.array(uu_k.reshape(1, grid * grid, 1))
+            self._kp_v = mx.array(vv_k.reshape(1, grid * grid, 1))
         self.ln = nn.LayerNorm(flat_dim)
         self.fc1 = nn.Linear(flat_dim, int(hidden_dim))
         self.fc2 = nn.Linear(int(hidden_dim), emb_dim)
@@ -69,13 +93,23 @@ class PixelConvEncoder(nn.Module):
         lead = imgs.shape[:-3]
         H, W, C = imgs.shape[-3], imgs.shape[-2], imgs.shape[-1]
         x = imgs.reshape(-1, H, W, C)
+        if self.use_coord_conv:
+            cc = mx.broadcast_to(self._in_coords, (x.shape[0], H, W, 2))
+            x = mx.concatenate([x, cc], axis=-1)
         x = nn.silu(self.conv1(x))
         x = nn.silu(self.conv2(x))
         x = nn.silu(self.conv3(x))
         if self.use_conv4:
             x = nn.silu(self.conv4(x))
-        x = x.reshape(x.shape[0], -1)
-        x = nn.silu(self.fc1(self.ln(x)))
+        flat = x.reshape(x.shape[0], -1)
+        if self.use_coord_conv:
+            # Spatial soft-argmax keypoints: (N, Gh*Gw, K) -> expected (u_k, v_k) in [-1, 1]
+            kp_logits = self.kp_conv(x).reshape(x.shape[0], -1, self.n_keypoints)
+            kp_w = mx.softmax(kp_logits, axis=1)
+            ku = mx.sum(kp_w * self._kp_u, axis=1)  # (N, K)
+            kv = mx.sum(kp_w * self._kp_v, axis=1)  # (N, K)
+            flat = mx.concatenate([flat, ku, kv], axis=-1)
+        x = nn.silu(self.fc1(self.ln(flat)))
         out = self.fc2(x)
         if self.normalize:
             out = _l2_normalize(out)
@@ -602,13 +636,29 @@ class VisualContFlatJEPA(nn.Module):
 class VisualContGRUJEPA(nn.Module):
     """Recurrent continuous-action pure-pixel JEPA (matched Conv2d + GRU + rollout InfoNCE)."""
 
-    def __init__(self, img_size=16, in_channels=3, emb_dim=16, hidden_dim=96, act_dim=2, kappa=8.0):
+    def __init__(
+        self,
+        img_size=16,
+        in_channels=3,
+        emb_dim=16,
+        hidden_dim=96,
+        act_dim=2,
+        kappa=8.0,
+        enc_hidden=64,
+        use_coord_conv=False,
+    ):
         super().__init__()
         self.emb_dim = int(emb_dim)
         self.hidden_dim = int(hidden_dim)
         self.act_dim = int(act_dim)
         self._fixed_kappa = float(kappa)
-        self.enc = PixelConvEncoder(emb_dim=emb_dim, img_size=img_size, in_channels=in_channels)
+        self.enc = PixelConvEncoder(
+            emb_dim=emb_dim,
+            img_size=img_size,
+            in_channels=in_channels,
+            hidden_dim=int(enc_hidden),
+            use_coord_conv=bool(use_coord_conv),
+        )
         self.act_proj = nn.Linear(act_dim, emb_dim)
         self.gru = nn.GRU(2 * emb_dim, hidden_dim)
         self.pred_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, emb_dim))
