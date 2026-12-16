@@ -1173,6 +1173,7 @@ class FiberSBJEPA(nn.Module):
         init_identity=False,
         use_sphere=True,
         causal_enc=False,
+        use_coord_conv=False,
         seed=0,
     ):
         super().__init__()
@@ -1189,6 +1190,7 @@ class FiberSBJEPA(nn.Module):
         self._fiber_step_scale = float(fiber_step_scale)
         self.use_sphere = bool(use_sphere)
         self.causal_enc = bool(causal_enc)
+        self.use_coord_conv = bool(use_coord_conv)
 
         rng = np.random.default_rng(seed)
         # Shared CNN encoder: when causal_enc=True, outputs pure emb_dim and obs_fc maps e -> y
@@ -1196,7 +1198,7 @@ class FiberSBJEPA(nn.Module):
         enc_out = emb_dim if self.causal_enc else (emb_dim + fiber_dim)
         self.enc = PixelConvEncoder(
             emb_dim=enc_out, img_size=img_size, in_channels=in_channels,
-            hidden_dim=int(enc_hidden), normalize=False,
+            hidden_dim=int(enc_hidden), normalize=False, use_coord_conv=self.use_coord_conv,
         )
         if self.causal_enc:
             self.obs_fc1 = nn.Linear(emb_dim, 48)
@@ -1433,6 +1435,7 @@ class FiberSBJEPA(nn.Module):
             total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
 
         # Optional action-causal encoder objectives (0.0 reward for autocorrelated exogenous nuisances!).
+        self._last_idm_loss = mx.array(0.0, dtype=mx.float32)
         if idm_weight > 0.0:
             a_hat = self.idm_fc2(nn.silu(self.idm_fc1(mx.concatenate([e_raw[:, :-1], e_raw[:, 1:]], axis=-1))))
             a_var = mx.maximum(mx.mean(act_chunks * act_chunks), 1e-4)
@@ -1448,6 +1451,7 @@ class FiberSBJEPA(nn.Module):
                 ac_hat = self.midm_fc2(nn.silu(self.midm_fc1(mx.concatenate([e_raw[:, : L - k_m], e_raw[:, k_m:]], axis=-1))))
                 ac_var = mx.maximum(mx.mean(a_cum * a_cum), 1e-4)
                 idm_l = idm_l + mx.mean((ac_hat - a_cum) ** 2) / ac_var
+            self._last_idm_loss = mx.stop_gradient(idm_l)
             total_pred_loss = total_pred_loss + float(idm_weight) * idm_l
 
         if ac_weight > 0.0 and B >= 2:

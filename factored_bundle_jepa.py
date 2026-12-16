@@ -225,6 +225,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         kappa_max=16.0,
         tau=2.5,
         enc_hidden=96,
+        use_coord_conv=False,
         seed=0,
     ):
         super().__init__()
@@ -239,6 +240,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         self.act_rank = int(act_rank)
         self.kappa_min = float(kappa_min)
         self.kappa_max = float(kappa_max)
+        self.use_coord_conv = bool(use_coord_conv)
 
         K, S, d_k, f, R, Ra = n_factors, n_states, factor_dim, tangent_dim, n_modes, act_rank
         rng = np.random.default_rng(seed)
@@ -255,7 +257,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         else:
             self.enc = PixelConvEncoder(
                 emb_dim=out_total, img_size=img_size, in_channels=in_channels,
-                hidden_dim=enc_hidden, normalize=False,
+                hidden_dim=enc_hidden, normalize=False, use_coord_conv=self.use_coord_conv,
             )
 
         # Per-factor prototypes: (K, S, d_k)
@@ -553,3 +555,41 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         if return_states:
             return total_pred_loss, ent_usage, causal_graph, mx.stack(b_list, axis=1), mx.stack(Z_list, axis=1)
         return total_pred_loss, ent_usage, causal_graph
+
+    def bundle_features(self, b, Z):
+        """Flatten factored bundle state (b: (..., K, S), Z: (..., K, S, f)) -> (..., K*(S+f))."""
+        z_bar = mx.sum(b[..., None] * Z, axis=-2)  # (..., K, f)
+        lead = b.shape[:-2]
+        return mx.concatenate([b.reshape(lead + (-1,)), z_bar.reshape(lead + (-1,))], axis=-1)
+
+    def imagine(self, b0, Z0, act_seq):
+        """Open-loop multi-step factored imagination without future frames.
+
+        Args:
+          b0:      (B, K, S) starting beliefs
+          Z0:      (B, K, S, f) starting tangent fibers
+          act_seq: (B, H, act_dim) action sequence
+
+        Returns:
+          b_seq:   (B, H, K, S)
+          Z_seq:   (B, H, K, S, f)
+        """
+        b, Z = b0, Z0
+        H = act_seq.shape[1]
+        bs, zs = [], []
+        for t in range(H):
+            a_t = act_seq[:, t, :]
+            T_modes = self.action_mode_transitions(a_t)
+            if self.causal_gate is not None:
+                c_bar = mx.sum(b[:, :, :, None] * self.chart_emb[None], axis=2)
+                z_bar = mx.sum(b[:, :, :, None] * Z, axis=2)
+                slot_in = mx.concatenate([c_bar, z_bar], axis=-1)
+                mode_w, _ = self.causal_gate(slot_in, a_t)
+                T_eff = mx.sum(mode_w[:, :, :, None, None] * T_modes, axis=2)
+            else:
+                T_eff = T_modes[:, :, 0, :, :]
+            b, Z, _ = self._parallel_transport_factored(b, Z, T_eff, a_t)
+            bs.append(b)
+            zs.append(Z)
+        return mx.stack(bs, axis=1), mx.stack(zs, axis=1)
+

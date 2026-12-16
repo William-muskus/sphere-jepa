@@ -920,6 +920,89 @@ def test_minidoom_env_and_coordconv_bundle():
     print("[PASS] MiniDoomEnv 3D raycaster (SE(2), 100% Oracle, slammed door) + CoordConv keypoints + act_dim=3 Bundle & LeWM")
 
 
+def test_rockets_a_b_c_end_to_end():
+    """Verify Rocket A (CoordConv Fiber + _last_idm_loss), Rocket B (HighDOF Env + FactoredBundle imagine),
+    and Rocket C (stage2_draft.py: 4-bit QuantizedLinear lm_head, top-K+tail KL, SVD-free PR, 3 draft heads, live verify)."""
+    import visual_sphere_jepa as vsj
+    import factored_bundle_jepa as fbj
+    import stage2_draft as s2
+    from experiments.factored_bundle_showdown import HighDOFMultiObjectEnv
+
+    mx.random.seed(73)
+    rng = np.random.default_rng(73)
+
+    # --- Rocket A: CoordConv FiberSBJEPA + _last_idm_loss exposure
+    fib = vsj.FiberSBJEPA(
+        img_size=64, emb_dim=16, fiber_dim=16, act_dim=2, n_states=12, n_basis=6,
+        enc_hidden=48, init_identity=True, use_sphere=True, causal_enc=True, use_coord_conv=True, seed=73,
+    )
+    imgs64 = mx.array(rng.uniform(0.0, 1.0, size=(2, 6, 64, 64, 3)).astype(np.float32))
+    acts2 = mx.array(rng.uniform(-0.3, 0.3, size=(2, 5, 2)).astype(np.float32))
+    loss_a, grads_a = nn.value_and_grad(
+        fib, lambda m: m.forward_filter(imgs64, acts2, rollout_steps=2, idm_weight=1.0, ac_weight=1.0, passive_enc_scale=0.15)[0]
+    )(fib)
+    mx.eval(loss_a, grads_a, fib._last_idm_loss)
+    assert math.isfinite(float(loss_a.item()))
+    assert float(fib._last_idm_loss.item()) > 0.0, "FiberSBJEPA._last_idm_loss must be positive when idm_weight > 0"
+    assert float(mx.sum(mx.abs(grads_a["enc"]["kp_conv"]["weight"])).item()) > 0.0, "Zero grad on Fiber CoordConv kp_conv"
+
+    # --- Rocket B: HighDOFMultiObjectEnv (act_dim=10) + FactoredAdaptiveBundleJEPA(use_coord_conv=True).imagine()
+    env_b = HighDOFMultiObjectEnv(img_size=16, act_dim=10, seed=73)
+    ep = env_b.collect_episodes(n_ep=3, ep_len=12, seed=73)
+    assert ep["imgs"].shape == (3, 12, 16, 16, 3) and ep["acts"].shape == (3, 11, 10)
+    fb = fbj.FactoredAdaptiveBundleJEPA(
+        obs_dim=0, img_size=16, in_channels=3, n_factors=4, n_states=12, factor_dim=6, tangent_dim=4,
+        act_dim=10, n_modes=3, act_rank=6, slot_dim=12, enc_hidden=48, use_coord_conv=True, seed=73,
+    )
+    _, _, _, b_seq, Z_seq = fb.forward_filter(
+        mx.array(ep["imgs"][:2, :8]), mx.array(ep["acts"][:2, :7]),
+        update_running_log_z=True, return_states=True,
+    )
+    b_im, Z_im = fb.imagine(b_seq[:, 3], Z_seq[:, 3], mx.array(ep["acts"][:2, 3:7]))
+    feat_im = fb.bundle_features(b_im, Z_im)
+    mx.eval(b_im, Z_im, feat_im)
+    assert b_im.shape == (2, 4, 4, 12) and Z_im.shape == (2, 4, 4, 12, 4)
+    assert feat_im.shape == (2, 4, 4 * (12 + 4))
+    assert math.isfinite(float(mx.sum(mx.abs(feat_im)).item()))
+
+    # --- Rocket C: stage2_draft.py harvest, exact top-K+tail KL, SVD-free PR, 3 draft heads + live verify
+    mock_m = s2.MockQwen4DraftBackbone(vocab=96, d=64, n_layers=2, seed=73)
+    fit_b = s2._make_mock_batches(vocab=96, n_seq=8, seq_len=24, batch_size=4, seed=74)
+    val_b = s2._make_mock_batches(vocab=96, n_seq=4, seq_len=24, batch_size=4, seed=75)
+    tr_d = s2.harvest_teacher_dataset(mock_m, fit_b, top_k=32, max_chunk_tokens=32)
+    va_d = s2.harvest_teacher_dataset(mock_m, val_b, top_k=32, max_chunk_tokens=32)
+    assert tr_d["rms_c"].max() / float(np.median(tr_d["rms_c"])) > 20.0, "Massive channels not reflected in rms_c"
+
+    # Exact top-K + tail KL == 0 on teacher's own logits!
+    z_self = mock_m.lm_head(mx.array(va_d["h"][:1, :4])).astype(mx.float32)
+    kl_self = s2.topk_tail_kl_loss(
+        z_self, mx.array(va_d["top_ids"][:1, :4]), mx.array(va_d["top_p"][:1, :4]), mx.array(va_d["p_tail"][:1, :4]),
+    )
+    mx.eval(kl_self)
+    assert float(kl_self.item()) < 1e-5, f"topk_tail_kl_loss self-KL nonzero: {float(kl_self.item())}"
+
+    # SVD-free Participation Ratio matches exact NumPy SVD PR!
+    h_norm_sample = tr_d["h"][0] / tr_d["rms_c"][None, :]
+    pr_mx = float(s2.participation_ratio(mx.array(h_norm_sample)).item())
+    _, pr_np = s2.true_effective_rank_np(h_norm_sample)
+    assert abs(pr_mx - pr_np) < 1e-3, f"SVD-free PR mismatch: {pr_mx} vs {pr_np}"
+
+    # All 3 draft heads train through 4-bit QuantizedLinear lm_head and pass open-loop + live verify!
+    embed = s2._find_embed_tokens(mock_m)
+    for cls, kw in [
+        (s2.EagleMLPDraft, {"dim": 64, "bottleneck": 32}),
+        (s2.GRULatentDraft, {"dim": 64, "bottleneck": 32}),
+        (s2.SphericalBeliefDraft, {"dim": 64, "bottleneck": 32, "n_states": 12}),
+    ]:
+        dm = cls(**kw, seed=73)
+        meta = s2.train_draft_head(dm, mock_m.lm_head, embed, tr_d, k_train=3, steps=4, batch_size=4, seed=73)
+        ev = s2.evaluate_speculative_draft(dm, mock_m.lm_head, embed, va_d, meta, k_max=6, n_eval_starts=8, seed=73)
+        live = s2.evaluate_live_speculative_verify(mock_m, dm, mock_m.lm_head, embed, va_d, meta, ks=(4,), n_prompts=4, prefix_len=10, seed=73)
+        assert 0.0 <= ev["alpha1_sample"] <= 100.0 and ev["erank_pred"] > 1.0
+        assert 1.0 <= live["live_tau_k4"] <= 5.0
+    print("[PASS] Rockets A (CoordConv Fiber), B (HighDOF FactoredBundle), C (Stage 2 Qwen4 4-bit Draft World Models)")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -939,4 +1022,5 @@ if __name__ == "__main__":
     test_parallel_hmm_scan_and_factored_adaptive_bundle()
     test_causal_decoupled_encoder_and_zero_align_leak()
     test_minidoom_env_and_coordconv_bundle()
+    test_rockets_a_b_c_end_to_end()
     print("\nALL SPHERE & JEPA TESTS PASSED")
