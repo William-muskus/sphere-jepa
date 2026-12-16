@@ -1201,7 +1201,8 @@ class FiberSBJEPA(nn.Module):
             hidden_dim=int(enc_hidden), normalize=False, use_coord_conv=self.use_coord_conv,
         )
         if self.causal_enc:
-            self.enc_bn = nn.BatchNorm(emb_dim, affine=False)
+            self._enc_mean = mx.zeros((1, emb_dim), dtype=mx.float32)
+            self._has_enc_mean = False
             self.obs_fc1 = nn.Linear(emb_dim, 48)
             self.obs_fc2 = nn.Linear(48, fiber_dim)
 
@@ -1257,8 +1258,17 @@ class FiberSBJEPA(nn.Module):
         raw = self.enc(imgs)
         lead = raw.shape[:-1]
         raw_f = raw.reshape(-1, self.emb_dim)
-        if (not self.training) or raw_f.shape[0] > 1:
-            raw_f = self.enc_bn(raw_f)
+        if self.training and raw_f.shape[0] > 1:
+            mu = mx.mean(raw_f, axis=0, keepdims=True)
+            mu_det = mx.stop_gradient(mu)
+            if not self._has_enc_mean:
+                self._enc_mean = mu_det
+                self._has_enc_mean = True
+            else:
+                self._enc_mean = 0.95 * self._enc_mean + 0.05 * mu_det
+            raw_f = raw_f - mu
+        elif self._has_enc_mean:
+            raw_f = raw_f - self._enc_mean
         return _l2_normalize(raw_f.reshape(lead + (self.emb_dim,)))
 
     def encode_both(self, imgs):
@@ -1324,6 +1334,7 @@ class FiberSBJEPA(nn.Module):
         align_weight=0.0,
         idm_weight=0.0,
         ac_weight=0.0,
+        ac4_weight=0.0,
         passive_enc_scale=0.15,
     ):
         """Joint Fisher-Rao sphere + Kalman-gated continuous fiber filtering (+ missing-obs rollout).
@@ -1335,9 +1346,11 @@ class FiberSBJEPA(nn.Module):
           idm_weight: if > 0, adds normalized 1-step + 4-step inverse dynamics loss on e_raw.
           ac_weight:  if > 0, adds vectorized Action-Counterfactual CMI (true vs rolled actions)
             directly against e_raw (0.0 identically on collapse and on action-independent nuisances!).
+          ac4_weight: if > 0, adds vectorized 4-step open-loop Action-Counterfactual CMI against e_raw
+            to incentivize multi-step contact dynamics (e.g. Push-T block) without nuisance leak.
           passive_enc_scale: straight-through gradient multiplier (default 0.15) on passive forward
             PMI into the CNN encoder when causal_enc=True — retains static/contact objects (Push-T)
-            while letting IDM+AC-CMI (6.7x stronger) overpower autocorrelated lighting (Two-Room)!
+            while letting IDM+AC-CMI overpower autocorrelated lighting (Two-Room)!
 
         Returns:
           total_pred_loss: sphere_nce + fiber_nce (+ optional align / IDM / AC-CMI)
@@ -1347,7 +1360,7 @@ class FiberSBJEPA(nn.Module):
         """
         if self.causal_enc:
             e_raw = self._encode_causal_raw(img_chunks)
-            if idm_weight > 0.0 or ac_weight > 0.0:
+            if idm_weight > 0.0 or ac_weight > 0.0 or ac4_weight > 0.0:
                 a_p = float(passive_enc_scale)
                 e_chunks = a_p * e_raw + (1.0 - a_p) * mx.stop_gradient(e_raw)
             else:
@@ -1379,7 +1392,7 @@ class FiberSBJEPA(nn.Module):
         align_sum = mx.array(0.0, dtype=mx.float32)
         n_align = 0
         e_hat_list = []
-        need_traj = return_states or (ac_weight > 0.0)
+        need_traj = return_states or (ac_weight > 0.0) or (ac4_weight > 0.0)
         b_list = [b] if need_traj else None
         z_list = [z] if need_traj else None
 
@@ -1486,6 +1499,28 @@ class FiberSBJEPA(nn.Module):
             logits_cf = kap * mx.sum(eh_cf * e_raw[None, :, 1:, :], axis=-1)
             ac_loss = -mx.mean(logits_cf[0] - mx.logsumexp(logits_cf, axis=0) + math.log(float(k_cf + 1)))
             total_pred_loss = total_pred_loss + float(ac_weight) * ac_loss
+
+        if ac4_weight > 0.0 and B >= 2 and L >= 6:
+            starts = list(range(0, L - 4, 4))
+            M_a = len(starts)
+            b_seq_all = mx.stop_gradient(mx.stack(b_list, axis=1))  # (B, L, S)
+            z_seq_all = mx.stop_gradient(mx.stack(z_list, axis=1))  # (B, L, F)
+            b0 = mx.stack([b_seq_all[:, s] for s in starts], axis=1)              # (B, M_a, S)
+            z0 = mx.stack([z_seq_all[:, s] for s in starts], axis=1)              # (B, M_a, F)
+            e_tgt = mx.stack([e_raw[:, s + 4] for s in starts], axis=1)           # (B, M_a, d)
+            a_win = mx.stack([act_chunks[:, s : s + 4] for s in starts], axis=1)  # (B, M_a, 4, act_dim)
+
+            k_cf = min(5, B - 1)
+            a_cf = mx.stack([a_win] + [mx.roll(a_win, shift=k, axis=0) for k in range(1, k_cf + 1)], axis=0)
+            n_cf = (k_cf + 1) * B * M_a
+            b0_flat = mx.broadcast_to(b0[None], (k_cf + 1, B, M_a, S)).reshape(n_cf, S)
+            z0_flat = mx.broadcast_to(z0[None], (k_cf + 1, B, M_a, self.fiber_dim)).reshape(n_cf, self.fiber_dim)
+            a_flat = a_cf.reshape(n_cf, 4, self.act_dim)
+            _, _, e_rolls = self.imagine_k_steps(b0_flat, z0_flat, a_flat)
+            eh_cf4 = e_rolls[:, -1, :].reshape(k_cf + 1, B, M_a, d)
+            logits_cf4 = kap * mx.sum(eh_cf4 * e_tgt[None], axis=-1)
+            ac4_loss = -mx.mean(logits_cf4[0] - mx.logsumexp(logits_cf4, axis=0) + math.log(float(k_cf + 1)))
+            total_pred_loss = total_pred_loss + float(ac4_weight) * ac4_loss
 
         p_bar = usage / mx.maximum(mx.sum(usage), 1e-12)
         ent_usage = -mx.sum(p_bar * mx.log(mx.maximum(p_bar, 1e-12)))

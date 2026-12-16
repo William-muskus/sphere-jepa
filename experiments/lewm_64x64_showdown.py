@@ -1232,13 +1232,14 @@ def run_fiber(
     warm_idm = max(int(0.05 * steps), 30)
     ent_target = 0.015 if use_sphere else 0.0
     align_w = 0.25
-    idm_w = 1.0 if causal_enc else 0.0
+    idm_w = 0.60 if causal_enc else 0.0
     ac_w = 1.0 if causal_enc else 0.0
+    ac4_w = 0.75 if causal_enc else 0.0
 
     def loss_fn(m, bi, ba, r_steps, cur_ent_w, cur_idm_w, cur_a_p):
         pred_loss, ent_usage, _ = m.forward_filter(
             bi, ba, rollout_steps=r_steps, align_weight=align_w,
-            idm_weight=cur_idm_w, ac_weight=ac_w, passive_enc_scale=cur_a_p,
+            idm_weight=cur_idm_w, ac_weight=ac_w, ac4_weight=ac4_w, passive_enc_scale=cur_a_p,
         )
         return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage, m._last_sphere_pmi, m._last_idm_loss)
 
@@ -1259,19 +1260,21 @@ def run_fiber(
 
         cur_idm_w = (idm_w * min(1.0, float(step) / float(warm_idm))) if causal_enc else 0.0
         # Self-regulating passive_enc_scale driven jointly by (ema_idm, ema_sph_pmi):
-        # Keeps passive signal high (>=0.80) until sphere PMI wakes up, preventing Push-T collapse.
+        # Keeps passive signal high during warmup and until sphere PMI wakes up, while letting >8:1 causal CMI dominate after.
         if not causal_enc:
             cur_a_p = 1.0
         else:
             z_gate = max(-10.0, min(10.0, 4.0 * (ema_idm - 1.15)))
-            a_from_idm = 0.15 + 0.65 / (1.0 + math.exp(-z_gate))
+            a_from_idm = 0.28 + 0.52 / (1.0 + math.exp(-z_gate))
             if ema_sph_pmi < 0.50:
                 cur_a_p = max(a_from_idm, 0.80)
             elif ema_sph_pmi < 1.25:
                 blend = (1.25 - ema_sph_pmi) / 0.75
-                cur_a_p = max(a_from_idm, 0.15 + 0.65 * blend)
+                cur_a_p = max(a_from_idm, 0.28 + 0.52 * blend)
             else:
                 cur_a_p = a_from_idm
+            if step <= int(0.25 * steps):
+                cur_a_p = max(cur_a_p, 0.50)
 
         (_, (pred_loss, ent_u, sph_pmi, idm_val)), grads = val_and_grad(
             model, bi, ba, cur_roll, cur_ent_w, cur_idm_w, cur_a_p,
@@ -1288,7 +1291,10 @@ def run_fiber(
         if use_sphere:
             model.update(p_trans)
             model.project_params()
-        mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u, sph_pmi, idm_val)
+        if causal_enc:
+            mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u, sph_pmi, idm_val, model._enc_mean)
+        else:
+            mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u, sph_pmi, idm_val)
         sph_bits = float(sph_pmi.item())
         idm_f = float(idm_val.item())
         ema_sph_pmi = 0.9 * ema_sph_pmi + 0.1 * sph_bits if step > 1 else sph_bits

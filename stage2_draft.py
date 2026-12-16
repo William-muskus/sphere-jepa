@@ -218,8 +218,8 @@ def _set_cached_strategy(model, name):
 def _extract_pre_head_hidden(model, ids, parity_tol=1e-2, verbose=True):
     """Run frozen backbone on token ids (B, T) and return pre-lm_head hidden states h (B, T, D).
 
-    On first call per model, runs a tiny fixed-shape parity probe xs = ids[:1, :8] so
-    batch-size-non-invariant models (e.g. mlx-vlm Qwen4) are compared at identical shape (1, <=8),
+    On first call per model, runs a tiny batch-matched parity probe xs = ids[:, :8] so
+    batch-size-non-invariant models (e.g. mlx-vlm Qwen4) are certified at the exact harvest batch size B,
     then caches the verified strategy and runs it on the full `ids` batch. Handles:
       - mlx-vlm Qwen3.5/Qwen4 (outer skip_logits / pos2d / pos3d / fresh cache / abort hook)
       - mlx-lm standard transformers (inner(ids) already applies .norm)
@@ -238,7 +238,7 @@ def _extract_pre_head_hidden(model, ids, parity_tol=1e-2, verbose=True):
     if lm_head is None:
         raise RuntimeError("could not find lm_head on model")
 
-    xs = ids[:1, : min(8, int(ids.shape[1]))]
+    xs = ids[:, : min(8, int(ids.shape[1]))]
     z_ref = probe.raw_logits(model, xs).astype(mx.float32)
     mx.eval(z_ref)
     scale = float(mx.max(mx.abs(z_ref)).item()) + 1e-6
@@ -450,11 +450,11 @@ def true_effective_rank_np(h_norm_np):
     return erank, pr
 
 
-# ========================================= 3 Residual-Stream Draft World Models
+# ========================================= 3+1 Residual-Stream Draft World Models
 
 
 class EagleMLPDraft(nn.Module):
-    """Baseline 1: EAGLE-style residual bottleneck MLP operating in frozen-RMS-normalized residual space."""
+    """Stateless EAGLE-style residual bottleneck MLP (kept for API compatibility)."""
 
     def __init__(self, dim, bottleneck=128, seed=0):
         super().__init__()
@@ -467,18 +467,104 @@ class EagleMLPDraft(nn.Module):
         self.fc2 = nn.Linear(2 * bottleneck, dim)
         self.fc2.weight = self.fc2.weight * 0.05
         self.fc2.bias = mx.zeros_like(self.fc2.bias)
+        self.skip_logit = mx.full((dim,), -1.5, dtype=mx.float32)
 
     def init_state(self, h0_norm):
+        return None
+
+    def init_from_prefix(self, h_pre_norm, e_pre_norm):
         return None
 
     def step(self, h_norm, tok_emb_norm, state):
         u = mx.concatenate([nn.silu(self.h_in(h_norm)), nn.silu(self.e_in(tok_emb_norm))], axis=-1)
         dh = self.fc2(nn.silu(self.ln(self.fc1(u))))
-        return h_norm + dh, None
+        g_skip = mx.sigmoid(self.skip_logit)
+        return g_skip * h_norm + dh, None
+
+
+class EagleAttnDraft(nn.Module):
+    """Arm 1: True 1-layer causal multi-head self-attention draft (EAGLE-style KV cache + SiLU FFN)."""
+
+    def __init__(self, dim, bottleneck=128, seed=0):
+        super().__init__()
+        self.dim = int(dim)
+        r = int(bottleneck)
+        self.bottleneck = r
+        h_cand = 6 if r == 384 else max(1, r // 64)
+        while h_cand > 1 and r % h_cand != 0:
+            h_cand -= 1
+        if h_cand == 1 and r >= 32 and r % 4 == 0:
+            h_cand = 4
+        self.n_heads = h_cand
+        self.head_dim = r // self.n_heads
+        self.rope = nn.RoPE(self.head_dim) if (self.head_dim % 2 == 0 and self.head_dim >= 4) else None
+
+        self.h_in = nn.Linear(dim, r)
+        self.e_in = nn.Linear(dim, r)
+        self.in_ln = nn.LayerNorm(r)
+        self.q_proj = nn.Linear(r, r, bias=False)
+        self.k_proj = nn.Linear(r, r, bias=False)
+        self.v_proj = nn.Linear(r, r, bias=False)
+        self.attn_out = nn.Linear(r, r, bias=False)
+        self.attn_ln = nn.LayerNorm(r)
+        self.ffn_fc1 = nn.Linear(r, 2 * r)
+        self.ffn_fc2 = nn.Linear(2 * r, r)
+        self.ffn_ln = nn.LayerNorm(r)
+        self.out_proj = nn.Linear(r, dim)
+        self.out_proj.weight = self.out_proj.weight * 0.05
+        self.out_proj.bias = mx.zeros_like(self.out_proj.bias)
+        self.skip_logit = mx.full((dim,), -1.5, dtype=mx.float32)
+
+    def init_state(self, h0_norm):
+        return None
+
+    def init_from_prefix(self, h_pre_norm, e_pre_norm):
+        """Pre-populate KV cache from prefix context (h_pre_norm: (B, W, D), e_pre_norm: (B, W, D))."""
+        B, W, _ = h_pre_norm.shape
+        if W == 0:
+            return None
+        H, Dh = self.n_heads, self.head_dim
+        x = nn.silu(self.h_in(h_pre_norm)) + nn.silu(self.e_in(e_pre_norm))
+        x_n = self.in_ln(x)
+        k = self.k_proj(x_n).reshape(B, W, H, Dh).transpose(0, 2, 1, 3)
+        v = self.v_proj(x_n).reshape(B, W, H, Dh).transpose(0, 2, 1, 3)
+        if self.rope is not None:
+            k = self.rope(k)
+        return (k, v)
+
+    def step(self, h_norm, tok_emb_norm, state):
+        B = int(h_norm.shape[0])
+        H, Dh = self.n_heads, self.head_dim
+        x = nn.silu(self.h_in(h_norm)) + nn.silu(self.e_in(tok_emb_norm))
+        x_n = self.in_ln(x)
+        q = self.q_proj(x_n).reshape(B, 1, H, Dh).transpose(0, 2, 1, 3)
+        k = self.k_proj(x_n).reshape(B, 1, H, Dh).transpose(0, 2, 1, 3)
+        v = self.v_proj(x_n).reshape(B, 1, H, Dh).transpose(0, 2, 1, 3)
+        if state is not None:
+            k_prev, v_prev = state
+            offset = int(k_prev.shape[2])
+            if self.rope is not None:
+                q = self.rope(q, offset=offset)
+                k = self.rope(k, offset=offset)
+            k_all = mx.concatenate([k_prev, k], axis=2)
+            v_all = mx.concatenate([v_prev, v], axis=2)
+        else:
+            if self.rope is not None:
+                q = self.rope(q, offset=0)
+                k = self.rope(k, offset=0)
+            k_all, v_all = k, v
+        scores = mx.matmul(q, k_all.transpose(0, 1, 3, 2)) / math.sqrt(float(Dh))
+        attn = mx.softmax(scores, axis=-1)
+        ctx = mx.matmul(attn, v_all).transpose(0, 2, 1, 3).reshape(B, self.bottleneck)
+        y = self.attn_ln(x + self.attn_out(ctx))
+        y = self.ffn_ln(y + self.ffn_fc2(nn.silu(self.ffn_fc1(y))))
+        dh = self.out_proj(y)
+        g_skip = mx.sigmoid(self.skip_logit)
+        return g_skip * h_norm + dh, (k_all, v_all)
 
 
 class GRULatentDraft(nn.Module):
-    """Baseline 2: Recurrent GRU bottleneck draft head in frozen-RMS-normalized residual space."""
+    """Baseline 2: Recurrent GRU bottleneck draft head with prefix context warmup and learned residual skip."""
 
     def __init__(self, dim, bottleneck=128, seed=0):
         super().__init__()
@@ -490,30 +576,29 @@ class GRULatentDraft(nn.Module):
         self.out_proj = nn.Linear(bottleneck, dim)
         self.out_proj.weight = self.out_proj.weight * 0.05
         self.out_proj.bias = mx.zeros_like(self.out_proj.bias)
+        self.skip_logit = mx.full((dim,), -1.5, dtype=mx.float32)
 
     def init_state(self, h0_norm):
         return nn.tanh(self.h_in(h0_norm))
 
+    def init_from_prefix(self, h_pre_norm, e_pre_norm):
+        if int(h_pre_norm.shape[1]) == 0:
+            return mx.zeros((int(h_pre_norm.shape[0]), self.bottleneck), dtype=mx.float32)
+        inp = mx.concatenate([nn.silu(self.h_in(h_pre_norm)), nn.silu(self.e_in(e_pre_norm))], axis=-1)
+        return self.gru(inp)[:, -1, :]
+
     def step(self, h_norm, tok_emb_norm, state):
         inp = mx.concatenate([nn.silu(self.h_in(h_norm)), nn.silu(self.e_in(tok_emb_norm))], axis=-1)
-        # nn.GRU expects (B, T, D_in) and hidden (B, D_h)
         s_next = self.gru(inp[:, None, :], state)[:, 0, :]
         dh = self.out_proj(s_next)
-        return h_norm + dh, s_next
+        g_skip = mx.sigmoid(self.skip_logit)
+        return g_skip * h_norm + dh, s_next
 
 
 class SphericalBeliefDraft(nn.Module):
-    """Arm 3: SB-Draft — Fisher-Rao Spherical Belief Delta^{S-1} + Kalman-Gated Continuous Fiber R^r.
+    """Arm 3: SB-Draft — Fisher-Rao Spherical Belief Delta^{S-1} + Decoupled Erase/Write Kalman Fiber R^r."""
 
-    Maintains:
-      - Discrete discourse/syntax regime belief b_t in Delta^{S-1} evolving via a low-rank
-        token-conditioned transition operator T(x) = (u / ||u||)^2 on the radius-2 Fisher-Rao sphere
-      - Continuous bottleneck fiber z_t in R^r with regime-conditioned residual dynamics and
-        entropy-aware Kalman gating
-      - Projects fused (z_t, regime_summary) back to a residual delta in RMS-normalized LLM space.
-    """
-
-    def __init__(self, dim, bottleneck=128, n_states=32, act_rank=12, tau=2.5, seed=0):
+    def __init__(self, dim, bottleneck=128, n_states=32, act_rank=16, tau=2.5, seed=0):
         super().__init__()
         self.dim = int(dim)
         self.bottleneck = int(bottleneck)
@@ -533,7 +618,7 @@ class SphericalBeliefDraft(nn.Module):
         self.prototypes = mx.array(W0)
         self.kappa_logit = mx.array(0.0, dtype=mx.float32)  # maps to [2, 12]
 
-        # Low-rank bilinear token-conditioned spherical transition on radius-2 sphere
+        # Bounded low-rank bilinear token-conditioned spherical transition on radius-2 sphere
         alpha = np.full(S, float(tau) / S, dtype=np.float64)
         P0 = np.stack([rng.dirichlet(alpha) for _ in range(S)], axis=0)
         u0 = 2.0 * np.sqrt(np.maximum(P0, 1e-12))
@@ -546,15 +631,19 @@ class SphericalBeliefDraft(nn.Module):
         # Regime anchor embeddings (S, 16)
         self.chart_emb = mx.array(rng.normal(scale=0.2, size=(S, 16)).astype(np.float32))
 
-        # Regime-conditioned continuous fiber dynamics + entropy-aware Kalman gate
+        # Regime-conditioned continuous fiber dynamics + Gated DeltaNet-2 decoupled Erase/Write gates
         self.dyn_fc1 = nn.Linear(2 * r + 16, 2 * r)
         self.dyn_ln = nn.LayerNorm(2 * r)
         self.dyn_fc2 = nn.Linear(2 * r, r)
-        self.gate_fc = nn.Linear(2 * r + 1, r)
+        self.erase_fc = nn.Linear(2 * r + 1, r)
+        self.erase_fc.bias = mx.full((r,), -1.0, dtype=mx.float32)
+        self.write_fc = nn.Linear(2 * r + 1, r)
+        self.write_fc.bias = mx.zeros((r,), dtype=mx.float32)
 
         self.out_proj = nn.Linear(r + 16, dim)
         self.out_proj.weight = self.out_proj.weight * 0.05
         self.out_proj.bias = mx.zeros_like(self.out_proj.bias)
+        self.skip_logit = mx.full((dim,), -1.5, dtype=mx.float32)
 
     def project_params(self):
         self.u_base = project_to_sphere(self.u_base, radius=2.0)
@@ -573,34 +662,48 @@ class SphericalBeliefDraft(nn.Module):
         b0 = self._obs_belief(z0)
         return (b0, z0)
 
-    def step(self, h_norm, tok_emb_norm, state):
+    def _step_latent(self, z_obs, e_tok, state):
         b, z = state
-        z_obs = nn.silu(self.h_in(h_norm))
-        e_tok = nn.silu(self.e_in(tok_emb_norm))
-
-        # Low-rank token-conditioned spherical transition T(x) = (u / ||u||)^2
         gamma = self.tok_gamma(e_tok)  # (B, Ra)
         Pg = self.u_P[None, :, :] * gamma[:, None, :]  # (B, S, Ra)
-        u = self.u_base[None, :, :] + mx.matmul(Pg, self.u_Q[None, :, :])  # (B, S, S)
+        du = 2.0 * mx.tanh(mx.matmul(Pg, self.u_Q[None, :, :]) / 2.0)
+        u = self.u_base[None, :, :] + du  # (B, S, S)
         u2 = u * u
         T = u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
         b_pred = mx.matmul(b[:, None, :], T)[:, 0, :]
         b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
 
-        # Bayesian belief fusion with current stream observation + normalized entropy H_obs
         p_obs = self._obs_belief(z_obs)
         b_post = b_pred * p_obs
         b_post = b_post / mx.maximum(mx.sum(b_post, axis=-1, keepdims=True), 1e-12)
         h_ent = (-mx.sum(b_post * mx.log(mx.maximum(b_post, 1e-12)), axis=-1, keepdims=True)) / max(math.log(self.n_states), 1.0)
 
-        # Regime-conditioned fiber evolution + entropy-aware Kalman fusion
         c_bar = mx.matmul(b_post, self.chart_emb)  # (B, 16)
         z_pred = z + self.dyn_fc2(nn.silu(self.dyn_ln(self.dyn_fc1(mx.concatenate([z, e_tok, c_bar], axis=-1)))))
-        g = mx.sigmoid(self.gate_fc(mx.concatenate([z_pred, z_obs, h_ent], axis=-1)))
-        z_next = (1.0 - g) * z_pred + g * z_obs
+        gate_in = mx.concatenate([z_pred, z_obs, h_ent], axis=-1)
+        g_erase = mx.sigmoid(self.erase_fc(gate_in))
+        g_write = mx.sigmoid(self.write_fc(gate_in))
+        z_next = (1.0 - g_erase) * z_pred + g_write * z_obs
+        return (b_post, z_next), c_bar
 
-        dh = self.out_proj(mx.concatenate([z_next, c_bar], axis=-1))
-        return h_norm + dh, (b_post, z_next)
+    def init_from_prefix(self, h_pre_norm, e_pre_norm):
+        B, W, _ = h_pre_norm.shape
+        if W == 0:
+            return (mx.full((B, self.n_states), 1.0 / float(self.n_states), dtype=mx.float32), mx.zeros((B, self.bottleneck), dtype=mx.float32))
+        z_obs_seq = nn.silu(self.h_in(h_pre_norm))
+        e_tok_seq = nn.silu(self.e_in(e_pre_norm))
+        state = (self._obs_belief(z_obs_seq[:, 0]), z_obs_seq[:, 0])
+        for p in range(W):
+            state, _ = self._step_latent(z_obs_seq[:, p], e_tok_seq[:, p], state)
+        return state
+
+    def step(self, h_norm, tok_emb_norm, state):
+        z_obs = nn.silu(self.h_in(h_norm))
+        e_tok = nn.silu(self.e_in(tok_emb_norm))
+        next_state, c_bar = self._step_latent(z_obs, e_tok, state)
+        dh = self.out_proj(mx.concatenate([next_state[1], c_bar], axis=-1))
+        g_skip = mx.sigmoid(self.skip_logit)
+        return g_skip * h_norm + dh, next_state
 
 
 # ========================================= Joint Stochastic Multi-Step Training
@@ -651,15 +754,16 @@ def train_draft_head(
     steps=400,
     batch_size=16,
     lr=1e-3,
-    supply_weight=0.05,
-    h_mse_weight=0.25,
+    supply_weight=0.02,
+    h_mse_weight=0.10,
     seed=0,
+    prefix_len=12,
 ):
     """Train a residual-stream draft world model with:
-      - Joint stochastic multi-step rollout (k_train steps, teacher forcing 0.5 -> 0.0)
+      - Prefix context warmup (init_from_prefix over W preceding frames)
+      - Joint stochastic multi-step rollout + Dual-MTP noisy-history regularization
       - Exact top-K + explicit tail-bucket forward KL in float32 through frozen lm_head
-      - Frozen-RMS-normalized residual MSE anchor + SVD-free Participation Ratio Supply Guard
-      - Global L2 gradient clipping (1.0) + cosine LR decay for massive-activation stability
+      - SVD-free Participation Ratio Supply Guard + 50-step linear LR warmup -> cosine decay
     """
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
@@ -677,17 +781,23 @@ def train_draft_head(
     _, teacher_pr = true_effective_rank_np(sub_h[: min(512, len(sub_h))])
     target_pr = 0.85 * teacher_pr
 
-    N_seq, T_seq, _ = h_all.shape
+    N_seq, T_seq, D = h_all.shape
     max_start = T_seq - k_train - 2
     if max_start <= 0:
         raise ValueError(f"Sequence length {T_seq} too short for k_train={k_train}")
+    eff_prefix = min(int(prefix_len), max(0, max_start))
 
     opt = optim.AdamW(learning_rate=lr, weight_decay=1e-4)
+    warmup_steps = min(50, max(steps // 5, 1))
 
-    def loss_fn(m, h_win, ids_win, top_ids_win, top_p_win, p_tail_win, tf_mask):
-        # h_win: (B, k+1, D), ids_win: (B, k+1) where ids_win[:, j] is token entering step j
+    def loss_fn(m, h_pre, ids_pre, h_win, ids_win, top_ids_win, top_p_win, p_tail_win, tf_mask, tf_noise):
         h_cur = h_win[:, 0, :]
-        state = m.init_state(h_cur)
+        if int(h_pre.shape[1]) > 0 and hasattr(m, "init_from_prefix"):
+            e_pre = _embed_norm(embed_tokens, ids_pre, emb_rms)
+            state = m.init_from_prefix(h_pre, e_pre)
+        else:
+            state = m.init_state(h_cur)
+
         kl_acc = mx.array(0.0, dtype=mx.float32)
         mse_acc = mx.array(0.0, dtype=mx.float32)
         preds = []
@@ -703,9 +813,10 @@ def train_draft_head(
             kl_acc = kl_acc + kl_j
             mse_acc = mse_acc + mse_j
 
-            # Joint stochastic substitution: mix predicted h_pred with teacher h_win[:, j+1]
+            # Joint stochastic substitution + Dual-MTP noisy-history regularization
             use_tf = tf_mask[:, j : j + 1]
-            h_cur = mx.where(use_tf, h_win[:, j + 1, :], h_pred)
+            h_tf = h_win[:, j + 1, :] + tf_noise[:, j, :]
+            h_cur = mx.where(use_tf, h_tf, h_pred)
 
         h_stack = mx.stack(preds, axis=1)
         sg_l = supply_guard_loss(h_stack, target_pr) if supply_weight > 0.0 else mx.array(0.0, dtype=mx.float32)
@@ -716,23 +827,37 @@ def train_draft_head(
 
     vg = nn.value_and_grad(draft_model, loss_fn)
     for step in range(1, steps + 1):
-        # Cosine LR decay: lr -> 0.1 * lr
-        prog = float(step - 1) / max(float(steps - 1), 1.0)
-        opt.learning_rate = float(lr) * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+        # Linear warmup + cosine LR decay: lr -> 0.1 * lr
+        if step <= warmup_steps:
+            opt.learning_rate = float(lr) * (float(step) / float(warmup_steps))
+        else:
+            prog = float(step - warmup_steps) / max(float(steps - warmup_steps), 1.0)
+            opt.learning_rate = float(lr) * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
 
         s_idx = rng.integers(0, N_seq, size=batch_size)
-        t0_idx = rng.integers(0, max_start + 1, size=batch_size)
+        t0_idx = rng.integers(eff_prefix, max_start + 1, size=batch_size)
         h_win = mx.array(np.stack([h_all[s_idx[i], t0_idx[i] : t0_idx[i] + k_train + 1] for i in range(batch_size)], axis=0))
         ids_win = mx.array(np.stack([train_data["ids"][s_idx[i], t0_idx[i] : t0_idx[i] + k_train + 1] for i in range(batch_size)], axis=0))
         tid_win = mx.array(np.stack([train_data["top_ids"][s_idx[i], t0_idx[i] : t0_idx[i] + k_train + 1] for i in range(batch_size)], axis=0))
         tp_win = mx.array(np.stack([train_data["top_p"][s_idx[i], t0_idx[i] : t0_idx[i] + k_train + 1] for i in range(batch_size)], axis=0))
         pt_win = mx.array(np.stack([train_data["p_tail"][s_idx[i], t0_idx[i] : t0_idx[i] + k_train + 1] for i in range(batch_size)], axis=0))
 
-        # Anneal teacher-forcing probability 0.5 -> 0.0 so model masters pure open-loop rollout
+        if eff_prefix > 0:
+            h_pre = mx.array(np.stack([h_all[s_idx[i], t0_idx[i] - eff_prefix : t0_idx[i]] for i in range(batch_size)], axis=0))
+            ids_pre = mx.array(np.stack([train_data["ids"][s_idx[i], t0_idx[i] - eff_prefix + 1 : t0_idx[i] + 1] for i in range(batch_size)], axis=0))
+        else:
+            h_pre = mx.zeros((batch_size, 0, D), dtype=mx.float32)
+            ids_pre = mx.zeros((batch_size, 0), dtype=mx.int32)
+
+        # Anneal teacher-forcing probability 0.5 -> 0.0 + Dual-MTP history noise (p=0.25, std=0.05)
         p_tf = max(0.0, 0.5 * (1.0 - step / max(steps * 0.8, 1.0)))
         tf_mask = mx.array(rng.random((batch_size, k_train)) < p_tf)
+        n_mask = (rng.random((batch_size, k_train, 1)) < 0.25).astype(np.float32)
+        tf_noise = mx.array(n_mask * 0.05 * rng.normal(size=(batch_size, k_train, D)).astype(np.float32))
 
-        (tot, (kl_v, mse_v, sg_v)), grads = vg(draft_model, h_win, ids_win, tid_win, tp_win, pt_win, tf_mask)
+        (tot, (kl_v, mse_v, sg_v)), grads = vg(
+            draft_model, h_pre, ids_pre, h_win, ids_win, tid_win, tp_win, pt_win, tf_mask, tf_noise,
+        )
         grads = _clip_grads(grads, max_norm=1.0)
         opt.update(draft_model, grads)
         if hasattr(draft_model, "project_params"):
@@ -765,15 +890,16 @@ def evaluate_speculative_draft(
     n_eval_starts=128,
     bench_timings=None,
     seed=0,
+    prefix_len=12,
 ):
     """Strictly open-loop k-step speculative drafting & lossless acceptance evaluation.
 
     At step j=1..k_max:
+      - Warms up draft state from `prefix_len` prefix context pairs, then runs 100% open-loop.
       - Feeds ONLY the draft's own predicted residual state h_hat and its own drafted token x_hat!
       - Evaluates exact greedy match alpha_j^greedy AND exact Leviathan/Chen sampling overlap
         alpha_j^sample = sum_v min(P_j(v), Q_j(v)) against the frozen teacher at t + j.
-      - Computes expected accepted tokens tau_bar(k) = 1 + sum_{j=1}^k prod_{i=1}^j alpha_i
-        and projected M5 Max lossless speedup using real batched-verify timings!
+      - Reports BOTH exact full-lm_head speedup AND projected 16k-shortlist lm_head speedup ceiling.
     """
     rng = np.random.default_rng(seed + 777)
     rms_c = train_meta["rms_c"]
@@ -785,16 +911,17 @@ def evaluate_speculative_draft(
     max_start = T_seq - k_max - 2
     if max_start <= 0:
         raise ValueError(f"Val seq len {T_seq} too short for k_max={k_max}")
+    eff_prefix = min(int(prefix_len), max(0, max_start))
 
     # Sample diverse validation anchor positions
     starts_seq = rng.integers(0, N_seq, size=n_eval_starts)
-    starts_pos = rng.integers(1, max_start + 1, size=n_eval_starts)
+    starts_pos = rng.integers(max(1, eff_prefix), max_start + 1, size=n_eval_starts)
 
     h0 = mx.array(np.stack([h_val_norm[starts_seq[i], starts_pos[i]] for i in range(n_eval_starts)], axis=0))
     # First entering token x_{t+1} is the teacher's token at t (known before drafting t+1..t+k!)
     tok_cur = mx.array(np.array([val_data["ids"][starts_seq[i], starts_pos[i] + 1] for i in range(n_eval_starts)], dtype=np.int32))
 
-    # Measure batch-1 draft latency (single-token step, 64 iters, after warmup)
+    # Measure batch-1 draft latency WITH full lm_head (`draft_step_ms`) and WITHOUT (`draft_only_ms`)
     h1 = h0[:1]
     t1 = tok_cur[:1]
     st1 = draft_model.init_state(h1)
@@ -804,21 +931,41 @@ def evaluate_speculative_draft(
         z1 = lm_head(h1_n * rms_c)
         t1_n = mx.argmax(z1, axis=-1)
         mx.eval(h1_n, t1_n)
-    t_lat0 = time.perf_counter()
+
     lat_iters = 32
+    t_lat0 = time.perf_counter()
     st_lat = draft_model.init_state(h0[:1])
     hc_lat, tc_lat = h0[:1], tok_cur[:1]
-    for _ in range(lat_iters):
+    for it in range(lat_iters):
         e1 = _embed_norm(embed_tokens, tc_lat, emb_rms)
         hc_lat, st_lat = draft_model.step(hc_lat, e1, st_lat)
         z1 = lm_head(hc_lat * rms_c)
         tc_lat = mx.argmax(z1, axis=-1)
         mx.eval(hc_lat, tc_lat)
+        if (it + 1) % 8 == 0:
+            st_lat = draft_model.init_state(hc_lat)
     draft_step_ms = 1000.0 * (time.perf_counter() - t_lat0) / lat_iters
 
-    # Full open-loop hidden-state rollout on all n_eval_starts (h_cur is purely draft-predicted!)
+    t_do0 = time.perf_counter()
+    st_do = draft_model.init_state(h0[:1])
+    hc_do = h0[:1]
+    e_do = _embed_norm(embed_tokens, tok_cur[:1], emb_rms)
+    for it in range(lat_iters):
+        hc_do, st_do = draft_model.step(hc_do, e_do, st_do)
+        mx.eval(hc_do)
+        if (it + 1) % 8 == 0:
+            st_do = draft_model.init_state(hc_do)
+    draft_only_ms = 1000.0 * (time.perf_counter() - t_do0) / lat_iters
+
+    # Full open-loop hidden-state rollout on all n_eval_starts with prefix warmup
     h_cur = h0
-    state = draft_model.init_state(h_cur)
+    if eff_prefix >= 1 and hasattr(draft_model, "init_from_prefix"):
+        h_pre = mx.array(np.stack([h_val_norm[starts_seq[i], starts_pos[i] - eff_prefix : starts_pos[i]] for i in range(n_eval_starts)], axis=0))
+        ids_pre = mx.array(np.stack([val_data["ids"][starts_seq[i], starts_pos[i] - eff_prefix + 1 : starts_pos[i] + 1] for i in range(n_eval_starts)], axis=0))
+        state = draft_model.init_from_prefix(h_pre, _embed_norm(embed_tokens, ids_pre, emb_rms))
+    else:
+        state = draft_model.init_state(h_cur)
+
     alpha_greedy = []
     alpha_sample = []
     kl_by_step = []
@@ -890,6 +1037,7 @@ def evaluate_speculative_draft(
         t_ver = float(bench_timings.get(k, k * 2.0))
         ms_tok_g = (k * draft_step_ms + t_ver) / max(tb_g, 1.0)
         ms_tok_s = (k * draft_step_ms + t_ver) / max(tb_s, 1.0)
+        ms_tok_sl = (k * (draft_only_ms + 0.08) + t_ver) / max(tb_s, 1.0)
         spec_table[f"k={k}"] = {
             "tau_greedy": round(tb_g, 3),
             "tau_sample": round(tb_s, 3),
@@ -897,6 +1045,8 @@ def evaluate_speculative_draft(
             "ms_per_tok_sample": round(ms_tok_s, 3),
             "speedup_greedy": round(t_b1 / max(ms_tok_g, 1e-6), 3),
             "speedup_sample": round(t_b1 / max(ms_tok_s, 1e-6), 3),
+            "ms_per_tok_shortlist16k_sample": round(ms_tok_sl, 3),
+            "speedup_shortlist16k_sample": round(t_b1 / max(ms_tok_sl, 1e-6), 3),
         }
 
     return {
@@ -909,6 +1059,7 @@ def evaluate_speculative_draft(
         "alpha_sample_curve": [round(100.0 * v, 2) for v in alpha_sample],
         "kl_curve": [round(v, 4) for v in kl_by_step],
         "draft_step_ms": round(draft_step_ms, 3),
+        "draft_only_ms": round(draft_only_ms, 3),
         "erank_pred": round(erank_pred, 2),
         "pr_pred": round(pr_pred, 2),
         "erank_teacher": round(erank_teach, 2),
@@ -927,16 +1078,18 @@ def evaluate_live_speculative_verify(
     ks=(4, 8),
     n_prompts=12,
     prefix_len=24,
+    verify_batch_size=None,
+    draft_prefix_len=12,
     seed=0,
 ):
     """TRUE 100% open-loop end-to-end lossless greedy speculative verification against the live teacher.
 
     For each validation prefix ids[0..P-1]:
-      1. Teacher's greedy token x*_0 = top1[P-1] and hidden h_{P-1} start the draft.
+      1. Draft warms up recurrent/KV state on prefix context, then starts from teacher x*_0 = top1[P-1] & h_{P-1}.
       2. Draft rolls out k_max tokens [x_hat_1, ..., x_hat_{k_max}] completely open-loop
          (feeding BOTH its own predicted h_hat AND its own drafted tokens x_hat!).
-      3. Live frozen teacher runs ONE forward pass on [prefix, x*_0, x_hat_1, ..., x_hat_{k_max-1}]
-         and counts the EXACT longest matching prefix tau_live in [1, k + 1]!
+      3. Live frozen teacher runs at `verify_batch_size` (matching harvest batch size) on
+         [prefix, x*_0, x_hat_1, ..., x_hat_{k_max-1}] and counts exact longest matching prefix tau_live!
     """
     rng = np.random.default_rng(seed + 999)
     rms_c = train_meta["rms_c"]
@@ -952,7 +1105,13 @@ def evaluate_live_speculative_verify(
     prefixes = val_data["ids"][sel, :P]                     # (n_p, P)
     x0_star = val_data["top1"][sel, P - 1]                  # (n_p,) teacher's greedy token at P-1
     h_cur = mx.array(val_data["h"][sel, P - 1] / rms_np[None, :])  # (n_p, D)
-    state = draft_model.init_state(h_cur)
+    w_pre = min(P - 1, int(draft_prefix_len))
+    if w_pre >= 1 and hasattr(draft_model, "init_from_prefix"):
+        h_pre = mx.array(val_data["h"][sel, P - 1 - w_pre : P - 1] / rms_np[None, None, :])
+        e_pre = _embed_norm(embed_tokens, mx.array(val_data["ids"][sel, P - w_pre : P]), emb_rms)
+        state = draft_model.init_from_prefix(h_pre, e_pre)
+    else:
+        state = draft_model.init_state(h_cur)
 
     draft_toks = [x0_star]
     tok_cur = mx.array(x0_star, dtype=mx.int32)
@@ -968,7 +1127,23 @@ def evaluate_live_speculative_verify(
     draft_mat = np.stack(draft_toks, axis=1)  # (n_p, 1 + k_max)
     # Run live frozen teacher ONCE on [prefix, x0_star, x_hat_1, ..., x_hat_{k_max - 1}]
     full_seq = np.concatenate([prefixes, draft_mat[:, :-1]], axis=1)  # (n_p, P + k_max)
-    h_verify = _extract_pre_head_hidden(model, mx.array(full_seq))   # (n_p, P + k_max, D)
+    b_ver = int(verify_batch_size) if (verify_batch_size is not None and int(verify_batch_size) > 0) else 0
+    if b_ver > 0:
+        h_chunks = []
+        for s0 in range(0, n_p, b_ver):
+            chunk = full_seq[s0 : s0 + b_ver]
+            m = int(chunk.shape[0])
+            if m < b_ver:
+                pad_n = b_ver - m
+                chunk_in = np.concatenate([chunk, np.repeat(chunk[-1:], pad_n, axis=0)], axis=0)
+            else:
+                chunk_in = chunk
+            h_ch = _extract_pre_head_hidden(model, mx.array(chunk_in))[:m]
+            mx.eval(h_ch)
+            h_chunks.append(h_ch)
+        h_verify = mx.concatenate(h_chunks, axis=0)
+    else:
+        h_verify = _extract_pre_head_hidden(model, mx.array(full_seq))   # (n_p, P + k_max, D)
     # Verify logits at positions P .. P + k_max - 1 predict tokens draft_mat[:, 1..k_max]!
     z_ver = lm_head(h_verify[:, P : P + k_max, :]).astype(mx.float32)
     teacher_greedy = np.asarray(mx.argmax(z_ver, axis=-1), dtype=np.int32)  # (n_p, k_max)
@@ -1099,7 +1274,7 @@ def _save_plot(results, out_dir):
         for b in bars:
             axes[1].text(b.get_x() + b.get_width() / 2, b.get_height() + 0.05, f"{b.get_height():.2f}x", ha="center", fontsize=8)
     axes[1].axhline(1.0, color="gray", linestyle="--", linewidth=1.2, label="Batch-1 Decode (1.0x)")
-    axes[1].set_title("Projected Lossless M5 Max Speedup\n(Draft + Batched Verify vs 11.20 ms/tok)", fontsize=10, fontweight="bold")
+    axes[1].set_title("Projected Lossless M5 Max Speedup\n(Full-Vocab lm_head + Verify vs 11.20 ms/tok)", fontsize=10, fontweight="bold")
     axes[1].set_xticks(x)
     axes[1].set_xticklabels(ks)
     axes[1].set_ylabel("Lossless Speedup (x)")
@@ -1138,19 +1313,21 @@ def main():
     ap.add_argument("--mock", action="store_true", help="Run on synthetic 4-bit MockQwen4DraftBackbone (no download)")
     ap.add_argument("--dataset", choices=["wikitext", "code"], default="wikitext")
     ap.add_argument("--text-file", type=str, default=None)
-    ap.add_argument("--n-fit-tokens", type=int, default=8192)
-    ap.add_argument("--n-val-tokens", type=int, default=2048)
+    ap.add_argument("--n-fit-tokens", type=int, default=32768)
+    ap.add_argument("--n-val-tokens", type=int, default=4096)
     ap.add_argument("--seq-len", type=int, default=128)
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--top-k", type=int, default=64)
-    ap.add_argument("--bottleneck", type=int, default=128)
+    ap.add_argument("--bottleneck", type=int, default=384)
     ap.add_argument("--n-states", type=int, default=32)
+    ap.add_argument("--prefix-len", type=int, default=12)
     ap.add_argument("--k-train", type=int, default=4)
     ap.add_argument("--k-max", type=int, default=16)
-    ap.add_argument("--steps", type=int, default=400)
-    ap.add_argument("--train-batch", type=int, default=16)
-    ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--supply-weight", type=float, default=0.05)
+    ap.add_argument("--steps", type=int, default=800)
+    ap.add_argument("--train-batch", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=1.5e-3)
+    ap.add_argument("--supply-weight", type=float, default=0.02)
+    ap.add_argument("--h-mse-weight", type=float, default=0.10)
     ap.add_argument("--live-prompts", type=int, default=8, help="Number of validation prompts for live end-to-end teacher verify")
     ap.add_argument("--bench-json", type=str, default="results/qwen4-bench-v2.json")
     ap.add_argument("--seed", type=int, default=0)
@@ -1199,53 +1376,58 @@ def main():
     print(f"  Batched-verify timings source: {args.bench_json if bench_timings else 'built-in M5 Max qwen4-bench-v2 defaults'}")
 
     arms_spec = [
-        ("EAGLE-MLP Draft", EagleMLPDraft(dim=dim, bottleneck=args.bottleneck, seed=args.seed)),
+        ("EAGLE-Attn Draft", EagleAttnDraft(dim=dim, bottleneck=args.bottleneck, seed=args.seed)),
         ("GRU Latent Draft", GRULatentDraft(dim=dim, bottleneck=args.bottleneck, seed=args.seed)),
         ("SB-Draft (Sphere+Fiber)", SphericalBeliefDraft(dim=dim, bottleneck=args.bottleneck, n_states=args.n_states, seed=args.seed)),
     ]
 
     results = {}
     for idx, (name, draft_model) in enumerate(arms_spec, 1):
-        print(f"\n[{idx}/{len(arms_spec)}] Training {name} (k_train={args.k_train}, bottleneck={args.bottleneck}, SupplyGuard={args.supply_weight})...")
+        print(
+            f"\n[{idx}/{len(arms_spec)}] Training {name} "
+            f"(k_train={args.k_train}, bottleneck={args.bottleneck}, prefix={args.prefix_len}, SupplyGuard={args.supply_weight})..."
+        )
         mx.random.seed(args.seed + idx)
         meta = train_draft_head(
             draft_model, lm_head, embed_tokens, train_data,
             k_train=args.k_train, steps=args.steps, batch_size=args.train_batch,
-            lr=args.lr, supply_weight=args.supply_weight, seed=args.seed + idx,
+            lr=args.lr, supply_weight=args.supply_weight, h_mse_weight=args.h_mse_weight,
+            seed=args.seed + idx, prefix_len=args.prefix_len,
         )
         ev = evaluate_speculative_draft(
             draft_model, lm_head, embed_tokens, val_data, meta,
             k_max=args.k_max, n_eval_starts=min(128, val_data["h"].shape[0] * 8),
-            bench_timings=bench_timings, seed=args.seed,
+            bench_timings=bench_timings, seed=args.seed, prefix_len=args.prefix_len,
         )
         if args.live_prompts > 0:
             live = evaluate_live_speculative_verify(
                 model, draft_model, lm_head, embed_tokens, val_data, meta,
                 ks=(4, 8), n_prompts=args.live_prompts,
-                prefix_len=min(32, val_data["ids"].shape[1] // 2), seed=args.seed,
+                prefix_len=min(32, val_data["ids"].shape[1] // 2),
+                verify_batch_size=args.batch_size, draft_prefix_len=args.prefix_len, seed=args.seed,
             )
             ev.update(live)
         ev["train_time_s"] = meta["train_time_s"]
         results[name] = ev
 
-    print("\n" + "=" * 142)
+    print("\n" + "=" * 158)
     hdr = (
         f"{'Draft Arm':<24} | {'a1_G%':>6} | {'a1_S%':>6} | {'a4_S%':>6} | {'KL@1':>6} | {'KL@4':>6} | "
-        f"{'tau(4)':>6} | {'tau(8)':>6} | {'Live8':>5} | {'Spd8':>5} | {'Spd16':>5} | {'ms/st':>5} | {'eRank':>5} | {'Time':>5}"
+        f"{'tau(4)':>6} | {'tau(8)':>6} | {'Live8':>5} | {'Spd8':>5} | {'SL8*':>5} | {'ms/st':>5} | {'dOnly':>5} | {'eRank':>5} | {'Time':>5}"
     )
     print(hdr)
     print("-" * len(hdr))
     for name, r in results.items():
         s4 = r["spec"].get("k=4", {})
         s8 = r["spec"].get("k=8", {})
-        s16 = r["spec"].get("k=16", {})
         print(
             f"{name:<24} | {r['alpha1_greedy']:5.1f}% | {r['alpha1_sample']:5.1f}% | {r['alpha4_sample']:5.1f}% | "
             f"{r['kl_step1']:6.3f} | {r['kl_step4']:6.3f} | {s4.get('tau_sample', 0.0):6.2f} | {s8.get('tau_sample', 0.0):6.2f} | "
-            f"{r.get('live_tau_k8', 0.0):5.2f} | {s8.get('speedup_sample', 0.0):4.2f}x | {s16.get('speedup_sample', 0.0):4.2f}x | "
-            f"{r['draft_step_ms']:5.2f} | {r['erank_pred']:5.1f} | {r['train_time_s']:4.1f}s"
+            f"{r.get('live_tau_k8', 0.0):5.2f} | {s8.get('speedup_sample', 0.0):4.2f}x | {s8.get('speedup_shortlist16k_sample', 0.0):4.2f}x | "
+            f"{r['draft_step_ms']:5.2f} | {r['draft_only_ms']:5.2f} | {r['erank_pred']:5.1f} | {r['train_time_s']:4.1f}s"
         )
-    print("=" * 142)
+    print("  * SL8 = projected 16K-shortlist lm_head speedup ceiling (draft_only_ms + 0.08 ms/step).")
+    print("=" * 158)
 
     _save_plot(results, fig_dir)
     payload = {

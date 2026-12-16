@@ -347,7 +347,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         lead = obs.shape[:-1] if self.obs_dim > 0 else obs.shape[:-3]
         raw = self.enc(obs).reshape(lead + (self.n_factors, self.factor_dim + self.tangent_dim))
         e = _l2_normalize(raw[..., : self.factor_dim])
-        y = 2.0 * mx.tanh(raw[..., self.factor_dim :])
+        y = mx.tanh(raw[..., self.factor_dim :])
         return e, y
 
     def encode(self, obs):
@@ -410,7 +410,7 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         )  # (B, K, f)
         delta = a_lin[:, :, None, :] + self.dyn_fc2(h)
         sigma = 0.05 + 1.45 * mx.sigmoid(self.dyn_sigma(h))  # aleatoric uncertainty (B, K, S, f)
-        Z_ev = 3.0 * mx.tanh((0.99 * Z + 0.25 * delta) / 3.0)
+        Z_ev = mx.clip(0.995 * Z + 0.25 * delta, -2.5, 2.5)
 
         b_pred = mx.matmul(b[:, :, None, :], T_eff)[:, :, 0, :]  # (B, K, S)
         b_pred = b_pred / mx.maximum(mx.sum(b_pred, axis=-1, keepdims=True), 1e-12)
@@ -433,6 +433,8 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         align_weight=0.20,
         joint_fiber=True,
         factor_indep_weight=0.0,
+        per_factor_weight=0.5,
+        act_sparse_weight=0.0,
     ):
         """Exact O(S^K) compositional vMF InfoNCE + Factored Parallel-Transport Fiber filtering."""
         e_chunks, y_chunks = self.encode_both(obs_chunks)  # (B, L, K, d_k), (B, L, K, f)
@@ -530,11 +532,6 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         b_preds = mx.stack(b_pred_list, axis=1)  # (B, L-1, K, S)
         M_q = B * (L - 1)
         bp_km = b_preds.reshape(M_q, K, S).transpose(1, 0, 2)  # (K, M_q, S)
-        # Positive log-evidences: sum_k log(sum_s b_pred[k, m, s] * r_k(x_{t+1}, s))
-        lr_pos = log_r[:, 1:].reshape(M_q, K, S).transpose(1, 0, 2)  # (K, M_q, S)
-        mp = mx.max(lr_pos, axis=-1, keepdims=True)
-        pos_k = mp[:, :, 0] + mx.log(mx.maximum(mx.sum(bp_km * mx.exp(lr_pos - mp), axis=-1), 1e-12))  # (K, M_q)
-        pos_joint = mx.sum(pos_k, axis=0)  # (M_q,)
 
         # Exact O(S^K) partition over N bank negatives via distributive product over K:
         # log ( (1/N) sum_n prod_k (sum_s b_pred_k[m, s] * exp(log_r_k[n, s])) )
@@ -545,28 +542,52 @@ class FactoredAdaptiveBundleJEPA(nn.Module):
         log_joint_mn = mx.sum(log_ev_kmn, axis=0)  # (M_q, N)
         N_bank = float(log_r_kns.shape[1])
         log_z_joint = mx.logsumexp(log_joint_mn, axis=-1) - math.log(max(N_bank, 1.0))
-        sphere_joint_loss = -mx.mean(pos_joint - log_z_joint)
 
         # ---- Joint vs per-factor fiber predictive InfoNCE (exact 0.0 on collapsed encoder!)
         e_hat_seq = mx.stack(e_hat_list, axis=1)  # (B, L-1, K, d_k)
         kaps = self.kappas()  # (K,)
         eh_k = e_hat_seq.reshape(M_q, K, d_k).transpose(1, 0, 2)             # (K, M_q, d_k)
-        et_k = e_chunks[:, 1:].reshape(M_q, K, d_k).transpose(1, 0, 2)       # (K, M_q, d_k)
         eb_k = e_chunks.reshape(-1, K, d_k).transpose(1, 0, 2)               # (K, N, d_k)
-        pos_f = kaps[:, None] * mx.sum(eh_k * et_k, axis=-1)                 # (K, M_q)
         sim_f = kaps[:, None, None] * mx.matmul(eh_k, eb_k.transpose(0, 2, 1))  # (K, M_q, N)
-        if joint_fiber:
-            pos_f_joint = mx.sum(pos_f, axis=0)  # (M_q,)
-            sim_f_mn = mx.sum(sim_f, axis=0)     # (M_q, N)
-            log_zf_joint = mx.logsumexp(sim_f_mn, axis=-1) - math.log(float(eb_k.shape[1]))
-            fiber_loss = -mx.mean(pos_f_joint - log_zf_joint)
-        else:
-            log_zf = mx.logsumexp(sim_f, axis=-1) - math.log(float(eb_k.shape[1]))
-            fiber_loss = -mx.mean(mx.sum(pos_f - log_zf, axis=0))
+        sim_f_mn = mx.sum(sim_f, axis=0)     # (M_q, N)
 
-        total_pred_loss = 0.5 * sphere_joint_loss + 0.5 * fiber_loss
+        if ref_e is None:
+            pos_idx = (mx.arange(B, dtype=mx.int32)[:, None] * L + mx.arange(1, L, dtype=mx.int32)[None, :]).reshape(M_q)
+            pos_idx_k = mx.broadcast_to(pos_idx[None, :, None], (K, M_q, 1))
+            pos_s_k = mx.take_along_axis(log_ev_kmn, pos_idx_k, axis=-1)[:, :, 0]
+            pos_joint = mx.take_along_axis(log_joint_mn, pos_idx[:, None], axis=-1)[:, 0]
+            pos_f_k = mx.take_along_axis(sim_f, pos_idx_k, axis=-1)[:, :, 0]
+            pos_f_joint = mx.take_along_axis(sim_f_mn, pos_idx[:, None], axis=-1)[:, 0]
+        else:
+            lr_pos = log_r[:, 1:].reshape(M_q, K, S).transpose(1, 0, 2)  # (K, M_q, S)
+            mp = mx.max(lr_pos, axis=-1, keepdims=True)
+            pos_s_k = mp[:, :, 0] + mx.log(mx.maximum(mx.sum(bp_km * mx.exp(lr_pos - mp), axis=-1), 1e-12))  # (K, M_q)
+            pos_joint = mx.sum(pos_s_k, axis=0)  # (M_q,)
+            et_k = e_chunks[:, 1:].reshape(M_q, K, d_k).transpose(1, 0, 2)       # (K, M_q, d_k)
+            pos_f_k = kaps[:, None] * mx.sum(eh_k * et_k, axis=-1)                 # (K, M_q)
+            pos_f_joint = mx.sum(pos_f_k, axis=0)  # (M_q,)
+
+        sphere_joint_loss = -mx.mean(pos_joint - log_z_joint)
+        log_z_s_k = mx.logsumexp(log_ev_kmn, axis=-1) - math.log(max(N_bank, 1.0))
+        sphere_pf_loss = -mx.mean(mx.mean(pos_s_k - log_z_s_k, axis=0))
+
+        log_zf_k = mx.logsumexp(sim_f, axis=-1) - math.log(float(eb_k.shape[1]))
+        fiber_pf_loss = -mx.mean(mx.mean(pos_f_k - log_zf_k, axis=0))
+        if joint_fiber:
+            log_zf_joint = mx.logsumexp(sim_f_mn, axis=-1) - math.log(float(eb_k.shape[1]))
+            fiber_joint_loss = -mx.mean(pos_f_joint - log_zf_joint)
+            pf_w = float(per_factor_weight)
+            sphere_loss = (1.0 - pf_w) * sphere_joint_loss + pf_w * sphere_pf_loss
+            fiber_loss = (1.0 - pf_w) * fiber_joint_loss + pf_w * fiber_pf_loss
+        else:
+            sphere_loss = sphere_joint_loss
+            fiber_loss = -mx.mean(mx.sum(pos_f_k - log_zf_k, axis=0))
+
+        total_pred_loss = 0.5 * sphere_loss + 0.5 * fiber_loss
         if align_weight > 0.0 and n_align > 0:
             total_pred_loss = total_pred_loss + float(align_weight) * (align_sum / float(n_align))
+        if act_sparse_weight > 0.0:
+            total_pred_loss = total_pred_loss + float(act_sparse_weight) * mx.mean(mx.abs(self.act_lin_W))
 
         if factor_indep_weight > 0.0 and K > 1:
             b_all = mx.stack(b_list, axis=1)  # (B, L, K, S)

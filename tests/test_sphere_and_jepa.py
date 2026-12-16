@@ -1177,6 +1177,157 @@ def test_rocket_fixes_qwen4_capture_and_factor_indep():
     print("[PASS] Rocket fixes: Qwen4 pos2d+batch-variant hook capture, FactoredBundle factor_indep+act_lin_W, Fiber enc_bn+small-init IDM")
 
 
+def test_rocket_v3_mean_center_ac4_probe_and_draft_prefix():
+    """Verify v3 fixes across Rockets A, B, and C."""
+    from types import SimpleNamespace
+    from experiments.factored_bundle_showdown import _fit_ridge_cv, _predict_ridge, _r2_score
+    import factored_bundle_jepa as fbj
+    import probe
+    import stage2_draft as s2
+    import visual_sphere_jepa as vsj
+
+    mx.random.seed(83)
+    rng = np.random.default_rng(83)
+
+    # --- 1. Rocket A: Mean-Only Centering (no enc_bn) + >100x nuisance suppression preservation + ac4 CMI
+    fib = vsj.FiberSBJEPA(
+        img_size=16, emb_dim=12, fiber_dim=8, act_dim=2, n_states=16, n_basis=6,
+        init_identity=True, causal_enc=True, use_coord_conv=True, seed=83,
+    )
+    assert not hasattr(fib, "enc_bn"), "enc_bn should be replaced by mean-only running centering"
+
+    # Simulate pre-norm raw channels where causal dims have unit variance and nuisance dims are 100x suppressed
+    x_sig = rng.normal(0.0, 1.0, size=(128, 6)).astype(np.float32) + 4.0
+    x_nuis = rng.normal(0.0, 0.01, size=(128, 6)).astype(np.float32) + 4.0
+    raw_mix = mx.array(np.concatenate([x_sig, x_nuis], axis=1))
+    e_mc = vsj._l2_normalize(raw_mix - mx.mean(raw_mix, axis=0, keepdims=True))
+    e_bn = vsj._l2_normalize((raw_mix - mx.mean(raw_mix, axis=0, keepdims=True)) / mx.sqrt(mx.var(raw_mix, axis=0, keepdims=True) + 1e-5))
+    nuis_e_mc = float(mx.mean(mx.sum(e_mc[:, 6:] ** 2, axis=-1)).item())
+    nuis_e_bn = float(mx.mean(mx.sum(e_bn[:, 6:] ** 2, axis=-1)).item())
+    assert nuis_e_mc * 100.0 < nuis_e_bn, f"Mean centering must suppress nuisance >100x more than BN: {nuis_e_mc} vs {nuis_e_bn}"
+
+    # White-canvas Push-T-like frames stay well-spread under _encode_causal_raw
+    B, L = 3, 8
+    sparse_np = np.full((B, L, 16, 16, 3), 0.93, dtype=np.float32)
+    for bi in range(B):
+        for ti in range(L):
+            ry = int((bi * 4 + ti * 2) % 13)
+            rx = int((bi * 3 + ti * 3) % 13)
+            sparse_np[bi, ti, ry : ry + 3, rx : rx + 3] = [0.24, 0.50, 0.58]
+    fib.train()
+    e_sp = fib._encode_causal_raw(mx.array(sparse_np))
+    mx.eval(e_sp, fib._enc_mean)
+    e_sp_np = np.asarray(e_sp).reshape(-1, 12)
+    assert float(np.mean(e_sp_np @ e_sp_np.T)) < 0.25
+
+    imgs_const = mx.full((B, L, 16, 16, 3), 0.93, dtype=mx.float32)
+    imgs_var = mx.array(rng.uniform(0.0, 1.0, size=(B, L, 16, 16, 3)).astype(np.float32))
+    acts = mx.array(rng.uniform(-0.2, 0.2, size=(B, L - 1, 2)).astype(np.float32))
+    lc_ac4, _, _ = fib.forward_filter(imgs_const, acts, rollout_steps=2, align_weight=0.25, idm_weight=0.0, ac_weight=1.0, ac4_weight=0.75, passive_enc_scale=0.28)
+    lv_ac4, g_ac4 = nn.value_and_grad(
+        fib, lambda m: m.forward_filter(imgs_var, acts, rollout_steps=2, align_weight=0.25, idm_weight=0.60, ac_weight=1.0, ac4_weight=0.75, passive_enc_scale=0.28)[0],
+    )(fib)
+    mx.eval(lc_ac4, lv_ac4, g_ac4, fib._enc_mean)
+    assert abs(float(lc_ac4.item())) < 1e-4, f"ac4 collapse immunity broken: {float(lc_ac4.item())}"
+    assert float(mx.sum(mx.abs(g_ac4["enc"]["conv1"]["weight"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(g_ac4["basis_param"])).item()) > 0.0
+    assert float(mx.sum(mx.abs(g_ac4["dyn_fc2"]["weight"])).item()) > 0.0
+
+    fib.eval()
+    e_single = fib.encode(mx.array(sparse_np[:1, :1]))
+    mx.eval(e_single)
+    assert e_single.shape == (1, 1, 12) and np.all(np.isfinite(np.asarray(e_single)))
+
+    # --- 2. Rocket B: exact GEMM collapse immunity (<1e-4) + dead-column ridge stability
+    fb = fbj.FactoredAdaptiveBundleJEPA(
+        obs_dim=0, img_size=16, n_factors=4, n_states=16, factor_dim=6, tangent_dim=4,
+        act_dim=10, n_modes=3, act_rank=8, slot_dim=12, kappa_max=12.0, seed=83,
+    )
+    acts_b = mx.array(rng.uniform(-0.3, 0.3, size=(B, L - 1, 10)).astype(np.float32))
+    lc_fb, _, _ = fb.forward_filter(imgs_const, acts_b, rollout_steps=2, align_weight=0.20, joint_fiber=True, per_factor_weight=0.5, act_sparse_weight=0.0)
+    mx.eval(lc_fb)
+    assert abs(float(lc_fb.item())) < 1e-4, f"FactoredAdaptiveBundle collapse loss too high: {float(lc_fb.item())}"
+
+    # Dead columns (std ~ 1e-4) in calibration must not blow up extrapolated open-loop predictions
+    X_cal_dead = np.zeros((160, 12), dtype=np.float64)
+    X_cal_dead[:, :4] = rng.normal(0.0, 0.4, size=(160, 4))
+    X_cal_dead[:, 4:] = rng.normal(0.0, 1e-4, size=(160, 8))  # dead columns!
+    Y_cal = X_cal_dead[:, :2] * 1.5 + 0.02 * rng.normal(size=(160, 2))
+    ridge_p = _fit_ridge_cv(X_cal_dead, Y_cal)
+    X_te_extrap = np.zeros((32, 12), dtype=np.float64)
+    X_te_extrap[:, :4] = rng.normal(0.0, 0.4, size=(32, 4))
+    X_te_extrap[:, 4] = 0.8  # imagined state activates formerly dead simplex column!
+    Y_te_true = X_te_extrap[:, :2] * 1.5
+    pred_extrap = _predict_ridge(ridge_p, X_te_extrap)
+    r2_extrap = _r2_score(Y_te_true, pred_extrap)
+    assert r2_extrap > 0.90, f"Dead-column ridge exploded during extrapolation: R2={r2_extrap}"
+
+    # --- 3. Rocket C: exact-B=4 parity probe + EagleAttnDraft / GRU / SB-Draft prefix warmup + skip_logit grads
+    class _B1ValidB4BrokenInner(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.embed_tokens = nn.Embedding(vocab, d)
+            self.layers = []
+            self.norm = nn.RMSNorm(d)
+
+        def __call__(self, ids, position_ids=None):
+            B_in = int(ids.shape[0])
+            h = self.norm(self.embed_tokens(ids))
+            # Matches outer model at B=1, but diverges sharply at B>=2!
+            return h + (2.5 if B_in > 1 else 0.0)
+
+    class _B4ExactOuter(nn.Module):
+        def __init__(self, vocab=32, d=32):
+            super().__init__()
+            self.args = SimpleNamespace(model_type="mock_b4_var", hidden_size=d, vocab_size=vocab)
+            self.model = _B1ValidB4BrokenInner(vocab=vocab, d=d)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def __call__(self, ids):
+            h = self.model.norm(self.model.embed_tokens(ids))
+            return SimpleNamespace(logits=self.lm_head(h))
+
+    b4_mock = _B4ExactOuter()
+    ids_4 = s2._make_mock_batches(vocab=32, n_seq=4, seq_len=16, batch_size=4, seed=83)[0]
+    h_4 = s2._extract_pre_head_hidden(b4_mock, ids_4, verbose=False)
+    mx.eval(h_4)
+    assert s2._get_cached_strategy(b4_mock) == "lm_head_hook", f"Expected B=4 parity check to reject inner_pos2d and select lm_head_hook, got {s2._get_cached_strategy(b4_mock)}"
+
+    mock_m = s2.MockQwen4DraftBackbone(vocab=64, d=64, n_layers=2, seed=83)
+    fit_b = s2._make_mock_batches(vocab=64, n_seq=8, seq_len=24, batch_size=4, seed=84)
+    val_b = s2._make_mock_batches(vocab=64, n_seq=8, seq_len=24, batch_size=4, seed=85)
+    tr_d = s2.harvest_teacher_dataset(mock_m, fit_b, top_k=24, max_chunk_tokens=32)
+    va_d = s2.harvest_teacher_dataset(mock_m, val_b, top_k=24, max_chunk_tokens=32)
+    embed = s2._find_embed_tokens(mock_m)
+
+    for cls, kw in [
+        (s2.EagleAttnDraft, {"dim": 64, "bottleneck": 32}),
+        (s2.GRULatentDraft, {"dim": 64, "bottleneck": 32}),
+        (s2.SphericalBeliefDraft, {"dim": 64, "bottleneck": 32, "n_states": 12}),
+    ]:
+        dm = cls(**kw, seed=83)
+        # Verify init_from_prefix & skip_logit gradient flow
+        h_pre = mx.ones((2, 6, 64), dtype=mx.float32) * 0.2
+        e_pre = mx.ones((2, 6, 64), dtype=mx.float32) * 0.2
+        h_cur = mx.ones((2, 64), dtype=mx.float32) * 0.2
+        e_cur = mx.ones((2, 64), dtype=mx.float32) * 0.2
+        g_dm = nn.value_and_grad(
+            dm,
+            lambda m: mx.mean(m.step(h_cur, e_cur, m.init_from_prefix(h_pre, e_pre))[0] ** 2),
+        )(dm)[1]
+        mx.eval(g_dm)
+        assert float(mx.sum(mx.abs(g_dm["skip_logit"])).item()) > 0.0, f"{cls.__name__} skip_logit received zero grad"
+
+        meta = s2.train_draft_head(dm, mock_m.lm_head, embed, tr_d, k_train=3, steps=4, batch_size=4, seed=83, prefix_len=8)
+        ev = s2.evaluate_speculative_draft(dm, mock_m.lm_head, embed, va_d, meta, k_max=6, n_eval_starts=8, seed=83, prefix_len=8)
+        live = s2.evaluate_live_speculative_verify(mock_m, dm, mock_m.lm_head, embed, va_d, meta, ks=(4,), n_prompts=6, prefix_len=10, verify_batch_size=4, seed=83)
+        assert "draft_only_ms" in ev and ev["draft_only_ms"] > 0.0
+        assert "speedup_shortlist16k_sample" in ev["spec"]["k=4"]
+        assert 1.0 <= live["live_tau_k4"] <= 5.0
+
+    print("[PASS] Rocket v3 fixes: Fiber mean-center+ac4, FactoredBundle GEMM-collapse+ridge, Draft prefix+EagleAttn+skip_logit+B4 parity")
+
+
 if __name__ == "__main__":
     test_exact_topk_tail_kl()
     test_supply_guard_frozen_rms_and_hinge()
@@ -1198,4 +1349,5 @@ if __name__ == "__main__":
     test_minidoom_env_and_coordconv_bundle()
     test_rockets_a_b_c_end_to_end()
     test_rocket_fixes_qwen4_capture_and_factor_indep()
+    test_rocket_v3_mean_center_ac4_probe_and_draft_prefix()
     print("\nALL SPHERE & JEPA TESTS PASSED")

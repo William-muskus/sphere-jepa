@@ -300,7 +300,7 @@ def bench_parallel_hmm_filter(B=16, S=24, lengths=(16, 64, 128), iters=8):
 # ========================================= Linear Probe & Imagination Evaluation
 
 
-def _fit_ridge_cv(X, Y, alphas=(1e-2, 1e-1, 1.0, 10.0, 100.0)):
+def _fit_ridge_cv(X, Y, alphas=(1.0, 10.0, 100.0, 1000.0)):
     """Cross-validated ridge regression (80/20 split on calibration set)."""
     X = np.asarray(X, dtype=np.float64)
     Y = np.asarray(Y, dtype=np.float64)
@@ -308,7 +308,9 @@ def _fit_ridge_cv(X, Y, alphas=(1e-2, 1e-1, 1.0, 10.0, 100.0)):
         Y = Y[:, None]
     N, D = X.shape
     mu_x = X.mean(axis=0, keepdims=True)
-    sd_x = X.std(axis=0, keepdims=True) + 1e-6
+    col_sd = X.std(axis=0, keepdims=True)
+    sd_floor = max(0.15, float(np.percentile(col_sd, 75)) * 0.25)
+    sd_x = np.maximum(col_sd, sd_floor)
     Xn = (X - mu_x) / sd_x
     Xb = np.concatenate([Xn, np.ones((N, 1), dtype=np.float64)], axis=1)
 
@@ -601,7 +603,7 @@ def run_factored_bundle(
         obs_dim=0, img_size=16, in_channels=3,
         n_factors=n_factors, n_states=n_states, factor_dim=8, tangent_dim=4,
         act_dim=act_dim, n_modes=3, act_rank=8, slot_dim=16,
-        kappa_init=8.0, kappa_min=2.0, kappa_max=16.0, tau=2.5,
+        kappa_init=8.0, kappa_min=2.0, kappa_max=12.0, tau=2.5,
         enc_hidden=96, use_coord_conv=True, seed=seed,
     )
     opt_enc = optim.AdamW(learning_rate=3e-3, weight_decay=1e-4)
@@ -611,7 +613,7 @@ def run_factored_bundle(
     def loss_fn(m, bi, ba, cur_roll, cur_ent_w, cur_gate_sp, cur_indep_w):
         pred_loss, ent_u, c_graph = m.forward_filter(
             bi, ba, update_running_log_z=True, rollout_steps=cur_roll, align_weight=0.20,
-            joint_fiber=True, factor_indep_weight=cur_indep_w,
+            joint_fiber=True, factor_indep_weight=cur_indep_w, per_factor_weight=0.5, act_sparse_weight=0.01,
         )
         # Encourage sparse, readable SlotCausalGate graph AFTER factors form (zero premature null slam!)
         loss = pred_loss - cur_ent_w * ent_u + cur_gate_sp * mx.mean(c_graph)
