@@ -194,9 +194,11 @@ def train_bundle(tr, steps, batch_size, chunk_len, img_size, n_states, seed):
     opt_t = optim.Adam(learning_rate=4e-2)
 
     def loss_fn(m, bi, ba, rs, ew):
+        # Balanced passive+causal weights for egocentric 3D FPS: retains global SE(2) room identity
+        # (which pure egocentric IDM ignores) while still suppressing flickering AR(1) torchlight!
         pl, eu, _ = m.forward_filter(
             bi, ba, update_running_log_z=True, rollout_steps=rs,
-            align_weight=0.20, idm_weight=1.0, ac_weight=1.0, passive_enc_scale=0.15,
+            align_weight=0.20, idm_weight=0.30, ac_weight=0.50, passive_enc_scale=0.65,
         )
         return pl + ew * eu, (pl, eu, m._last_sphere_pmi)
 

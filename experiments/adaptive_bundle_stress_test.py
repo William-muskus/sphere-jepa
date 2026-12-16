@@ -145,6 +145,7 @@ class TwoDoorwayVisualEnv:
         return np.clip(img, 0.0, 1.0).astype(np.float32)
 
     def collect_episodes(self, n_episodes, ep_len, seed):
+        """Balanced 3-regime explorer covering Left room, Right room, and clean Top/Bottom doorway crossings."""
         rng = np.random.default_rng(seed)
         imgs = np.empty((n_episodes, ep_len, self.img_size, self.img_size, 3), dtype=np.float32)
         acts = np.empty((n_episodes, ep_len - 1, 2), dtype=np.float32)
@@ -152,17 +153,34 @@ class TwoDoorwayVisualEnv:
         nuis_arr = np.empty((n_episodes, ep_len, 8), dtype=np.float32)
 
         for ep in range(n_episodes):
-            start_left = (ep % 2 == 0)
-            x0 = rng.uniform(0.35, 1.65) if start_left else rng.uniform(2.35, 3.65)
-            y0 = rng.uniform(0.35, 3.65)
+            regime = ep % 3  # 0=Left room, 1=Right room, 2=Cross-room doorway traversal
+            if regime == 0:
+                x0 = rng.uniform(0.28, 1.72)
+            elif regime == 1:
+                x0 = rng.uniform(2.28, 3.72)
+            else:
+                x0 = rng.uniform(0.32, 1.68) if (ep % 6 < 3) else rng.uniform(2.32, 3.68)
+            y0 = rng.uniform(0.28, 3.72)
             pos = np.array([x0, y0], dtype=np.float32)
-            vel = rng.uniform(-0.22, 0.22, size=2).astype(np.float32)
+            vel = rng.uniform(-0.18, 0.18, size=2).astype(np.float32)
             dist = rng.uniform(-1.0, 1.0, size=4).astype(np.float32)
             dvel = rng.uniform(-0.25, 0.25, size=4).astype(np.float32)
             lg = float(rng.uniform(0.86, 1.14))
             lt = rng.uniform(-0.06, 0.06, size=3).astype(np.float32)
-            door_y = 3.02 if (ep % 4 < 2) else 0.97
-            target = np.array([self.wall_x, door_y], dtype=np.float32)
+
+            if regime == 2:
+                # Clean 3-waypoint cross-room route through Top (y=3.025) or Bottom (y=0.975) doorway
+                dy = 3.025 if ((ep // 3) % 2 == 0) else 0.975
+                going_east = (x0 < self.wall_x)
+                wps = [
+                    np.array([1.68 if going_east else 2.32, dy], dtype=np.float32),
+                    np.array([2.32 if going_east else 1.68, dy], dtype=np.float32),
+                    np.array([rng.uniform(2.40, 3.72) if going_east else rng.uniform(0.28, 1.60), rng.uniform(0.30, 3.70)], dtype=np.float32),
+                ]
+                wi = 0
+            else:
+                x_lo, x_hi = (0.26, 1.74) if regime == 0 else (2.26, 3.74)
+                target = np.array([rng.uniform(x_lo, x_hi), rng.uniform(0.26, 3.74)], dtype=np.float32)
 
             for t in range(ep_len):
                 pos_arr[ep, t] = pos
@@ -170,16 +188,23 @@ class TwoDoorwayVisualEnv:
                 imgs[ep, t] = self.render_frame(pos, dist, lg, lt, rng=rng)
                 if t == ep_len - 1:
                     break
-                if t % 10 == 0:
-                    if rng.random() < 0.50:
-                        dy = rng.uniform(2.80, 3.25) if rng.random() < 0.5 else rng.uniform(0.75, 1.20)
-                        target = np.array([self.wall_x, dy], dtype=np.float32)
-                    else:
-                        tx = rng.uniform(0.35, 1.65) if pos[0] > self.wall_x else rng.uniform(2.35, 3.65)
-                        target = np.array([tx, rng.uniform(0.35, 3.65)], dtype=np.float32)
-                to_t = target - pos
+                if regime == 2:
+                    while wi < 2 and float(np.linalg.norm(pos - wps[wi])) < 0.30:
+                        wi += 1
+                    tgt = wps[wi]
+                    if wi == 2 and float(np.linalg.norm(pos - tgt)) < 0.35:
+                        # Continue exploring destination room cleanly
+                        x_lo, x_hi = (2.28, 3.72) if pos[0] > self.wall_x else (0.28, 1.72)
+                        wps[2] = np.array([rng.uniform(x_lo, x_hi), rng.uniform(0.28, 3.72)], dtype=np.float32)
+                        tgt = wps[2]
+                else:
+                    if t % 7 == 0 or float(np.linalg.norm(pos - target)) < 0.32:
+                        target = np.array([rng.uniform(x_lo, x_hi), rng.uniform(0.26, 3.74)], dtype=np.float32)
+                    tgt = target
+
+                to_t = tgt - pos
                 to_t = to_t / (np.linalg.norm(to_t) + 1e-6)
-                vel = 0.55 * vel + 0.16 * to_t + rng.normal(0.0, 0.12, size=2).astype(np.float32)
+                vel = 0.45 * vel + 0.22 * to_t + rng.normal(0.0, 0.08, size=2).astype(np.float32)
                 act = np.clip(vel, -self.act_lim, self.act_lim).astype(np.float32)
                 acts[ep, t] = act
                 pos = self.step_pos(pos, act)

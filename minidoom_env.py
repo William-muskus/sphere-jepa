@@ -408,7 +408,7 @@ class MiniDoomEnv:
         return np.array([nx, ny], dtype=np.float32), vel
 
     def collect_episodes(self, n_episodes, ep_len, seed=0, slam_north_door=False):
-        """Collect rich exploratory first-person 3D trajectories covering both doorways & corridors."""
+        """Collect rich first-person 3D trajectories mixing noisy BFS cross-bunker patrols & free roam."""
         rng = np.random.default_rng(seed)
         imgs = np.empty((n_episodes, ep_len, self.img_size, self.img_size, 3), dtype=np.float32)
         acts = np.empty((n_episodes, ep_len - 1, 3), dtype=np.float32)
@@ -416,13 +416,28 @@ class MiniDoomEnv:
         imps = np.empty((n_episodes, ep_len, 2), dtype=np.float32)
         torches = np.empty((n_episodes, ep_len, 4), dtype=np.float32)
 
+        # Precompute BFS fields to 4 iconic cross-bunker destinations (East Exit, West Bay, North/South passages)
+        patrol_goals = [
+            np.array([8.5, 5.5], dtype=np.float32),   # East Exit Portal bay
+            np.array([2.5, 5.5], dtype=np.float32),   # West Bunker bay
+            np.array([8.5, 9.4], dtype=np.float32),   # NE via North Blast Door
+            np.array([8.5, 1.5], dtype=np.float32),   # SE via South Service Tunnel
+            np.array([2.5, 9.4], dtype=np.float32),   # NW via North Blast Door
+            np.array([2.5, 1.5], dtype=np.float32),   # SW via South Service Tunnel
+        ]
+        bfs_fields = [self._bfs_distance_field(g, slam_north_door=slam_north_door) for g in patrol_goals]
+
         for ep in range(n_episodes):
-            # Mix uniform exploration + doorway-focused spawns so both passages get rich coverage
-            mode = ep % 5
-            if mode == 0:
-                pose = self.sample_free_pose(rng, slam_north_door, x_range=(3.0, 8.0), y_range=(7.8, 9.6))
-            elif mode == 1:
-                pose = self.sample_free_pose(rng, slam_north_door, x_range=(3.0, 8.0), y_range=(1.4, 3.2))
+            use_patrol = (ep % 2 == 0)
+            if use_patrol:
+                g_idx = (ep // 2) % len(patrol_goals)
+                patrol_g = patrol_goals[g_idx]
+                patrol_df = bfs_fields[g_idx]
+                # Spawn on the opposite wing so every patrol crosses North or South doorway!
+                if patrol_g[0] > 5.5:
+                    pose = self.sample_free_pose(rng, slam_north_door, x_range=(1.4, 3.8), y_range=(1.4, 9.6))
+                else:
+                    pose = self.sample_free_pose(rng, slam_north_door, x_range=(7.2, 9.6), y_range=(1.4, 9.6))
             else:
                 pose = self.sample_free_pose(rng, slam_north_door)
 
@@ -433,7 +448,6 @@ class MiniDoomEnv:
             lg = float(rng.uniform(0.75, 1.25))
             lt = rng.uniform(-0.07, 0.07, size=3).astype(np.float32)
 
-            # Smooth corridor-following momentum policy with occasional turns/strafes
             act = np.array([0.28, 0.0, 0.0], dtype=np.float32)
             for t in range(ep_len):
                 poses[ep, t] = pose
@@ -447,29 +461,37 @@ class MiniDoomEnv:
                 if t == ep_len - 1:
                     break
 
-                # Smooth random-walk egocentric commands + turn away when bumping walls
-                if rng.random() < 0.22:
-                    act = np.array([
-                        rng.uniform(-0.10, 0.36),
-                        rng.uniform(-0.18, 0.18),
-                        rng.uniform(-0.42, 0.42),
-                    ], dtype=np.float32)
-                else:
-                    act = 0.72 * act + np.array([
-                        rng.uniform(-0.06, 0.12),
-                        rng.uniform(-0.08, 0.08),
-                        rng.uniform(-0.16, 0.16),
-                    ], dtype=np.float32)
-                act = np.clip(act, -self.act_lim, self.act_lim).astype(np.float32)
-                nxt = self.step_pose(pose, act, slam_north_door=slam_north_door)
-                if float(np.linalg.norm(nxt[:2] - pose[:2])) < 0.04 and abs(act[0]) > 0.12:
-                    # Bumped a wall: turn cleanly to keep exploring!
-                    act = np.array([
-                        -0.08,
-                        rng.uniform(-0.16, 0.16),
-                        float(rng.choice([-1.0, 1.0])) * rng.uniform(0.28, 0.44),
-                    ], dtype=np.float32)
+                if use_patrol:
+                    if float(np.linalg.norm(pose[:2] - patrol_g)) < 1.1:
+                        g_idx = int(rng.integers(0, len(patrol_goals)))
+                        patrol_g = patrol_goals[g_idx]
+                        patrol_df = bfs_fields[g_idx]
+                    base_a = self.oracle_action(pose, patrol_g, slam_north_door=slam_north_door, dist_field=patrol_df)
+                    noise = rng.normal(0.0, [0.06, 0.06, 0.10]).astype(np.float32)
+                    act = np.clip(base_a + noise, -self.act_lim, self.act_lim).astype(np.float32)
                     nxt = self.step_pose(pose, act, slam_north_door=slam_north_door)
+                else:
+                    if rng.random() < 0.22:
+                        act = np.array([
+                            rng.uniform(-0.10, 0.36),
+                            rng.uniform(-0.18, 0.18),
+                            rng.uniform(-0.42, 0.42),
+                        ], dtype=np.float32)
+                    else:
+                        act = 0.72 * act + np.array([
+                            rng.uniform(-0.06, 0.12),
+                            rng.uniform(-0.08, 0.08),
+                            rng.uniform(-0.16, 0.16),
+                        ], dtype=np.float32)
+                    act = np.clip(act, -self.act_lim, self.act_lim).astype(np.float32)
+                    nxt = self.step_pose(pose, act, slam_north_door=slam_north_door)
+                    if float(np.linalg.norm(nxt[:2] - pose[:2])) < 0.04 and abs(act[0]) > 0.12:
+                        act = np.array([
+                            -0.08,
+                            rng.uniform(-0.16, 0.16),
+                            float(rng.choice([-1.0, 1.0])) * rng.uniform(0.28, 0.44),
+                        ], dtype=np.float32)
+                        nxt = self.step_pose(pose, act, slam_north_door=slam_north_door)
 
                 acts[ep, t] = act
                 pose = nxt

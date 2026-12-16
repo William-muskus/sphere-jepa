@@ -44,9 +44,9 @@ def main():
 
     mx.random.seed(args.seed)
     env = TwoDoorwayVisualEnv(img_size=16, seed=args.seed)
-    tr = env.collect_episodes(160, 24, seed=args.seed * 100 + 1)
-    cal = env.collect_episodes(40, 24, seed=args.seed * 100 + 2)
-    te = env.collect_episodes(40, 24, seed=args.seed * 100 + 3)
+    tr = env.collect_episodes(220, 32, seed=args.seed * 100 + 1)
+    cal = env.collect_episodes(60, 32, seed=args.seed * 100 + 2)
+    te = env.collect_episodes(60, 32, seed=args.seed * 100 + 3)
 
     bun = AdaptiveBundleSBJEPA(
         img_size=16, emb_dim=16, tangent_dim=4, act_dim=2, n_states=64, n_basis=12,
@@ -67,7 +67,7 @@ def main():
     t0 = time.perf_counter()
     ema_sp = 0.0
     for step in range(1, args.steps + 1):
-        bi, ba = _sample_chunks(tr, 24, 20, rng)
+        bi, ba = _sample_chunks(tr, 32, 24, rng)
         rs = 0 if step <= int(0.2 * args.steps) else 6
         ew = 0.0 if (step <= int(0.45 * args.steps) or ema_sp < 1.5) else 0.015
         (_, (pl, ent_u, sp)), grads = vg_b(bun, bi, ba, rs, ew)
