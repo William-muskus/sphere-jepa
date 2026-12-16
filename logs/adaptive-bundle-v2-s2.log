@@ -1,0 +1,28 @@
+====================================================================================================================
+3-in-1 Audit Stress Test (Two-Doorway Aliased 16x16x3 RGB, seed=2, steps=900)
+  Testing Gaps #1 (Cold Aliasing), #4 (1-Shot Fast Weights), #5 (Zero ref_e), #6 (Global Bellman)
+====================================================================================================================
+
+[1/4] Training Visual GRU-JEPA...
+[2/4] Training Fiber SB-JEPA (v1 unimodal, frozen)...
+[3/4] Training AdaptiveBundleSBJEPA (Soft Causal-Decoupled Bundle + Streaming EMA log_Z)...
+    step  225/900: loss=0.779 sph_pmi=0.67 H=3.80 (7.6s)
+    step  450/900: loss=-0.485 sph_pmi=1.44 H=3.75 (14.7s)
+    step  675/900: loss=-2.666 sph_pmi=2.85 H=3.88 (21.8s)
+    step  900/900: loss=-3.121 sph_pmi=3.23 H=3.99 (29.0s)
+[4/4] Evaluating AdaptiveBundle: Frozen Myopic vs Global Bellman + 1-Shot Fisher-Rao Fast Weights...
+
+=======================================================================================================
+Arm                      |  PosR2 |  IntR2 | ColdR2 | LgtR2 | Cross% | Brick1 | Brick2 |  RetR2 |  Time
+-------------------------------------------------------------------------------------------------------
+Random Policy            |     -- |     -- |     -- |    -- |   0.0% |   0.0% |   0.0% |     -- |    --
+Oracle Shortest-Path     |     -- |     -- |     -- |    -- | 100.0% | 100.0% | 100.0% |     -- |    --
+Visual GRU-JEPA          |  39.7% |  17.2% |  16.3% |  6.5% |   5.0% |   0.0% |   0.0% |  39.7% |  3.3s
+Fiber SB-JEPA (v1)       |   1.7% |  -9.1% |   2.3% | 23.7% |   0.0% |   0.0% |   0.0% |   1.7% | 15.9s
+Bundle (Frozen/CEM)      |  73.1% |  16.9% |   7.7% |  0.0% |   0.0% |   0.0% |   0.0% |  73.1% | 29.0s
+Bundle (Bellman+Adapt)   |  73.1% |  16.9% |   7.7% |  0.0% |   0.0% |   0.0% |   0.0% |  73.2% | 29.0s
+=======================================================================================================
+Saved results & figures to results/adaptive-bundle-v2-s2/
+real 60,97
+user 48,21
+sys 17,24
