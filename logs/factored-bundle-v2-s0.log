@@ -1,0 +1,51 @@
+======================================================================================================================
+ROCKET B: FactoredAdaptiveBundleJEPA Maiden Flight (16x16x3 RGB, act_dim=10, K=4, S=24, seed=0)
+  Factored joint capacity: 24^4 = 331,776 joint states in O(96)!
+======================================================================================================================
+
+[0/4] Benchmarking Exact O(log L) parallel_hmm_filter vs Sequential Bayes Filter (B=16, S=24)...
+    L= 16: serial=  1.09 ms | parallel=  0.83 ms | speedup= 1.31x | max_b_err=1.56e-04
+    L= 64: serial=  1.85 ms | parallel=  0.61 ms | speedup= 3.03x | max_b_err=2.53e-04
+    L=128: serial=  4.51 ms | parallel=  1.28 ms | speedup= 3.53x | max_b_err=3.09e-04
+
+  Dataset: tr=260x30, cal=60x30, te=60x30 | coupled Sw1 flip=18.9%/step, stochastic Bcn adv=35.6%/step
+
+[1/4] Training LeWM (SIGReg, act_dim=10, CoordConv=ON)...
+    step  225/900: mse=0.0642 sigreg=1.96 (0.8s)
+    step  450/900: mse=0.0744 sigreg=1.88 (1.5s)
+    step  675/900: mse=0.0605 sigreg=1.67 (2.2s)
+    step  900/900: mse=0.0386 sigreg=1.60 (3.0s)
+
+[2/4] Training Visual GRU-JEPA (H=128, act_dim=10, CoordConv=ON)...
+    step  225/900: pmi=0.973 bits (0.8s)
+    step  450/900: pmi=2.168 bits (1.7s)
+    step  675/900: pmi=3.238 bits (2.5s)
+    step  900/900: pmi=3.619 bits (3.4s)
+
+[3/4] Training Flat AdaptiveBundle (K=1, S=64 — combinatorial capacity wall)...
+    step  225/900: pmi=1.896 bits H=3.94 (4.6s)
+    step  450/900: pmi=2.669 bits H=4.04 (8.7s)
+    step  675/900: pmi=2.903 bits H=3.94 (12.5s)
+    step  900/900: pmi=3.467 bits H=3.99 (16.3s)
+
+[4/4] Training FactoredAdaptiveBundleJEPA (K=4, S=24, SlotCausalGate, learnable kappa_k, aleatoric sigma_t)...
+    step  225/900: pmi=1.057 bits H=2.98 fMI=0.00 kappas=[11.3, 8.8, 8.3, 10.1] (8.0s)
+    step  450/900: pmi=3.468 bits H=3.09 fMI=0.03 kappas=[13.7, 10.5, 10.8, 13.5] (15.4s)
+    step  675/900: pmi=4.182 bits H=3.06 fMI=0.05 kappas=[14.3, 12.5, 12.4, 14.4] (22.5s)
+    step  900/900: pmi=5.157 bits H=3.08 fMI=0.05 kappas=[14.8, 13.8, 14.1, 14.7] (29.5s)
+
+============================================================================================================================
+Arm                  |  Ag1R2 |  Ag2R2 |   Sw1% |   Bcn% |  Joint | NuisR2 |   Im@1 |   Im@5 |  Im@10 |  Time
+-------------------------------------------------------------------------------------------------------------
+LeWM (SIGReg)        |  69.7% |  70.8% |  50.2% |  23.2% |  34.6% |  0.787 |  30.5% |  31.9% |  17.5% |  3.0s
+Visual GRU-JEPA      |  -3.5% |  77.4% |  49.5% |  26.4% |  18.7% |  0.000 |  18.4% |  18.9% |  14.5% |  3.4s
+Flat Bundle (K=1)    |   2.2% |  94.5% |  50.6% |  26.4% |  25.0% |  0.000 |  22.1% |  23.8% |  12.4% | 16.3s
+FactoredBundle (K=4) |  53.7% |  43.8% |  51.2% |  26.2% |  25.4% |  0.280 | -835.0% | -3441.3% | -5266.1% | 29.6s
+============================================================================================================================
+FactoredBundle learned kappa_k = [14.79, 13.84, 14.08, 14.66] | mean SlotCausalGate adj = 0.0398
+Per-factor specialization:
+  factor_0: {'Ag1R2': 48.7, 'Ag2R2': -4.8, 'Sw1Acc': 54.1, 'BcnAcc': 24.1}
+  factor_1: {'Ag1R2': 0.2, 'Ag2R2': 2.8, 'Sw1Acc': 48.8, 'BcnAcc': 27.6}
+  factor_2: {'Ag1R2': 7.5, 'Ag2R2': 43.5, 'Sw1Acc': 52.9, 'BcnAcc': 25.3}
+  factor_3: {'Ag1R2': 6.4, 'Ag2R2': -6.9, 'Sw1Acc': 53.2, 'BcnAcc': 24.1}
+Saved summary & figures to results/factored-bundle-v2-s0/
