@@ -621,7 +621,7 @@ def _export_html_demo(out_path, grid_slammed, goal_pos, node_xy, graph_edges, de
 </head>
 <body>
   <h1>MiniDoom-JEPA: First-Person 3D World-Model Showdown</h1>
-  <div class="sub">Slammed North Blast Door Test — Watch AdaptiveBundle SB-JEPA detect Bayesian transition surprise (&minus;log c<sub>t</sub>), cut the blocked Fisher-Rao sphere edge in &lt;0.5 ms, and reroute via Log-Bellman while LeWorldModel (SIGReg) stalls.</div>
+  <div class="sub">Slammed North Blast Door Test &mdash; Side-by-side replay of AdaptiveBundle SB-JEPA (Bellman Q-planner + closed-form Fisher-Rao fast weights) vs. LeWorldModel (SIGReg), showing live transition surprise (&minus;log c<sub>t</sub>) and sphere-graph belief dynamics.</div>
 
   <div class="controls">
     <button id="btnPlay" class="active">Pause</button>
