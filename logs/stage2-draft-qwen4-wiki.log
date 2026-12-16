@@ -1,0 +1,45 @@
+======================================================================================================================
+ROCKET C: selfpred Stage 2 Residual-Stream Speculative Draft World Model (seed=0)
+======================================================================================================================
+Fetching 17 files:   0%|          | 0/17 [00:00<?, ?it/s]Fetching 17 files: 100%|██████████| 17/17 [00:00<00:00, 3427.38it/s]
+Fetching 17 files:   0%|          | 0/17 [00:00<?, ?it/s]Fetching 17 files: 100%|██████████| 17/17 [00:00<00:00, 4756.72it/s]
+  Loaded backbone via mlx_vlm in 4.7s | native MTP attrs: none exposed
+
+[Harvest] Extracting frozen pre-lm_head residual states, top-K+tail teacher probs, and per-channel RMS...
+Traceback (most recent call last):
+  File "/Users/will/Projects/selfpred/stage2_draft.py", line 1078, in <module>
+    main()
+    ~~~~^^
+  File "/Users/will/Projects/selfpred/stage2_draft.py", line 999, in main
+    train_data = harvest_teacher_dataset(model, fit_batches, top_k=args.top_k)
+  File "/Users/will/Projects/selfpred/stage2_draft.py", line 130, in harvest_teacher_dataset
+    h = _extract_pre_head_hidden(model, x)  # (B, T, D)
+  File "/Users/will/Projects/selfpred/stage2_draft.py", line 81, in _extract_pre_head_hidden
+    h = inner(ids)
+  File "/Users/will/Projects/selfpred/.venv/lib/python3.15/site-packages/mlx_vlm/models/qwen4_exp/language.py", line 1732, in __call__
+    hidden_states = layer(
+        hidden_states,
+    ...<3 lines>...
+        position_ids=position_ids,
+    )
+  File "/Users/will/Projects/selfpred/.venv/lib/python3.15/site-packages/mlx_vlm/models/qwen4_exp/language.py", line 1560, in __call__
+    branch = self.self_attn(
+        mixed, mask=mask, cache=cache, position_ids=position_ids
+    )
+  File "/Users/will/Projects/selfpred/.venv/lib/python3.15/site-packages/mlx_vlm/models/qwen4_exp/language.py", line 1137, in __call__
+    queries, keys, values, gate, mask = self._prepare_projected_qkv(
+                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        q_proj_output,
+        ^^^^^^^^^^^^^^
+    ...<5 lines>...
+        None if sparse_candidate else mask,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/will/Projects/selfpred/.venv/lib/python3.15/site-packages/mlx_vlm/models/qwen3_5/language.py", line 1053, in _prepare_projected_qkv
+    cache_offset = cache.offset
+                   ^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'offset'
+real 5,24
+user 1,50
+sys 9,96
