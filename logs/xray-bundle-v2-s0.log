@@ -1,0 +1,42 @@
+Trained 900 steps in 29.1s (loss=-0.656, sph_pmi=1.42, H=3.80)
+
+=== 1. PosR2 DECOMPOSITION ===
+  e_raw only (16d single-frame)   : PosR2= 31.5% (x= 14.6%, y= 62.0%), mean_err=1.039
+  b only     (64d sphere belief)  : PosR2= 33.1% (x= 10.3%, y= 74.4%), mean_err=1.036
+  z_bar only (4d tangent fiber)   : PosR2= 16.7% (x= 20.2%, y= 10.5%), mean_err=1.153
+  b + z_bar  (68d joint bundle)   : PosR2= 41.3% (x= 22.7%, y= 74.9%), mean_err=0.946
+
+=== 2. LEARNED SPHERE GRAPH & BELLMAN HEALTH ===
+  Active states (>10 visits): 44/64 | centroid range: x=[1.18,3.04] (std=0.31), y=[1.01,3.24] (std=0.48)
+  States in Left (x<1.8): 6 | Middle (1.8..2.2): 28 | Right (x>2.2): 10
+  T_grid (active): mean_diag=0.109, max_act_diff=0.604, mean_act_L1=0.749
+  Mean T(a) centroid shift: East(+x)->(+0.130,-0.018) | North(+y)->(-0.012,+0.117) | West(-x)->(-0.126,-0.101) | South(-y)->(+0.013,-0.117)
+  Goal photo matching (10 goals): mean centroid err=1.18 (min=0.65, max=1.90)
+  V_global on active states: mean Corr(log V, -dist)=0.495, V_min=0.6949, V_max=1.0000
+
+=== 3. DECODED-POSITION ORACLE ISOLATION TEST (20 CrossNav tasks) ===
+  Oracle (true pos): 20/20 (100%)  |  Oracle (bundle decoded pos): 6/20 (30%)
+
+=== 4. STEP-BY-STEP BELLMAN CROSSNAV TRACE ===
+  Start=[0.550000011920929, 2.0], Goal=[3.5, 3.200000047683716] | top goal state=58 (cent=[2.3499999046325684, 2.9600000381469727], r_sum=2.67)
+  t= 0 | true=(0.65,2.10) dec=(1.84,2.22) s= 4(c=2.00,2.11,p=0.09) V=0.7963 a=(+0.31,+0.13) dist=3.05
+  t= 1 | true=(0.96,2.23) dec=(2.02,2.29) s= 4(c=2.00,2.11,p=0.24) V=0.8121 a=(+0.24,+0.24) dist=2.72
+  t= 2 | true=(1.20,2.47) dec=(2.19,2.37) s= 4(c=2.00,2.11,p=0.22) V=0.8181 a=(+0.24,+0.24) dist=2.41
+  t= 3 | true=(1.44,2.71) dec=(2.33,2.82) s=48(c=2.20,2.24,p=0.35) V=0.8856 a=(+0.24,+0.24) dist=2.11
+  t= 4 | true=(1.69,2.95) dec=(2.61,3.53) s=58(c=2.35,2.96,p=0.97) V=0.9960 a=(+0.13,+0.31) dist=1.83
+  t= 5 | true=(1.82,3.27) dec=(2.58,3.58) s=58(c=2.35,2.96,p=0.92) V=0.9845 a=(-0.00,+0.34) dist=1.69
+  t= 6 | true=(1.78,3.61) dec=(2.56,3.56) s=58(c=2.35,2.96,p=0.82) V=0.9870 a=(+0.13,+0.31) dist=1.77
+  t= 7 | true=(1.78,3.78) dec=(2.53,3.58) s=58(c=2.35,2.96,p=0.91) V=0.9915 a=(+0.13,+0.31) dist=1.82
+  t= 8 | true=(1.78,3.78) dec=(2.54,3.59) s=58(c=2.35,2.96,p=0.93) V=0.9934 a=(+0.13,+0.31) dist=1.82
+  t= 9 | true=(1.78,3.78) dec=(2.57,3.59) s=58(c=2.35,2.96,p=0.94) V=0.9940 a=(+0.13,+0.31) dist=1.82
+  t=10 | true=(1.78,3.78) dec=(2.59,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9942 a=(+0.13,+0.31) dist=1.82
+  t=11 | true=(1.78,3.78) dec=(2.61,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=12 | true=(1.78,3.78) dec=(2.63,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=13 | true=(1.78,3.78) dec=(2.64,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=14 | true=(1.78,3.78) dec=(2.66,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=15 | true=(1.78,3.78) dec=(2.67,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=16 | true=(1.78,3.78) dec=(2.68,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+  t=20 | true=(1.78,3.78) dec=(2.70,3.60) s=58(c=2.35,2.96,p=0.94) V=0.9943 a=(+0.13,+0.31) dist=1.82
+real 30,50
+user 22,04
+sys 7,37

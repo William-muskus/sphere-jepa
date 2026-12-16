@@ -1,0 +1,93 @@
+{
+  "seed": 0,
+  "baselines": {
+    "CrossNav": {
+      "Random%": 0.0,
+      "Oracle%": 100.0
+    },
+    "BlastDoor": {
+      "Random%": 0.0,
+      "Oracle%": 100.0
+    }
+  },
+  "args": {
+    "seed": 0,
+    "img_size": 64,
+    "steps": 1200,
+    "batch_size": 20,
+    "chunk_len": 20,
+    "n_tr_ep": 200,
+    "n_cal_ep": 40,
+    "n_te_ep": 40,
+    "ep_len": 32,
+    "n_states": 64,
+    "cross_tasks": 10,
+    "door_tasks": 10,
+    "max_cross_steps": 55,
+    "max_door_steps": 65,
+    "out": "results/minidoom-v2-s0"
+  },
+  "results": {
+    "LeWM (SIGReg)": {
+      "PosR2": 31.388785783037644,
+      "YawR2": 27.407605544866108,
+      "AliasR2": 5.297620678620163,
+      "TorchR2": 20.56925352507686,
+      "Im@1": 13.155436641697104,
+      "Im@5": -11.09922721412888,
+      "Im@10": -43.319019335799894,
+      "CrossNav%": 0.0,
+      "DoorT1%": 0.0,
+      "DoorT2%": 0.0,
+      "AdaptEdits": 0.0,
+      "RetentionR2": 31.388785783037644,
+      "Time": 12.038615167024545
+    },
+    "Visual GRU-JEPA": {
+      "PosR2": 6.238313649375105,
+      "YawR2": 0.5968366065480346,
+      "AliasR2": 17.70761743797071,
+      "TorchR2": 22.91974716184233,
+      "Im@1": -7.87018198534053,
+      "Im@5": -8.283641214850723,
+      "Im@10": -34.646534770236045,
+      "CrossNav%": 0.0,
+      "DoorT1%": 0.0,
+      "DoorT2%": 0.0,
+      "AdaptEdits": 0.0,
+      "RetentionR2": 6.238313649375105,
+      "Time": 11.92517891607713
+    },
+    "Bundle (Frozen/CEM)": {
+      "PosR2": 14.173734926270454,
+      "YawR2": 13.011162183318936,
+      "AliasR2": 24.568507509062776,
+      "TorchR2": 1.420360193924075,
+      "Im@1": 13.847843601777399,
+      "Im@5": 4.5921050893594995,
+      "Im@10": -0.8335383966717957,
+      "CrossNav%": 0.0,
+      "DoorT1%": 0.0,
+      "DoorT2%": 0.0,
+      "AdaptEdits": 0.0,
+      "RetentionR2": 14.173734926270454,
+      "Time": 36.00830433401279
+    },
+    "Bundle (Bellman+Adapt)": {
+      "PosR2": 14.173734926270454,
+      "YawR2": 13.011162183318936,
+      "AliasR2": 24.568507509062776,
+      "TorchR2": 1.420360193924075,
+      "Im@1": 13.847843601777399,
+      "Im@5": 4.5921050893594995,
+      "Im@10": -0.8335383966717957,
+      "CrossNav%": 0.0,
+      "DoorT1%": 0.0,
+      "DoorT2%": 0.0,
+      "AdaptEdits": 27.25,
+      "RetentionR2": 14.093581467181437,
+      "Time": 36.00830433401279
+    }
+  },
+  "html_demo": "results/minidoom-v2-s0/minidoom_demo.html"
+}

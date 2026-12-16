@@ -1,0 +1,39 @@
+==================================================================================================================
+MiniDoom-JEPA 3D First-Person Showdown (64x64x3 RGB, SE(2), seed=0, steps=1200)
+  Symmetric Aliased Stone Corridors + AR(1) Flickering Torchlight + Patrolling Imp + Slammed Blast Door!
+==================================================================================================================
+Data rendered in 2.36s: tr=200x32, cal=40x32, te=40x32
+Sanity baselines -> CrossNav: Random=0.0% | Oracle=100.0%  ||  Slammed BlastDoor: Random=0.0% | Oracle=100.0%
+
+[1/3] Training LeWorldModel (SIGReg + CoordConv)...
+    [LeWM] step  300/1200: mse=0.0615 sigreg=1.803 (3.0s)
+    [LeWM] step  600/1200: mse=0.0671 sigreg=1.875 (6.0s)
+    [LeWM] step  900/1200: mse=0.0426 sigreg=1.716 (9.0s)
+    [LeWM] step 1200/1200: mse=0.0394 sigreg=1.884 (12.0s)
+
+[2/3] Training Visual GRU-JEPA (CoordConv)...
+    [GRU ] step  300/1200: pmi=0.01 bits (3.0s)
+    [GRU ] step  600/1200: pmi=2.17 bits (6.0s)
+    [GRU ] step  900/1200: pmi=4.32 bits (8.9s)
+    [GRU ] step 1200/1200: pmi=5.35 bits (11.9s)
+
+[3/3] Training AdaptiveBundle SB-JEPA (Soft Causal + CoordConv + Parallel-Transport Bundle)...
+    [Bund] step  300/1200: loss=-2.571 sph_pmi=2.80 H=4.01 (ew=0.000, 9.6s)
+    [Bund] step  600/1200: loss=-2.853 sph_pmi=3.18 H=3.97 (ew=0.003, 18.5s)
+    [Bund] step  900/1200: loss=-3.381 sph_pmi=3.66 H=4.00 (ew=0.015, 27.2s)
+    [Bund] step 1200/1200: loss=-3.793 sph_pmi=4.04 H=4.02 (ew=0.015, 36.0s)
+
+===============================================================================================================
+Arm                     |  PosR2 |  YawR2 |  Alias | Torch |  Im@10 | Cross% | DoorT1 | DoorT2 |  RetR2 |  Time
+---------------------------------------------------------------------------------------------------------------
+Random Policy           |     -- |     -- |     -- |    -- |     -- |   0.0% |   0.0% |   0.0% |     -- |    --
+Oracle Shortest-Path    |     -- |     -- |     -- |    -- |     -- | 100.0% | 100.0% | 100.0% |     -- |    --
+LeWM (SIGReg)           |  31.4% |  27.4% |   5.3% | 20.6% | -43.3% |   0.0% |   0.0% |   0.0% |  31.4% | 12.0s
+Visual GRU-JEPA         |   6.2% |   0.6% |  17.7% | 22.9% | -34.6% |   0.0% |   0.0% |   0.0% |   6.2% | 11.9s
+Bundle (Frozen/CEM)     |  14.2% |  13.0% |  24.6% |  1.4% |  -0.8% |   0.0% |   0.0% |   0.0% |  14.2% | 36.0s
+Bundle (Bellman+Adapt)  |  14.2% |  13.0% |  24.6% |  1.4% |  -0.8% |   0.0% |   0.0% |   0.0% |  14.1% | 36.0s
+===============================================================================================================
+Saved results, figure & interactive HTML5 demo to results/minidoom-v2-s0/ (open results/minidoom-v2-s0/minidoom_demo.html)
+real 77,11
+user 44,51
+sys 14,88

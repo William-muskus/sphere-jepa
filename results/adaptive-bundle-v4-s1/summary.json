@@ -1,0 +1,69 @@
+{
+  "seed": 1,
+  "random_policy": {
+    "CrossNav%": 0.0,
+    "Bricked%": 0.0
+  },
+  "oracle_policy": {
+    "CrossNav%": 100.0,
+    "Bricked%": 100.0
+  },
+  "args": {
+    "seed": 1,
+    "steps": 900,
+    "batch_size": 32,
+    "chunk_len": 24,
+    "n_tr_ep": 220,
+    "ep_len": 32,
+    "cross_tasks": 20,
+    "adapt_tasks": 16,
+    "out": "results/adaptive-bundle-v4-s1"
+  },
+  "results": {
+    "Visual GRU-JEPA": {
+      "PosR2": -1.2086114505179157,
+      "IntR2": -8.579565876544827,
+      "ColdR2": 41.81832662157006,
+      "CrossNav%": 0.0,
+      "BrickedT1%": 0.0,
+      "BrickedT2%": 0.0,
+      "RetentionR2": -1.2086114505179157,
+      "Time": 3.3553383329417557,
+      "LightR2": 23.162440210995516
+    },
+    "Fiber SB-JEPA (v1)": {
+      "PosR2": 13.794345096542958,
+      "IntR2": 5.3543845577691656,
+      "ColdR2": 50.42400476420947,
+      "CrossNav%": 0.0,
+      "BrickedT1%": 0.0,
+      "BrickedT2%": 0.0,
+      "RetentionR2": 13.794345096542958,
+      "Time": 15.978989415918477,
+      "LightR2": 40.609981888682334
+    },
+    "Bundle (Frozen/CEM)": {
+      "PosR2": 40.75528565663088,
+      "IntR2": 28.614462619412105,
+      "ColdR2": 55.65609732892604,
+      "LightR2": 27.75358115567206,
+      "CrossNav%": 0.0,
+      "BrickedT1%": 0.0,
+      "BrickedT2%": 0.0,
+      "RetentionR2": 40.75528565663088,
+      "Time": 28.90656070795376
+    },
+    "Bundle (Bellman+Adapt)": {
+      "PosR2": 40.75528565663088,
+      "IntR2": 28.614462619412105,
+      "ColdR2": 55.65609732892604,
+      "LightR2": 27.75358115567206,
+      "CrossNav%": 5.0,
+      "BrickedT1%": 0.0,
+      "BrickedT2%": 0.0,
+      "AdaptEdits": 23.625,
+      "RetentionR2": 39.99328981537652,
+      "Time": 28.90656070795376
+    }
+  }
+}
