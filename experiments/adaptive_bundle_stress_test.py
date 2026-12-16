@@ -336,7 +336,7 @@ def _eval_cross_room_and_adaptation(
             lr_g = model.log_density_ratios(e_goal[None], use_running=True)[0, 0]
             r_goal = mx.exp(lr_g - mx.max(lr_g))
             V_global = (
-                model.compute_global_goal_value(r_goal, fast_basis=fast_basis)
+                model.compute_global_goal_value(r_goal, fast_basis=fast_basis, act_lim=env.act_lim)
                 if use_global_bellman
                 else None
             )
@@ -351,71 +351,75 @@ def _eval_cross_room_and_adaptation(
         adapt_events = 0
         reached = False
         step = 0
+        stall_cnt = 0
         while step < max_steps:
             if float(np.linalg.norm(pos - goal_pos)) < 0.55:
                 reached = True
                 break
 
-            if arm_type == "gru":
-                ctx = min(len(hist_imgs), 8)
-                hi_mx = mx.array(np.stack(hist_imgs[-ctx:])[None])
-                ha_mx = mx.array(np.stack(hist_acts[-(ctx - 1):])[None])
-                e_h = model.encode(hi_mx)
-                h_all = model.gru(mx.concatenate([e_h[:, :-1], model.act_proj(ha_mx)], axis=-1))
-                h0, e0 = h_all[:, -1], e_h[:, -1]
-                mx.eval(h0, e0)
+            if arm_type == "bundle" and use_global_bellman and V_global is not None:
+                # Exact <0.1 ms infinite-horizon optimal Bellman Q-action on the Fisher-Rao sphere graph!
+                act_seq = np.array([
+                    model.plan_bellman_action(b_cur, V_global, fast_basis=fast_basis, act_lim=env.act_lim)
+                ], dtype=np.float32)
+                n_exec = 1
+            else:
+                if arm_type == "gru":
+                    ctx = min(len(hist_imgs), 8)
+                    hi_mx = mx.array(np.stack(hist_imgs[-ctx:])[None])
+                    ha_mx = mx.array(np.stack(hist_acts[-(ctx - 1):])[None])
+                    e_h = model.encode(hi_mx)
+                    h_all = model.gru(mx.concatenate([e_h[:, :-1], model.act_proj(ha_mx)], axis=-1))
+                    h0, e0 = h_all[:, -1], e_h[:, -1]
+                    mx.eval(h0, e0)
 
-                def score_fn(cand_a):
-                    M = cand_a.shape[0]
-                    h_c = mx.broadcast_to(h0, (M, h0.shape[-1]))
-                    e_c = mx.broadcast_to(e0, (M, e0.shape[-1]))
-                    preds = []
-                    for s_i in range(int(cand_a.shape[1])):
-                        inp = mx.concatenate([e_c, model.act_proj(cand_a[:, s_i])], axis=-1)[:, None, :]
-                        h_c = model.gru(inp, hidden=h_c)[:, 0, :]
-                        e_c = model.pred_head(h_c)
-                        e_c = e_c / mx.sqrt(mx.sum(e_c * e_c, axis=-1, keepdims=True) + 1e-8)
-                        preds.append(e_c)
-                    er = mx.stack(preds, axis=1)
-                    cos = mx.sum(er * e_goal[None, None, :], axis=-1)
-                    sc = 0.25 * mx.mean(cos, axis=-1) + 0.75 * cos[:, -1]
-                    mx.eval(sc)
-                    return sc
+                    def score_fn(cand_a):
+                        M = cand_a.shape[0]
+                        h_c = mx.broadcast_to(h0, (M, h0.shape[-1]))
+                        e_c = mx.broadcast_to(e0, (M, e0.shape[-1]))
+                        preds = []
+                        for s_i in range(int(cand_a.shape[1])):
+                            inp = mx.concatenate([e_c, model.act_proj(cand_a[:, s_i])], axis=-1)[:, None, :]
+                            h_c = model.gru(inp, hidden=h_c)[:, 0, :]
+                            e_c = model.pred_head(h_c)
+                            e_c = e_c / mx.sqrt(mx.sum(e_c * e_c, axis=-1, keepdims=True) + 1e-8)
+                            preds.append(e_c)
+                        er = mx.stack(preds, axis=1)
+                        cos = mx.sum(er * e_goal[None, None, :], axis=-1)
+                        sc = 0.25 * mx.mean(cos, axis=-1) + 0.75 * cos[:, -1]
+                        mx.eval(sc)
+                        return sc
 
-            elif arm_type == "fiber":
-                def score_fn(cand_a):
-                    M = cand_a.shape[0]
-                    b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
-                    z0 = mx.broadcast_to(z_cur, (M, z_cur.shape[-1]))
-                    br, _, er = model.imagine_k_steps(b0, z0, cand_a)
-                    s_sph = mx.log(mx.maximum(mx.sum(br * r_goal[None, None, :], axis=-1), 1e-12))
-                    s_fib = model._fixed_kappa * mx.sum(er * e_goal[None, :, :], axis=-1)
-                    tot = 0.5 * s_sph + 0.5 * s_fib
-                    sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
-                    mx.eval(sc)
-                    return sc
+                elif arm_type == "fiber":
+                    def score_fn(cand_a):
+                        M = cand_a.shape[0]
+                        b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
+                        z0 = mx.broadcast_to(z_cur, (M, z_cur.shape[-1]))
+                        br, _, er = model.imagine_k_steps(b0, z0, cand_a)
+                        s_sph = mx.log(mx.maximum(mx.sum(br * r_goal[None, None, :], axis=-1), 1e-12))
+                        s_fib = model._fixed_kappa * mx.sum(er * e_goal[None, :, :], axis=-1)
+                        tot = 0.5 * s_sph + 0.5 * s_fib
+                        sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
+                        mx.eval(sc)
+                        return sc
 
-            else:  # bundle
-                def score_fn(cand_a):
-                    M = cand_a.shape[0]
-                    b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
-                    Z0 = mx.broadcast_to(Z_cur, (M,) + Z_cur.shape[1:])
-                    br, _, er = model.imagine_k_steps(b0, Z0, cand_a, fast_basis=fast_basis)
-                    s_fib = model._fixed_kappa * mx.sum(er * e_goal[None, :, :], axis=-1)
-                    if use_global_bellman and V_global is not None:
-                        # Log-Bellman shortest-path potential: log(gamma^d) = -d * log(1/gamma) gives
-                        # uniform steep gradient even 15+ steps away around the central pillar!
-                        v_val = mx.sum(br * V_global[None, None, :], axis=-1)  # (M, H) in [0, 1]
-                        tot = 3.0 * mx.log(mx.maximum(v_val, 1e-6)) + 0.05 * s_fib
-                    else:
+                else:  # bundle (Frozen/CEM ablation)
+                    def score_fn(cand_a):
+                        M = cand_a.shape[0]
+                        b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
+                        Z0 = mx.broadcast_to(Z_cur, (M,) + Z_cur.shape[1:])
+                        br, _, er = model.imagine_k_steps(b0, Z0, cand_a, fast_basis=fast_basis)
+                        s_fib = model._fixed_kappa * mx.sum(er * e_goal[None, :, :], axis=-1)
                         s_sph = mx.log(mx.maximum(mx.sum(br * r_goal[None, None, :], axis=-1), 1e-12))
                         tot = 0.5 * s_sph + 0.5 * s_fib
-                    sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
-                    mx.eval(sc)
-                    return sc
+                        sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
+                        mx.eval(sc)
+                        return sc
 
-            act_seq = _cem_step(score_fn, env.act_lim, horizon=5, n_samples=64, n_elites=12, n_iters=3, rng=rng)
-            for k_ex in range(min(2, max_steps - step)):
+                act_seq = _cem_step(score_fn, env.act_lim, horizon=5, n_samples=64, n_elites=12, n_iters=3, rng=rng)
+                n_exec = min(2, max_steps - step)
+
+            for k_ex in range(n_exec):
                 act = act_seq[k_ex]
                 pos = env.step_pos(pos, act, block_top_door=block_top_door)
                 nxt_img = env.render_frame(
@@ -427,6 +431,7 @@ def _eval_cross_room_and_adaptation(
                 hist_acts.append(act)
                 step += 1
 
+                did_adapt = False
                 if arm_type == "fiber":
                     a_mx = mx.array(act[None, None, :])
                     e_n, y_n = model.encode_both(mx.array(nxt_img[None, None]))
@@ -459,9 +464,6 @@ def _eval_cross_room_and_adaptation(
                     c_t = mx.sum(un, axis=-1)
                     log_ev = float((mt[0, 0] + mx.log(mx.maximum(c_t[0], 1e-12))).item())
                     surp = -log_ev
-                    # Scale-invariant transition surprise: -log(sum_s b_p(s) * r(s) / max_s' r(s')) >= 0.
-                    # Cancels marginal landmark rarity mt so rare doorway jambs ALWAYS trigger when
-                    # b_p predicts the wrong side of a bricked door, while aliased interiors stay ~0!
                     surp_trans = float((-mx.log(mx.maximum(c_t[0], 1e-12))).item())
                     b_obs = rt / mx.maximum(mx.sum(rt, axis=-1, keepdims=True), 1e-12)
                     b_cur = un / mx.maximum(c_t[:, None], 1e-12)
@@ -478,24 +480,30 @@ def _eval_cross_room_and_adaptation(
                     Z_cur = (1.0 - g) * Z_p + g * mx.broadcast_to(y_n[:, 0, None, :], (1, S, f))
                     mx.eval(b_cur, Z_cur)
 
-                    # 1-Shot Fisher-Rao Fast-Weight Adaptation on Transition Surprise! (Gap #4)
-                    # surp_trans > 1.5 means predicted belief agrees with <22% of peak observed likelihood.
-                    did_adapt = False
+                    # Stall-aware Bayesian surprise: catches self-loop bricked-doorway bumps!
+                    stayed = int(mx.argmax(b_cur[0]).item()) == int(mx.argmax(b_prev[0]).item())
+                    unfulfilled = float(mx.sum(b_p[0] * (1.0 - b_obs[0])).item())
+                    stall_cnt = (stall_cnt + 1) if (stayed and unfulfilled > 0.05) else 0
+                    surp_eff = max(surp_trans, 2.0 if stall_cnt >= 2 else 0.0)
+
+                    # 1-Shot Closed-Form Fisher-Rao Weight-Space Surgery on Surprise! (Gap #4)
                     if use_fast_adapt and fast_basis is not None:
                         fast_basis, did_adapt = model.adapt_on_surprise(
-                            fast_basis, b_prev, a_mx[:, 0], b_obs, surp_trans,
-                            surprise_thresh=1.5, adapt_lr=0.75, b_pred=b_p, n_steps=2,
+                            fast_basis, b_prev, a_mx[:, 0], b_obs, surp_eff,
+                            surprise_thresh=1.8, adapt_lr=0.80, b_pred=b_p,
                         )
                         if did_adapt:
                             adapt_events += 1
+                            stall_cnt = 0
                             if use_global_bellman:
-                                V_global = model.compute_global_goal_value(r_goal, fast_basis=fast_basis)
+                                V_global = model.compute_global_goal_value(
+                                    r_goal, fast_basis=fast_basis, act_lim=env.act_lim,
+                                )
 
                 if float(np.linalg.norm(pos - goal_pos)) < 0.55:
                     reached = True
                     break
                 if arm_type == "bundle" and did_adapt:
-                    # Immediately replan with the newly adapted sphere graph & Bellman value!
                     break
             if reached:
                 break

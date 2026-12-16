@@ -724,10 +724,12 @@ def test_adaptive_bundle_parallel_transport_adapt_and_bellman():
     bp_chain = mx.array(2.0 * np.sqrt(P_chain))
     r_goal = mx.array(np.eye(S, dtype=np.float32)[3])
     V = m.compute_global_goal_value(r_goal, fast_basis=bp_chain, gamma=0.90, n_iters=10)
+    a_bell = m.plan_bellman_action(mx.array(np.eye(S, dtype=np.float32)[0:1]), V, fast_basis=bp_chain)
     mx.eval(V)
     v_np = np.asarray(V)
     assert v_np[3] > v_np[2] > v_np[1] > v_np[0] > 0.5, f"Bellman chain values invalid: {v_np[:4]}"
-    print("[PASS] AdaptiveBundleSBJEPA (multimodal parallel transport, streaming log_Z, 1-shot Fisher-Rao adapt, Bellman)")
+    assert a_bell.shape == (2,) and np.all(np.isfinite(a_bell)), f"Invalid Bellman action: {a_bell}"
+    print("[PASS] AdaptiveBundleSBJEPA (multimodal parallel transport, streaming log_Z, closed-form Fisher-Rao surgery, Bellman Q)")
 
 
 def test_parallel_hmm_scan_and_factored_adaptive_bundle():

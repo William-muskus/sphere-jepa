@@ -379,7 +379,7 @@ def _run_nav_episode(
         r_g_each = mx.exp(lr_g - mx.max(lr_g, axis=-1, keepdims=True))
         r_goal = mx.mean(r_g_each, axis=0)  # Union of 4 Exit Portal bay views on S!
         V_global = (
-            model.compute_global_goal_value(r_goal, fast_basis=fast_basis, gamma=0.94, n_iters=35, act_lim=env.act_lim)
+            model.compute_global_goal_value(r_goal, fast_basis=fast_basis, gamma=0.96, n_iters=60, act_lim=env.act_lim)
             if use_global_bellman
             else None
         )
@@ -411,74 +411,79 @@ def _run_nav_episode(
     adapt_events = 0
     reached = False
     step = 0
+    stall_cnt = 0
     while step < max_steps:
         if float(np.linalg.norm(pose[:2] - goal_pos)) < 0.85:
             reached = True
             break
 
-        if arm_type == "lewm":
-            ctx = min(len(hist_imgs), 8)
-            zh = model.encode(mx.array(np.stack(hist_imgs[-ctx:])[None]))
-            ah = mx.array(np.stack(hist_acts[-(ctx - 1) :])[None])
-            mx.eval(zh, ah)
+        if arm_type == "bundle" and use_global_bellman and V_global is not None:
+            # Exact <0.1 ms infinite-horizon optimal SE(2) Bellman Q-action on the Fisher-Rao sphere graph!
+            act_seq = np.array([
+                model.plan_bellman_action(b_cur, V_global, fast_basis=fast_basis, act_lim=env.act_lim)
+            ], dtype=np.float32)
+            n_exec = 1
+        else:
+            if arm_type == "lewm":
+                ctx = min(len(hist_imgs), 8)
+                zh = model.encode(mx.array(np.stack(hist_imgs[-ctx:])[None]))
+                ah = mx.array(np.stack(hist_acts[-(ctx - 1) :])[None])
+                mx.eval(zh, ah)
 
-            def score_fn(cand_a):
-                M = cand_a.shape[0]
-                zp = model.imagine_from_latents(
-                    mx.broadcast_to(zh, (M,) + zh.shape[1:]),
-                    mx.broadcast_to(ah, (M,) + ah.shape[1:]),
-                    cand_a,
-                )  # (M, H, D)
-                # Negative squared distance to nearest goal-bay view
-                d2 = mx.sum((zp[:, :, None, :] - z_goals[None, None, :, :]) ** 2, axis=-1)  # (M, H, 4)
-                best_neg = -mx.min(d2, axis=-1)
-                sc = 0.25 * mx.mean(best_neg, axis=-1) + 0.75 * best_neg[:, -1]
-                mx.eval(sc)
-                return sc
+                def score_fn(cand_a):
+                    M = cand_a.shape[0]
+                    zp = model.imagine_from_latents(
+                        mx.broadcast_to(zh, (M,) + zh.shape[1:]),
+                        mx.broadcast_to(ah, (M,) + ah.shape[1:]),
+                        cand_a,
+                    )  # (M, H, D)
+                    d2 = mx.sum((zp[:, :, None, :] - z_goals[None, None, :, :]) ** 2, axis=-1)  # (M, H, 4)
+                    best_neg = -mx.min(d2, axis=-1)
+                    sc = 0.25 * mx.mean(best_neg, axis=-1) + 0.75 * best_neg[:, -1]
+                    mx.eval(sc)
+                    return sc
 
-        elif arm_type == "gru":
-            ctx = min(len(hist_imgs), 8)
-            eh = model.encode(mx.array(np.stack(hist_imgs[-ctx:])[None]))
-            ha = mx.array(np.stack(hist_acts[-(ctx - 1) :])[None])
-            h0 = model.gru(mx.concatenate([eh[:, :-1], model.act_proj(ha)], axis=-1))[:, -1]
-            e0 = eh[:, -1]
-            mx.eval(h0, e0)
+            elif arm_type == "gru":
+                ctx = min(len(hist_imgs), 8)
+                eh = model.encode(mx.array(np.stack(hist_imgs[-ctx:])[None]))
+                ha = mx.array(np.stack(hist_acts[-(ctx - 1) :])[None])
+                h0 = model.gru(mx.concatenate([eh[:, :-1], model.act_proj(ha)], axis=-1))[:, -1]
+                e0 = eh[:, -1]
+                mx.eval(h0, e0)
 
-            def score_fn(cand_a):
-                M = cand_a.shape[0]
-                hc = mx.broadcast_to(h0, (M, h0.shape[-1]))
-                ec = mx.broadcast_to(e0, (M, e0.shape[-1]))
-                preds = []
-                for si in range(int(cand_a.shape[1])):
-                    hc = model.gru(mx.concatenate([ec, model.act_proj(cand_a[:, si])], axis=-1)[:, None, :], hidden=hc)[:, 0, :]
-                    ec = model.pred_head(hc)
-                    ec = ec / mx.sqrt(mx.sum(ec * ec, axis=-1, keepdims=True) + 1e-8)
-                    preds.append(ec)
-                er = mx.stack(preds, axis=1)  # (M, H, d)
-                cos = mx.max(mx.matmul(er, e_goals.T), axis=-1)
-                sc = 0.25 * mx.mean(cos, axis=-1) + 0.75 * cos[:, -1]
-                mx.eval(sc)
-                return sc
+                def score_fn(cand_a):
+                    M = cand_a.shape[0]
+                    hc = mx.broadcast_to(h0, (M, h0.shape[-1]))
+                    ec = mx.broadcast_to(e0, (M, e0.shape[-1]))
+                    preds = []
+                    for si in range(int(cand_a.shape[1])):
+                        hc = model.gru(mx.concatenate([ec, model.act_proj(cand_a[:, si])], axis=-1)[:, None, :], hidden=hc)[:, 0, :]
+                        ec = model.pred_head(hc)
+                        ec = ec / mx.sqrt(mx.sum(ec * ec, axis=-1, keepdims=True) + 1e-8)
+                        preds.append(ec)
+                    er = mx.stack(preds, axis=1)  # (M, H, d)
+                    cos = mx.max(mx.matmul(er, e_goals.T), axis=-1)
+                    sc = 0.25 * mx.mean(cos, axis=-1) + 0.75 * cos[:, -1]
+                    mx.eval(sc)
+                    return sc
 
-        else:  # bundle
-            def score_fn(cand_a):
-                M = cand_a.shape[0]
-                b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
-                Z0 = mx.broadcast_to(Z_cur, (M,) + Z_cur.shape[1:])
-                br, _, er = model.imagine_k_steps(b0, Z0, cand_a, fast_basis=fast_basis)
-                s_fib = model._fixed_kappa * mx.max(mx.matmul(er, e_goals.T), axis=-1)
-                if use_global_bellman and V_global is not None:
-                    v_val = mx.sum(br * V_global[None, None, :], axis=-1)
-                    tot = 3.5 * mx.log(mx.maximum(v_val, 1e-6)) + 0.04 * s_fib
-                else:
+            else:  # bundle (Frozen/CEM ablation)
+                def score_fn(cand_a):
+                    M = cand_a.shape[0]
+                    b0 = mx.broadcast_to(b_cur, (M, b_cur.shape[-1]))
+                    Z0 = mx.broadcast_to(Z_cur, (M,) + Z_cur.shape[1:])
+                    br, _, er = model.imagine_k_steps(b0, Z0, cand_a, fast_basis=fast_basis)
+                    s_fib = model._fixed_kappa * mx.max(mx.matmul(er, e_goals.T), axis=-1)
                     s_sph = mx.log(mx.maximum(mx.sum(br * r_goal[None, None, :], axis=-1), 1e-12))
                     tot = 0.5 * s_sph + 0.5 * s_fib
-                sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
-                mx.eval(sc)
-                return sc
+                    sc = 0.25 * mx.mean(tot, axis=-1) + 0.75 * tot[:, -1]
+                    mx.eval(sc)
+                    return sc
 
-        act_seq = _cem_step_3d(score_fn, env.act_lim, horizon=5, n_samples=32, n_elites=8, n_iters=3, rng=rng)
-        for k_ex in range(min(3, max_steps - step)):
+            act_seq = _cem_step_3d(score_fn, env.act_lim, horizon=5, n_samples=32, n_elites=8, n_iters=3, rng=rng)
+            n_exec = min(3, max_steps - step)
+
+        for k_ex in range(n_exec):
             act = act_seq[k_ex]
             pose = env.step_pose(pose, act, slam_north_door=slam_north_door)
             imp_p, imp_v = env.step_imp(imp_p, imp_v, rng, slam_north_door=slam_north_door)
@@ -521,19 +526,25 @@ def _run_nav_episode(
                 Z_cur = (1.0 - g) * Z_p + g * mx.broadcast_to(y_n[:, 0, None, :], (1, S, f))
                 mx.eval(b_cur, Z_cur)
 
+                stayed = int(mx.argmax(b_cur[0]).item()) == int(mx.argmax(b_prev[0]).item())
+                unfulfilled = float(mx.sum(b_p[0] * (1.0 - b_obs[0])).item())
+                stall_cnt = (stall_cnt + 1) if (stayed and unfulfilled > 0.05) else 0
+                surp_eff = max(surp_trans, 2.0 if stall_cnt >= 2 else 0.0)
+
                 if use_fast_adapt and fast_basis is not None:
                     src_node = int(mx.argmax(b_prev[0]).item())
                     ref_node = int(mx.argmax(b_p[0]).item())
                     fast_basis, did_adapt = model.adapt_on_surprise(
-                        fast_basis, b_prev, a_mx[:, 0], b_obs, surp_trans,
-                        surprise_thresh=1.5, adapt_lr=0.75, b_pred=b_p, n_steps=2,
+                        fast_basis, b_prev, a_mx[:, 0], b_obs, surp_eff,
+                        surprise_thresh=1.8, adapt_lr=0.80, b_pred=b_p,
                     )
                     if did_adapt:
                         adapt_events += 1
+                        stall_cnt = 0
                         cut_edge = [src_node, ref_node]
                         if use_global_bellman:
                             V_global = model.compute_global_goal_value(
-                                r_goal, fast_basis=fast_basis, gamma=0.94, n_iters=35, act_lim=env.act_lim,
+                                r_goal, fast_basis=fast_basis, gamma=0.96, n_iters=60, act_lim=env.act_lim,
                             )
 
             if record:
