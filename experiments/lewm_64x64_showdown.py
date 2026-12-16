@@ -1231,23 +1231,25 @@ def run_fiber(
 
     def loss_fn(m, bi, ba, r_steps, cur_ent_w):
         pred_loss, ent_usage, _ = m.forward_filter(
-            bi, ba, rollout_steps=r_steps, align_weight=align_w, idm_weight=idm_w, ac_weight=ac_w,
+            bi, ba, rollout_steps=r_steps, align_weight=align_w,
+            idm_weight=idm_w, ac_weight=ac_w, passive_enc_scale=0.15,
         )
-        return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage)
+        return pred_loss + cur_ent_w * ent_usage, (pred_loss, ent_usage, m._last_sphere_pmi)
 
     val_and_grad = nn.value_and_grad(model, loss_fn)
     t0 = time.perf_counter()
-    ema_pmi = 0.0
+    ema_sph_pmi = 0.0
     for step in range(1, steps + 1):
         bi, ba = _sample_chunks(tr, batch_size, chunk_len, rng)
         cur_roll = 0 if step <= warm_roll else rollout_steps
-        if (not use_sphere) or step <= warm_ent or ((not causal_enc) and ema_pmi < 1.5):
+        # ALWAYS gate entropic consolidation on TRUE sphere PMI >= 1.5 bits (prevents 1-state collapse on Push-T!).
+        if (not use_sphere) or step <= warm_ent or ema_sph_pmi < 1.5:
             cur_ent_w = 0.0
         else:
             frac = min(1.0, float(step - warm_ent) / max(float(steps - warm_ent) * 0.5, 1.0))
             cur_ent_w = ent_target * frac
 
-        (_, (pred_loss, ent_u)), grads = val_and_grad(model, bi, ba, cur_roll, cur_ent_w)
+        (_, (pred_loss, ent_u, sph_pmi)), grads = val_and_grad(model, bi, ba, cur_roll, cur_ent_w)
 
         g_trans = {"basis_param": grads["basis_param"]}
         g_enc = {k: v for k, v in grads.items() if k != "basis_param"}
@@ -1260,11 +1262,12 @@ def run_fiber(
         if use_sphere:
             model.update(p_trans)
             model.project_params()
-        mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u)
-        pmi_bits = -float(pred_loss.item()) / math.log(2.0)
-        ema_pmi = 0.9 * ema_pmi + 0.1 * pmi_bits if step > 1 else pmi_bits
+        mx.eval(model.parameters(), opt_enc.state, opt_trans.state, pred_loss, ent_u, sph_pmi)
+        sph_bits = float(sph_pmi.item())
+        ema_sph_pmi = 0.9 * ema_sph_pmi + 0.1 * sph_bits if step > 1 else sph_bits
         if step % max(steps // 4, 1) == 0 or step == steps:
-            tag = f"loss={float(pred_loss.item()):.3f}" if causal_enc else f"pmi={pmi_bits:.3f} bits"
+            pmi_bits = -float(pred_loss.item()) / math.log(2.0)
+            tag = f"loss={float(pred_loss.item()):.3f} sph_pmi={sph_bits:.2f}" if causal_enc else f"pmi={pmi_bits:.3f} bits"
             print(
                 f"    step {step:4d}/{steps}: {tag} H={float(ent_u.item()):.2f} "
                 f"(roll={cur_roll}, ent_w={cur_ent_w:.3f}, {time.perf_counter()-t0:.1f}s)"

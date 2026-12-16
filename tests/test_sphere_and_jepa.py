@@ -698,14 +698,18 @@ def test_adaptive_bundle_parallel_transport_adapt_and_bellman():
     # 4. 1-Shot Fisher-Rao Fast-Weight Adaptation: boosts observed transition with ZERO forgetting on unvisited states!
     bp_init = m.basis_param * 1.0
     b_prev = mx.array(np.eye(S, dtype=np.float32)[0:1])   # visited state 0 ONLY
-    b_obs_new = mx.array(np.eye(S, dtype=np.float32)[3:4])  # unexpected transition 0 -> 3!
+    b_pred_ref = mx.array(np.eye(S, dtype=np.float32)[0:1])  # predicted staying at 0 (refuted!)
+    b_obs_new = mx.array(np.eye(S, dtype=np.float32)[3:4])   # unexpected transition 0 -> 3!
     a_test = mx.array([[0.25, 0.0]], dtype=mx.float32)
     T_before = m.action_transitions(a_test, fast_basis=bp_init)[0]
-    bp_new, did_ad = m.adapt_on_surprise(bp_init, b_prev, a_test, b_obs_new, surprise_val=3.5, surprise_thresh=1.2)
+    bp_new, did_ad = m.adapt_on_surprise(
+        bp_init, b_prev, a_test, b_obs_new, surprise_val=3.5, surprise_thresh=1.2, b_pred=b_pred_ref, n_steps=3,
+    )
     T_after = m.action_transitions(a_test, fast_basis=bp_new)[0]
     mx.eval(T_before, T_after, bp_new)
     assert did_ad
     assert float(T_after[0, 3].item()) > float(T_before[0, 3].item()) + 0.05, "1-shot Fisher-Rao adapt failed to boost 0->3"
+    assert float(T_after[0, 0].item()) < float(T_before[0, 0].item()), "Refuted-edge suppression failed to reduce 0->0"
     # Unvisited state rows (1..S-1) must be 100% untouched (zero catastrophic forgetting!).
     diff_unvisited = float(mx.max(mx.abs(T_after[1:] - T_before[1:])).item())
     assert diff_unvisited < 1e-6, f"Catastrophic forgetting on unvisited rows: max diff={diff_unvisited}"
@@ -849,9 +853,10 @@ def test_causal_decoupled_encoder_and_zero_align_leak():
         loss_v, grads_v = nn.value_and_grad(
             mod, lambda m: m.forward_filter(imgs, acts, rollout_steps=2, align_weight=0.2, idm_weight=1.0, ac_weight=1.0)[0]
         )(mod)
-        mx.eval(lc, loss_v, grads_v)
+        mx.eval(lc, loss_v, grads_v, mod._last_sphere_pmi)
         assert abs(float(lc.item())) < 2.5e-3, f"{name} AC-CMI collapse loss={float(lc.item())}"
         assert math.isfinite(float(loss_v.item()))
+        assert math.isfinite(float(mod._last_sphere_pmi.item())), f"{name} non-finite _last_sphere_pmi"
         assert float(mx.sum(mx.abs(grads_v["enc"]["conv1"]["weight"])).item()) > 0.0, f"{name} zero enc grad"
         assert float(mx.sum(mx.abs(grads_v["obs_fc2"]["weight"])).item()) > 0.0, f"{name} zero obs_fc grad"
         assert float(mx.sum(mx.abs(grads_v["basis_param"])).item()) > 0.0, f"{name} zero sphere grad"

@@ -257,12 +257,17 @@ class AdaptiveBundleSBJEPA(nn.Module):
         align_weight=0.20,
         idm_weight=0.0,
         ac_weight=0.0,
+        passive_enc_scale=0.15,
         fast_basis=None,
     ):
         """Joint Fisher-Rao sphere + Parallel-Transport Tangent Bundle filter (+ g=0 rollout)."""
         if self.causal_enc:
             e_raw = _l2_normalize(self.enc(img_chunks))
-            e_chunks = mx.stop_gradient(e_raw) if (idm_weight > 0.0 or ac_weight > 0.0) else e_raw
+            if idm_weight > 0.0 or ac_weight > 0.0:
+                a_p = float(passive_enc_scale)
+                e_chunks = a_p * e_raw + (1.0 - a_p) * mx.stop_gradient(e_raw)
+            else:
+                e_chunks = e_raw
             y_chunks = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e_chunks))))
         else:
             e_raw, y_chunks = self.encode_both(img_chunks)
@@ -344,6 +349,7 @@ class AdaptiveBundleSBJEPA(nn.Module):
                 Z_list.append(Z)
 
         sphere_loss = sphere_neg_pmi / max(L - 1, 1)
+        self._last_sphere_pmi = -mx.stop_gradient(sphere_loss) / math.log(2.0)
 
         # Joint bundle InfoNCE prediction loss (provably 0.0 on collapsed encoder!).
         e_hat = mx.stack(e_hat_list, axis=1)  # (B, L-1, d)
@@ -444,55 +450,58 @@ class AdaptiveBundleSBJEPA(nn.Module):
         b_obs_next,
         surprise_val,
         surprise_thresh=1.2,
-        adapt_lr=0.85,
+        adapt_lr=0.75,
+        b_pred=None,
+        n_steps=2,
     ):
         """1-shot local Riemannian fast-weight update on the radius-2 Fisher-Rao sphere!
 
-        Triggered ONLY when Bayesian surprise -log c_t > surprise_thresh (e.g. a doorway
-        is suddenly bricked shut or an obstacle appears mid-episode):
+        Triggered ONLY when Bayesian transition surprise > surprise_thresh AND the agent
+        is localized (max(b_prev) >= 0.15) — distinguishing true world-model violations
+        (e.g. a newly bricked doorway) from cold-start localization surprise:
           - Computes the exact tangent-space gradient of -log(b_prev @ T(a_t) @ b_obs_next)
-            with respect to `fast_basis` (weighted by active action basis alpha(a_t) and
-            visited state b_prev -> ZERO catastrophic forgetting on unvisited states!).
-          - Takes ONE Riemannian step and projects back onto ||u|| = 2.
-          - Because natural gradient == Euclidean gradient on the radius-2 sphere, a
-            brand-new blocked/rerouted transition shifts from p ~ 0 to p ~ 0.9 in 1-2 steps!
-
-        Args:
-          fast_basis:   (M, S, S) current test-time fast-weight copy of basis_param
-          b_prev:       (1, S) belief before taking act_t
-          act_t:        (1, act_dim) continuous action just taken
-          b_obs_next:   (1, S) posterior / observation belief observed after act_t
-          surprise_val: float scalar (-log c_t)
-
-        Returns:
-          (updated_fast_basis, did_adapt: bool)
+            (plus optional refutation of failed destination b_pred) with respect to `fast_basis`,
+            strictly masked to localized visited rows (b_prev > 0.10) -> ZERO forgetting!
+          - Takes `n_steps` bounded Riemannian steps and projects back onto ||u|| = 2 (<0.3 ms).
         """
         if float(surprise_val) < float(surprise_thresh):
             return fast_basis, False
 
         M, S = self.n_basis, self.n_states
         alpha = self.action_weights(act_t)  # (1, M)
-        # Target transition row distribution for visited state(s): move mass toward observed state!
         b_p = mx.stop_gradient(b_prev)       # (1, S)
+        # Do NOT overwrite the map when unlocalized (high surprise while lost = localization, not map error!).
+        if float(mx.max(b_p).item()) < 0.15:
+            return fast_basis, False
         b_n = mx.stop_gradient(b_obs_next)   # (1, S)
+        b_ref = mx.stop_gradient(b_pred) if b_pred is not None else None
+        # Strict locality mask: ONLY edit localized visited rows (b_prev > 0.10)!
+        row_mask = (b_p[0] > 0.10).astype(mx.float32)[None, :, None]  # (1, S, 1)
 
         def surp_loss(bp):
             raw = (alpha @ bp.reshape(M, S * S)).reshape(1, S, S)
             u2 = raw * raw
             T = u2 / (mx.sum(u2, axis=-1, keepdims=True) + 1e-12)
             pred = mx.matmul(b_p[:, None, :], T)[:, 0, :]  # (1, S)
-            # Negative log-likelihood of observed outcome b_n under predicted belief pred
-            return -mx.sum(b_n * mx.log(mx.maximum(pred, 1e-8)))
+            loss = -mx.sum(b_n * mx.log(mx.maximum(pred, 1e-8)))
+            if b_ref is not None:
+                # Suppress ONLY predicted states refuted by observation (b_pred > b_obs),
+                # so Bellman immediately reroutes around bricked doorways without fighting b_n!
+                b_ref_only = mx.maximum(b_ref - b_n, 0.0)
+                loss = loss + 1.5 * mx.sum(b_ref_only * pred)
+            return loss
 
-        grad_bp = mx.grad(surp_loss)(fast_basis)
-        # Normalize gradient per row for bounded, stable 1-shot Riemannian steps on ||u|| = 2
-        g_norm = mx.sqrt(mx.sum(grad_bp * grad_bp, axis=-1, keepdims=True) + 1e-8)
-        # Only step rows that actually received nonzero gradient (visited state & active basis!)
-        active_mask = (g_norm > 1e-5).astype(mx.float32)
-        step = active_mask * (grad_bp / mx.maximum(g_norm, 1.0))
-        new_bp = project_to_sphere(fast_basis - float(adapt_lr) * step, radius=2.0)
-        mx.eval(new_bp)
-        return new_bp, True
+        grad_fn = mx.grad(surp_loss)
+        cur_bp = fast_basis
+        lr_step = float(adapt_lr) / max(int(n_steps), 1) * 1.6
+        for _ in range(max(int(n_steps), 1)):
+            grad_bp = grad_fn(cur_bp) * row_mask
+            g_norm = mx.sqrt(mx.sum(grad_bp * grad_bp, axis=-1, keepdims=True) + 1e-8)
+            active_mask = (g_norm > 1e-5).astype(mx.float32)
+            step = active_mask * (grad_bp / mx.maximum(g_norm, 1.0))
+            cur_bp = project_to_sphere(cur_bp - lr_step * step, radius=2.0)
+        mx.eval(cur_bp)
+        return cur_bp, True
 
     # ======================================== Gap #6: Global Sphere-Graph Bellman Planner
 

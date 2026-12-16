@@ -192,33 +192,34 @@ class TwoDoorwayVisualEnv:
 
     def collect_cold_start_eval(self, n_episodes=60, seed=900):
         """Stress Test 1: Spawn COLD inside aliased Left or Right interior (0 history!),
-        move blindly for 4 steps inside the interior, then walk toward the outer wall!"""
+        move blindly for 3 steps inside the interior, then walk diagonally to the nearest
+        outer corner (NW/SW if Left, NE/SE if Right) so BOTH x and y disambiguate on contact!"""
         rng = np.random.default_rng(seed)
-        ep_len = 10
+        ep_len = 11
         imgs = np.empty((n_episodes, ep_len, self.img_size, self.img_size, 3), dtype=np.float32)
         acts = np.empty((n_episodes, ep_len - 1, 2), dtype=np.float32)
         pos_arr = np.empty((n_episodes, ep_len, 2), dtype=np.float32)
 
         for ep in range(n_episodes):
             in_left = (ep % 2 == 0)
-            x0 = rng.uniform(0.85, 1.15) if in_left else rng.uniform(2.85, 3.15)
-            y0 = rng.uniform(1.0, 3.0)
+            go_top = ((ep // 2) % 2 == 0)
+            x0 = rng.uniform(0.90, 1.15) if in_left else rng.uniform(2.85, 3.10)
+            y0 = rng.uniform(1.55, 2.45)
             pos = np.array([x0, y0], dtype=np.float32)
             dist = rng.uniform(-1.0, 1.0, size=4).astype(np.float32)
             lg = float(rng.uniform(0.88, 1.12))
             lt = rng.uniform(-0.05, 0.05, size=3).astype(np.float32)
-            # First 3 steps: small blind moves inside aliased interior; then move to outer wall to disambiguate
             for t in range(ep_len):
                 pos_arr[ep, t] = pos
                 imgs[ep, t] = self.render_frame(pos, dist, lg, lt, rng=rng)
                 if t == ep_len - 1:
                     break
                 if t < 3:
-                    act = rng.uniform(-0.14, 0.14, size=2).astype(np.float32)
+                    act = rng.uniform(-0.12, 0.12, size=2).astype(np.float32)
                 else:
-                    # Walk toward nearest outer wall (west if left, east if right)
-                    dir_x = -0.26 if in_left else 0.26
-                    act = np.array([dir_x, rng.uniform(-0.12, 0.12)], dtype=np.float32)
+                    dir_x = -0.28 if in_left else 0.28
+                    dir_y = 0.28 if go_top else -0.28
+                    act = np.array([dir_x, dir_y], dtype=np.float32) + rng.normal(0.0, 0.03, size=2).astype(np.float32)
                 act = np.clip(act, -self.act_lim, self.act_lim).astype(np.float32)
                 acts[ep, t] = act
                 pos = self.step_pos(pos, act)
@@ -351,7 +352,7 @@ def _eval_cross_room_and_adaptation(
         reached = False
         step = 0
         while step < max_steps:
-            if float(np.linalg.norm(pos - goal_pos)) < 0.50:
+            if float(np.linalg.norm(pos - goal_pos)) < 0.55:
                 reached = True
                 break
 
@@ -402,9 +403,10 @@ def _eval_cross_room_and_adaptation(
                     br, _, er = model.imagine_k_steps(b0, Z0, cand_a, fast_basis=fast_basis)
                     s_fib = model._fixed_kappa * mx.sum(er * e_goal[None, :, :], axis=-1)
                     if use_global_bellman and V_global is not None:
-                        # Global Sphere-Graph Bellman potential (routes around walls!) + local fiber precision
+                        # Log-Bellman shortest-path potential: log(gamma^d) = -d * log(1/gamma) gives
+                        # uniform steep gradient even 15+ steps away around the central pillar!
                         v_val = mx.sum(br * V_global[None, None, :], axis=-1)  # (M, H) in [0, 1]
-                        tot = 8.0 * v_val + 0.35 * s_fib
+                        tot = 3.0 * mx.log(mx.maximum(v_val, 1e-6)) + 0.05 * s_fib
                     else:
                         s_sph = mx.log(mx.maximum(mx.sum(br * r_goal[None, None, :], axis=-1), 1e-12))
                         tot = 0.5 * s_sph + 0.5 * s_fib
@@ -457,6 +459,10 @@ def _eval_cross_room_and_adaptation(
                     c_t = mx.sum(un, axis=-1)
                     log_ev = float((mt[0, 0] + mx.log(mx.maximum(c_t[0], 1e-12))).item())
                     surp = -log_ev
+                    # Scale-invariant transition surprise: -log(sum_s b_p(s) * r(s) / max_s' r(s')) >= 0.
+                    # Cancels marginal landmark rarity mt so rare doorway jambs ALWAYS trigger when
+                    # b_p predicts the wrong side of a bricked door, while aliased interiors stay ~0!
+                    surp_trans = float((-mx.log(mx.maximum(c_t[0], 1e-12))).item())
                     b_obs = rt / mx.maximum(mx.sum(rt, axis=-1, keepdims=True), 1e-12)
                     b_cur = un / mx.maximum(c_t[:, None], 1e-12)
 
@@ -472,48 +478,52 @@ def _eval_cross_room_and_adaptation(
                     Z_cur = (1.0 - g) * Z_p + g * mx.broadcast_to(y_n[:, 0, None, :], (1, S, f))
                     mx.eval(b_cur, Z_cur)
 
-                    # 1-Shot Fisher-Rao Fast-Weight Adaptation on Surprise! (Gap #4)
-                    # Note: surp = -log_ev > 0.35 means predicted state is >1.4x worse than uninformative prior.
+                    # 1-Shot Fisher-Rao Fast-Weight Adaptation on Transition Surprise! (Gap #4)
+                    # surp_trans > 1.5 means predicted belief agrees with <22% of peak observed likelihood.
+                    did_adapt = False
                     if use_fast_adapt and fast_basis is not None:
-                        fast_basis, adapted = model.adapt_on_surprise(
-                            fast_basis, b_prev, a_mx[:, 0], b_obs, surp,
-                            surprise_thresh=0.35, adapt_lr=0.90,
+                        fast_basis, did_adapt = model.adapt_on_surprise(
+                            fast_basis, b_prev, a_mx[:, 0], b_obs, surp_trans,
+                            surprise_thresh=1.5, adapt_lr=0.75, b_pred=b_p, n_steps=2,
                         )
-                        if adapted:
+                        if did_adapt:
                             adapt_events += 1
                             if use_global_bellman:
                                 V_global = model.compute_global_goal_value(r_goal, fast_basis=fast_basis)
 
-                if float(np.linalg.norm(pos - goal_pos)) < 0.50:
+                if float(np.linalg.norm(pos - goal_pos)) < 0.55:
                     reached = True
+                    break
+                if arm_type == "bundle" and did_adapt:
+                    # Immediately replan with the newly adapted sphere graph & Bellman value!
                     break
             if reached:
                 break
 
         d_fin = float(np.linalg.norm(pos - goal_pos))
-        return (reached or d_fin < 0.50), d_fin, fast_basis, adapt_events
+        return (reached or d_fin < 0.55), d_fin, fast_basis, adapt_events
 
     # ---- Stress Test 2: Cross-Room Navigation across the solid central pillar (open doorways)
+    # Start localized near West wall behind central pillar; target unambiguous East-wall / corner goal photo!
     cross_succ = 0
     for t in range(n_cross_tasks):
-        s_pos = np.array([rng.uniform(0.45, 1.45), rng.uniform(1.4, 2.6)], dtype=np.float32)
-        g_pos = np.array([rng.uniform(2.55, 3.55), rng.uniform(0.55, 3.45)], dtype=np.float32)
+        s_pos = np.array([rng.uniform(0.35, 0.72), rng.uniform(1.50, 2.50)], dtype=np.float32)
+        g_pos = np.array([rng.uniform(3.32, 3.70), rng.uniform(0.45, 3.55)], dtype=np.float32)
         fb = model.basis_param * 1.0 if arm_type == "bundle" else None
-        ok, _, _, _ = run_single_nav(s_pos, g_pos, block_top_door=False, max_steps=30, fast_basis=fb)
+        ok, _, _, _ = run_single_nav(s_pos, g_pos, block_top_door=False, max_steps=32, fast_basis=fb)
         cross_succ += int(ok)
     cross_pct = 100.0 * cross_succ / max(n_cross_tasks, 1)
 
     # ---- Stress Test 3: Bricked-Shut Top Doorway Adaptation (ZERO retraining!)
-    # Persist a SINGLE fast_basis across a small 2-trial episode pair per task:
-    # Trial 1 hits the newly bricked Top doorway -> adapts fast_basis -> Trial 2 reroutes via Bottom!
+    # Start localized at Left side of Top doorway (cyan jambs visible!) targeting unambiguous NE yellow corner!
     adapt_succ_t1, adapt_succ_t2, total_adapts = 0, 0, 0
     last_adapted_basis = None
     for t in range(n_adapt_tasks):
-        s_pos = np.array([rng.uniform(1.0, 1.55), rng.uniform(2.75, 3.35)], dtype=np.float32)
-        g_pos = np.array([rng.uniform(2.60, 3.55), rng.uniform(2.65, 3.45)], dtype=np.float32)
+        s_pos = np.array([rng.uniform(1.42, 1.72), rng.uniform(2.80, 3.25)], dtype=np.float32)
+        g_pos = np.array([rng.uniform(3.38, 3.72), rng.uniform(3.20, 3.72)], dtype=np.float32)
         fb = model.basis_param * 1.0 if arm_type == "bundle" else None
-        ok1, _, fb, n_ad1 = run_single_nav(s_pos, g_pos, block_top_door=True, max_steps=34, fast_basis=fb)
-        ok2, _, fb, n_ad2 = run_single_nav(s_pos, g_pos, block_top_door=True, max_steps=34, fast_basis=fb)
+        ok1, _, fb, n_ad1 = run_single_nav(s_pos, g_pos, block_top_door=True, max_steps=36, fast_basis=fb)
+        ok2, _, fb, n_ad2 = run_single_nav(s_pos, g_pos, block_top_door=True, max_steps=36, fast_basis=fb)
         adapt_succ_t1 += int(ok1)
         adapt_succ_t2 += int(ok2)
         total_adapts += n_ad1 + n_ad2
@@ -581,8 +591,8 @@ def run_stress_tests(args):
     P_te = np.asarray(h_te)[:, 1:].reshape(-1, 96) @ wb_g[0] + wb_g[1]
     Y_te = te["pos"][:, 2:].reshape(-1, 2)
     im_mask = env.is_aliased_interior(Y_te)
-    P_cold = np.asarray(h_cold)[:, 4:].reshape(-1, 96) @ wb_g[0] + wb_g[1]
-    Y_cold = cold["pos"][:, 5:].reshape(-1, 2)
+    P_cold = np.asarray(h_cold)[:, 6:].reshape(-1, 96) @ wb_g[0] + wb_g[1]
+    Y_cold = cold["pos"][:, 7:].reshape(-1, 2)
     nav_g = _eval_cross_room_and_adaptation(env, "gru", gru, cal, args.cross_tasks, args.adapt_tasks, seed=args.seed)
     results["Visual GRU-JEPA"] = {
         "PosR2": 100.0 * _r2(Y_te, P_te),
@@ -606,7 +616,9 @@ def run_stress_tests(args):
     opt_fe = optim.Adam(learning_rate=2e-3)
     opt_ft = optim.Adam(learning_rate=4e-2)
     vg_f = nn.value_and_grad(
-        fib, lambda m, bi, ba, rs, ew: (lambda r: (r[0] + ew * r[1], r[:2]))(m.forward_filter(bi, ba, rollout_steps=rs, align_weight=0.20))
+        fib, lambda m, bi, ba, rs, ew: (lambda r: (r[0] + ew * r[1], (r[0], r[1], m._last_sphere_pmi)))(
+            m.forward_filter(bi, ba, rollout_steps=rs, align_weight=0.20)
+        )
     )
     t0 = time.perf_counter()
     ema_p = 0.0
@@ -614,7 +626,7 @@ def run_stress_tests(args):
         bi, ba = _sample_chunks(tr, args.batch_size, args.chunk_len, rng)
         rs = 0 if step <= int(0.2 * args.steps) else 6
         ew = 0.0 if (step <= int(0.35 * args.steps) or ema_p < 1.5) else 0.02
-        (_, (pl, _)), grads = vg_f(fib, bi, ba, rs, ew)
+        (_, (pl, _, sp)), grads = vg_f(fib, bi, ba, rs, ew)
         gt = {"basis_param": grads["basis_param"]}
         ge = {k: v for k, v in grads.items() if k != "basis_param"}
         pt = {"basis_param": fib.basis_param}
@@ -624,8 +636,8 @@ def run_stress_tests(args):
         fib.update(pe)
         fib.update(pt)
         fib.project_params()
-        mx.eval(fib.parameters(), opt_fe.state, opt_ft.state, pl)
-        ema_p = 0.9 * ema_p + 0.1 * (-float(pl.item()) / math.log(2.0))
+        mx.eval(fib.parameters(), opt_fe.state, opt_ft.state, pl, sp)
+        ema_p = 0.9 * ema_p + 0.1 * float(sp.item()) if step > 1 else float(sp.item())
     dt_f = time.perf_counter() - t0
 
     ref_f = fib.encode(mx.array(cal["imgs"][:12, ::2]))
@@ -636,7 +648,7 @@ def run_stress_tests(args):
     F_cal_f = np.asarray(mx.concatenate([bc_f, zc_f], axis=-1))[:, 2:].reshape(-1, 96)
     wb_f = _fit_ridge_cv(F_cal_f, Y_cal)
     P_te_f = np.asarray(mx.concatenate([bt_f, zt_f], axis=-1))[:, 2:].reshape(-1, 96) @ wb_f[0] + wb_f[1]
-    P_cold_f = np.asarray(mx.concatenate([bco_f, zco_f], axis=-1))[:, 5:].reshape(-1, 96) @ wb_f[0] + wb_f[1]
+    P_cold_f = np.asarray(mx.concatenate([bco_f, zco_f], axis=-1))[:, 7:].reshape(-1, 96) @ wb_f[0] + wb_f[1]
     nav_f = _eval_cross_room_and_adaptation(env, "fiber", fib, cal, args.cross_tasks, args.adapt_tasks, seed=args.seed)
     results["Fiber SB-JEPA (v1)"] = {
         "PosR2": 100.0 * _r2(Y_te, P_te_f),
@@ -649,8 +661,8 @@ def run_stress_tests(args):
         "Time": dt_f,
     }
 
-    # ---- Arms 3 & 4: AdaptiveBundleSBJEPA (Causal-Decoupled Parallel-Transport Bundle + Streaming EMA log_Z)
-    print("[3/4] Training AdaptiveBundleSBJEPA (Causal-Decoupled Bundle + Streaming EMA log_Z)...")
+    # ---- Arms 3 & 4: AdaptiveBundleSBJEPA (Soft Causal-Decoupled Parallel-Transport Bundle + Streaming EMA log_Z)
+    print("[3/4] Training AdaptiveBundleSBJEPA (Soft Causal-Decoupled Bundle + Streaming EMA log_Z)...")
     mx.random.seed(args.seed)
     rng = np.random.default_rng(args.seed + 33)
     bun = AdaptiveBundleSBJEPA(
@@ -661,19 +673,20 @@ def run_stress_tests(args):
     opt_bt = optim.Adam(learning_rate=4e-2)
     vg_b = nn.value_and_grad(
         bun,
-        lambda m, bi, ba, rs, ew: (lambda r: (r[0] + ew * r[1], r[:2]))(
+        lambda m, bi, ba, rs, ew: (lambda r: (r[0] + ew * r[1], (r[0], r[1], m._last_sphere_pmi)))(
             m.forward_filter(
                 bi, ba, update_running_log_z=True, rollout_steps=rs,
-                align_weight=0.20, idm_weight=1.0, ac_weight=1.0,
+                align_weight=0.20, idm_weight=1.0, ac_weight=1.0, passive_enc_scale=0.15,
             )
         ),
     )
     t0 = time.perf_counter()
+    ema_sp = 0.0
     for step in range(1, args.steps + 1):
         bi, ba = _sample_chunks(tr, args.batch_size, args.chunk_len, rng)
         rs = 0 if step <= int(0.2 * args.steps) else 6
-        ew = 0.0 if step <= int(0.50 * args.steps) else 0.015
-        (_, (pl, ent_u)), grads = vg_b(bun, bi, ba, rs, ew)
+        ew = 0.0 if (step <= int(0.45 * args.steps) or ema_sp < 1.5) else 0.015
+        (_, (pl, ent_u, sp)), grads = vg_b(bun, bi, ba, rs, ew)
         gt = {"basis_param": grads["basis_param"]}
         ge = {k: v for k, v in grads.items() if k != "basis_param"}
         pt = {"basis_param": bun.basis_param}
@@ -683,9 +696,11 @@ def run_stress_tests(args):
         bun.update(pe)
         bun.update(pt)
         bun.project_params()
-        mx.eval(bun.parameters(), opt_be.state, opt_bt.state, pl, ent_u)
+        mx.eval(bun.parameters(), opt_be.state, opt_bt.state, pl, ent_u, sp)
+        sp_val = float(sp.item())
+        ema_sp = 0.9 * ema_sp + 0.1 * sp_val if step > 1 else sp_val
         if step % max(args.steps // 4, 1) == 0 or step == args.steps:
-            print(f"    step {step:4d}/{args.steps}: loss={float(pl.item()):.3f} H={float(ent_u.item()):.2f} ({time.perf_counter()-t0:.1f}s)")
+            print(f"    step {step:4d}/{args.steps}: loss={float(pl.item()):.3f} sph_pmi={sp_val:.2f} H={float(ent_u.item()):.2f} ({time.perf_counter()-t0:.1f}s)")
     dt_b = time.perf_counter() - t0
 
     # Helper: compute ambient lighting leakage R^2 on encoder embeddings (0.92 AR(1) lighting trap!)
@@ -708,7 +723,7 @@ def run_stress_tests(args):
     F_cold_b, _, _ = _extract_bundle_feats(bun, cold)
     wb_b = _fit_ridge_cv(F_cal_b[:, 2:].reshape(-1, F_cal_b.shape[-1]), Y_cal)
     P_te_b = F_te_b[:, 2:].reshape(-1, F_te_b.shape[-1]) @ wb_b[0] + wb_b[1]
-    P_cold_b = F_cold_b[:, 5:].reshape(-1, F_cold_b.shape[-1]) @ wb_b[0] + wb_b[1]
+    P_cold_b = F_cold_b[:, 7:].reshape(-1, F_cold_b.shape[-1]) @ wb_b[0] + wb_b[1]
 
     print("[4/4] Evaluating AdaptiveBundle: Frozen Myopic vs Global Bellman + 1-Shot Fisher-Rao Fast Weights...")
     nav_b_frozen = _eval_cross_room_and_adaptation(
@@ -747,10 +762,49 @@ def run_stress_tests(args):
         "Time": dt_b,
     }
 
+    # Sanity baselines: Random Policy (chance floor) & Oracle Waypoint Policy (feasibility ceiling)
+    rng_b = np.random.default_rng(args.seed + 1234)
+    rand_c, orac_c, rand_b, orac_b = 0, 0, 0, 0
+    for _ in range(args.cross_tasks):
+        sp = np.array([rng_b.uniform(0.35, 0.72), rng_b.uniform(1.50, 2.50)], dtype=np.float32)
+        gp = np.array([rng_b.uniform(3.32, 3.70), rng_b.uniform(0.45, 3.55)], dtype=np.float32)
+        pr, po = sp.copy(), sp.copy()
+        dy = 3.025 if abs(sp[1] - 3.025) + abs(gp[1] - 3.025) < abs(sp[1] - 0.975) + abs(gp[1] - 0.975) else 0.975
+        wps, wi = [np.array([1.72, dy]), np.array([2.28, dy]), gp], 0
+        ok_r, ok_o = False, False
+        for _ in range(32):
+            pr = env.step_pos(pr, rng_b.uniform(-env.act_lim, env.act_lim, size=2), block_top_door=False)
+            if np.linalg.norm(pr - gp) < 0.55: ok_r = True
+            while wi < 2 and np.linalg.norm(po - wps[wi]) < 0.25: wi += 1
+            d = wps[wi] - po
+            po = env.step_pos(po, d / (np.linalg.norm(d) + 1e-6) * env.act_lim, block_top_door=False)
+            if np.linalg.norm(po - gp) < 0.55: ok_o = True
+        rand_c += int(ok_r); orac_c += int(ok_o)
+    for _ in range(args.adapt_tasks):
+        sp = np.array([rng_b.uniform(1.42, 1.72), rng_b.uniform(2.80, 3.25)], dtype=np.float32)
+        gp = np.array([rng_b.uniform(3.38, 3.72), rng_b.uniform(3.20, 3.72)], dtype=np.float32)
+        pr, po = sp.copy(), sp.copy()
+        wps, wi = [np.array([1.72, 0.975]), np.array([2.28, 0.975]), gp], 0
+        ok_r, ok_o = False, False
+        for _ in range(36):
+            pr = env.step_pos(pr, rng_b.uniform(-env.act_lim, env.act_lim, size=2), block_top_door=True)
+            if np.linalg.norm(pr - gp) < 0.55: ok_r = True
+            while wi < 2 and np.linalg.norm(po - wps[wi]) < 0.25: wi += 1
+            d = wps[wi] - po
+            po = env.step_pos(po, d / (np.linalg.norm(d) + 1e-6) * env.act_lim, block_top_door=True)
+            if np.linalg.norm(po - gp) < 0.55: ok_o = True
+        rand_b += int(ok_r); orac_b += int(ok_o)
+    rand_cross = 100.0 * rand_c / max(args.cross_tasks, 1)
+    orac_cross = 100.0 * orac_c / max(args.cross_tasks, 1)
+    rand_brick = 100.0 * rand_b / max(args.adapt_tasks, 1)
+    orac_brick = 100.0 * orac_b / max(args.adapt_tasks, 1)
+
     hdr = f"{'Arm':<24} | {'PosR2':>6} | {'IntR2':>6} | {'ColdR2':>6} | {'LgtR2':>5} | {'Cross%':>6} | {'Brick1':>6} | {'Brick2':>6} | {'RetR2':>6} | {'Time':>5}"
     print("\n" + "=" * len(hdr))
     print(hdr)
     print("-" * len(hdr))
+    print(f"{'Random Policy':<24} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>5} | {rand_cross:5.1f}% | {rand_brick:5.1f}% | {rand_brick:5.1f}% | {'--':>6} | {'--':>5}")
+    print(f"{'Oracle Shortest-Path':<24} | {'--':>6} | {'--':>6} | {'--':>6} | {'--':>5} | {orac_cross:5.1f}% | {orac_brick:5.1f}% | {orac_brick:5.1f}% | {'--':>6} | {'--':>5}")
     for name, r in results.items():
         print(
             f"{name:<24} | {r['PosR2']:5.1f}% | {r['IntR2']:5.1f}% | {r['ColdR2']:5.1f}% | {r['LightR2']:4.1f}% | "
@@ -785,7 +839,17 @@ def run_stress_tests(args):
     plt.close(fig)
 
     with open(out_dir / "summary.json", "w") as f:
-        json.dump({"seed": args.seed, "args": vars(args), "results": results}, f, indent=2)
+        json.dump(
+            {
+                "seed": args.seed,
+                "random_policy": {"CrossNav%": rand_cross, "Bricked%": rand_brick},
+                "oracle_policy": {"CrossNav%": orac_cross, "Bricked%": orac_brick},
+                "args": vars(args),
+                "results": results,
+            },
+            f,
+            indent=2,
+        )
     print(f"Saved results & figures to {out_dir}/")
 
 

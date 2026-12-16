@@ -1259,6 +1259,7 @@ class FiberSBJEPA(nn.Module):
         align_weight=0.0,
         idm_weight=0.0,
         ac_weight=0.0,
+        passive_enc_scale=0.15,
     ):
         """Joint Fisher-Rao sphere + Kalman-gated continuous fiber filtering (+ missing-obs rollout).
 
@@ -1269,6 +1270,9 @@ class FiberSBJEPA(nn.Module):
           idm_weight: if > 0, adds normalized 1-step + 4-step inverse dynamics loss on e_raw.
           ac_weight:  if > 0, adds vectorized Action-Counterfactual CMI (true vs rolled actions)
             directly against e_raw (0.0 identically on collapse and on action-independent nuisances!).
+          passive_enc_scale: straight-through gradient multiplier (default 0.15) on passive forward
+            PMI into the CNN encoder when causal_enc=True — retains static/contact objects (Push-T)
+            while letting IDM+AC-CMI (6.7x stronger) overpower autocorrelated lighting (Two-Room)!
 
         Returns:
           total_pred_loss: sphere_nce + fiber_nce (+ optional align / IDM / AC-CMI)
@@ -1278,9 +1282,11 @@ class FiberSBJEPA(nn.Module):
         """
         if self.causal_enc:
             e_raw = _l2_normalize(self.enc(img_chunks))
-            # Causal-Decoupled encoder: passive forward PMI trains obs_fc + sphere + fiber on sg(e_raw),
-            # while ONLY action-causal objectives (IDM + AC-CMI) shape the CNN encoder e_raw!
-            e_chunks = mx.stop_gradient(e_raw) if (idm_weight > 0.0 or ac_weight > 0.0) else e_raw
+            if idm_weight > 0.0 or ac_weight > 0.0:
+                a_p = float(passive_enc_scale)
+                e_chunks = a_p * e_raw + (1.0 - a_p) * mx.stop_gradient(e_raw)
+            else:
+                e_chunks = e_raw
             y_chunks = 2.0 * mx.tanh(self.obs_fc2(nn.silu(self.obs_fc1(e_chunks))))
         else:
             e_raw, y_chunks = self.encode_both(img_chunks)
@@ -1359,6 +1365,7 @@ class FiberSBJEPA(nn.Module):
                 z_list.append(z)
 
         sphere_loss = sphere_neg_pmi / max(L - 1, 1)
+        self._last_sphere_pmi = -mx.stop_gradient(sphere_loss) / math.log(2.0)
 
         # Joint fiber + sphere InfoNCE prediction loss (provably 0.0 on collapsed encoder!).
         e_hat = mx.stack(e_hat_list, axis=1)  # (B, L-1, d)
