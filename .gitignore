@@ -1,0 +1,17 @@
+*.pt
+*.tar.gz
+*.h5
+*.hdf5
+*.bundle
+.venv/
+.pytest_cache/
+__pycache__/
+data/
+logs/
+paper/main.aux
+paper/main.blg
+paper/main.log
+paper/main.out
+paper/*.mp4
+paper/figures/*.png
+!paper/figures/fig2_swm_benchmark.png

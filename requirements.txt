@@ -1,0 +1,14 @@
+# Sphere-JEPA PyTorch dependencies
+torch>=2.3
+torchvision>=0.18
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+pillow>=10.0
+pytest>=8.0
+huggingface_hub>=0.24
+datasets>=2.18
+transformers>=4.44
+# Optional video recording (Grid9 / SWM / MuJoCo rollouts):
+# imageio>=2.34
+# imageio-ffmpeg>=0.5

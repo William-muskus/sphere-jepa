@@ -1,0 +1,191 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "seed": 0,
+  "steps": 220,
+  "datasets": {
+    "wikitext2": {
+      "eagle_mlp_flat": {
+        "n_params": 756096,
+        "train_s": 58.3,
+        "alpha1_greedy_pct": 7.29,
+        "alpha_greedy_by_k": [
+          7.29,
+          0.0,
+          3.12,
+          3.12,
+          3.12,
+          3.12
+        ],
+        "alpha_sample_by_k": [
+          29.27,
+          22.52,
+          22.75,
+          22.18,
+          19.24,
+          22.98
+        ],
+        "tau_bar_greedy": 1.073,
+        "tau_bar_sample": 1.378,
+        "kl_step1": 3.6745,
+        "kl_mean_k": 5.2065,
+        "effective_rank": 42.5
+      },
+      "gru_flat": {
+        "n_params": 1084800,
+        "train_s": 59.5,
+        "alpha1_greedy_pct": 7.29,
+        "alpha_greedy_by_k": [
+          7.29,
+          3.12,
+          3.12,
+          2.08,
+          1.04,
+          2.08
+        ],
+        "alpha_sample_by_k": [
+          28.09,
+          23.62,
+          22.74,
+          22.1,
+          18.86,
+          22.64
+        ],
+        "tau_bar_greedy": 1.075,
+        "tau_bar_sample": 1.366,
+        "kl_step1": 3.713,
+        "kl_mean_k": 5.8571,
+        "effective_rank": 42.2
+      },
+      "sphere_intact_fiber": {
+        "n_params": 770648,
+        "train_s": 61.2,
+        "alpha1_greedy_pct": 7.29,
+        "alpha_greedy_by_k": [
+          7.29,
+          2.08,
+          4.17,
+          1.04,
+          3.12,
+          6.25
+        ],
+        "alpha_sample_by_k": [
+          28.83,
+          22.11,
+          22.47,
+          22.45,
+          20.59,
+          23.94
+        ],
+        "tau_bar_greedy": 1.074,
+        "tau_bar_sample": 1.37,
+        "kl_step1": 3.7286,
+        "kl_mean_k": 5.2235,
+        "effective_rank": 41.9
+      },
+      "mcnemar_all_vs_eagle": {
+        "wins": 15,
+        "losses": 11,
+        "n_disc": 26,
+        "p_value": 0.557197093963623
+      },
+      "mcnemar_all_vs_gru": {
+        "wins": 13,
+        "losses": 8,
+        "n_disc": 21,
+        "p_value": 0.38331031799316406
+      }
+    },
+    "gsm8k": {
+      "eagle_mlp_flat": {
+        "n_params": 756096,
+        "train_s": 58.3,
+        "alpha1_greedy_pct": 14.58,
+        "alpha_greedy_by_k": [
+          14.58,
+          4.17,
+          1.04,
+          6.25,
+          8.33,
+          2.08
+        ],
+        "alpha_sample_by_k": [
+          19.01,
+          9.83,
+          5.49,
+          5.33,
+          6.98,
+          4.97
+        ],
+        "tau_bar_greedy": 1.152,
+        "tau_bar_sample": 1.21,
+        "kl_step1": 5.4974,
+        "kl_mean_k": 8.1763,
+        "effective_rank": 61.5
+      },
+      "gru_flat": {
+        "n_params": 1084800,
+        "train_s": 60.8,
+        "alpha1_greedy_pct": 10.42,
+        "alpha_greedy_by_k": [
+          10.42,
+          4.17,
+          2.08,
+          3.12,
+          4.17,
+          2.08
+        ],
+        "alpha_sample_by_k": [
+          14.37,
+          8.16,
+          6.64,
+          6.53,
+          6.77,
+          5.61
+        ],
+        "tau_bar_greedy": 1.109,
+        "tau_bar_sample": 1.156,
+        "kl_step1": 6.0312,
+        "kl_mean_k": 8.4248,
+        "effective_rank": 64.7
+      },
+      "sphere_intact_fiber": {
+        "n_params": 770648,
+        "train_s": 58.9,
+        "alpha1_greedy_pct": 9.38,
+        "alpha_greedy_by_k": [
+          9.38,
+          7.29,
+          3.12,
+          1.04,
+          2.08,
+          1.04
+        ],
+        "alpha_sample_by_k": [
+          16.0,
+          9.14,
+          6.05,
+          5.79,
+          5.91,
+          4.49
+        ],
+        "tau_bar_greedy": 1.101,
+        "tau_bar_sample": 1.176,
+        "kl_step1": 5.7049,
+        "kl_mean_k": 7.9193,
+        "effective_rank": 64.6
+      },
+      "mcnemar_all_vs_eagle": {
+        "wins": 11,
+        "losses": 23,
+        "n_disc": 34,
+        "p_value": 0.05761267291381955
+      },
+      "mcnemar_all_vs_gru": {
+        "wins": 13,
+        "losses": 15,
+        "n_disc": 28,
+        "p_value": 0.8505540192127228
+      }
+    }
+  }
+}

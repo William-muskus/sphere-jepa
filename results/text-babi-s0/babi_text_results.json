@@ -1,0 +1,135 @@
+{
+  "seed": 0,
+  "epochs": 35,
+  "tasks": {
+    "task_1": {
+      "flat_transformer": {
+        "acc_pct": 42.5,
+        "n_test": 1000,
+        "n_params": 161305,
+        "train_s": 136.8
+      },
+      "flat_gru": {
+        "acc_pct": 47.0,
+        "n_test": 1000,
+        "n_params": 146905,
+        "train_s": 107.5
+      },
+      "sphere_intact_token": {
+        "acc_pct": 100.0,
+        "n_test": 1000,
+        "n_params": 67624,
+        "train_s": 152.2
+      },
+      "mcnemar_vs_transformer": {
+        "min_wins": 575,
+        "max_losses": 0,
+        "p_upper_bound": 1.617269844780894e-173,
+        "log10_p_upper": -172.8
+      },
+      "mcnemar_vs_gru": {
+        "min_wins": 530,
+        "max_losses": 0,
+        "p_upper_bound": 5.690262398682009e-160,
+        "log10_p_upper": -159.2
+      },
+      "sphere_intact_v0_bagofwords": {
+        "acc_pct": 99.2,
+        "n_test": 1000,
+        "n_params": 112522,
+        "train_s": 75.6
+      }
+    },
+    "task_19": {
+      "flat_transformer": {
+        "acc_pct": 8.7,
+        "n_test": 1000,
+        "n_params": 162930,
+        "train_s": 91.4
+      },
+      "flat_gru": {
+        "acc_pct": 9.7,
+        "n_test": 1000,
+        "n_params": 149630,
+        "train_s": 106.8
+      },
+      "sphere_intact_token": {
+        "acc_pct": 97.9,
+        "n_test": 1000,
+        "n_params": 67689,
+        "train_s": 186.4
+      },
+      "mcnemar_vs_transformer": {
+        "min_wins": 913,
+        "max_losses": 21,
+        "p_upper_bound": 5.244073381825907e-239,
+        "log10_p_upper": -238.3
+      },
+      "mcnemar_vs_gru": {
+        "min_wins": 903,
+        "max_losses": 21,
+        "p_upper_bound": 4.2740130570696335e-236,
+        "log10_p_upper": -235.4
+      },
+      "sphere_intact_v0_bagofwords": {
+        "acc_pct": 9.5,
+        "n_test": 1000,
+        "n_params": 114147,
+        "train_s": 92.0
+      }
+    },
+    "task_2": {
+      "flat_transformer": {
+        "acc_pct": 24.9,
+        "n_test": 1000,
+        "n_params": 163111,
+        "train_s": 98.5
+      },
+      "flat_gru": {
+        "acc_pct": 36.1,
+        "n_test": 1000,
+        "n_params": 149943,
+        "train_s": 131.5
+      },
+      "sphere_intact_token": {
+        "acc_pct": 97.9,
+        "n_test": 1000,
+        "n_params": 69322,
+        "train_s": 419.8
+      },
+      "mcnemar_vs_transformer": {
+        "min_wins": 751,
+        "max_losses": 21,
+        "p_upper_bound": 5.37748052453403e-192,
+        "log10_p_upper": -191.3
+      },
+      "mcnemar_vs_gru": {
+        "min_wins": 639,
+        "max_losses": 21,
+        "p_upper_bound": 9.957229655790855e-160,
+        "log10_p_upper": -159.0
+      },
+      "sphere_intact_v0_bagofwords": {
+        "acc_pct": 37.1,
+        "n_test": 1000,
+        "n_params": 114328,
+        "train_s": 98.0
+      }
+    }
+  },
+  "counterfactual_text_surgery": {
+    "pre_surgery_tokens": "north east",
+    "post_surgery_tokens": "south east north",
+    "expected_detour_exact_match": true,
+    "mean_graph_surgery_latency_ms": 0.0063,
+    "neural_u_rel_surgery_latency_ms": 0.509,
+    "neural_radius2_max_norm_err": 3.5762786865234375e-07,
+    "gradient_steps": 0
+  },
+  "architecture": "Unified Relation-Indexed Radius-2 Sphere (u_ctx[b,r,i,j]) + Prop. 1 Background-Marginal Subtraction + All-Pairs Sentence-to-Sphere Lifting + Exact Differentiable Bellman VI",
+  "macro_3task_pct": {
+    "flat_transformer": 25.37,
+    "flat_gru": 30.93,
+    "sphere_intact_token": 98.6
+  }
+}

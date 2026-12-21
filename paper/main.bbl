@@ -1,0 +1,216 @@
+\begin{thebibliography}{29}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Amari(1998)]{amari1998natural}
+Shun-ichi Amari.
+\newblock Natural gradient works efficiently in learning.
+\newblock \emph{Neural Computation}, 10\penalty0 (2):\penalty0 251--276, 1998.
+
+\bibitem[Assran et~al.(2023)Assran, Duval, Misra, Bojanowski, Vincent, Rabbat,
+  LeCun, and Ballas]{assran2023ijepa}
+Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bojanowski, Pascal Vincent,
+  Michael Rabbat, Yann LeCun, and Nicolas Ballas.
+\newblock Self-supervised learning from images with a joint-embedding
+  predictive architecture.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision
+  and Pattern Recognition (CVPR)}, 2023.
+
+\bibitem[Assran et~al.(2025)Assran, Bardes, Fan, Garrido, Howes, Komeili,
+  Muckley, Rizvi, Roberts, Sinha, Zholus, Arnaud, Gejji, Martin, Hogan, Dugas,
+  Bojanowski, Khalidov, Labatut, Massa, Szafraniec, Krishnakumar, Li, Ma,
+  Chandar, Meier, LeCun, Rabbat, and Ballas]{assran2025vjepa2}
+Mido Assran, Adrien Bardes, David Fan, Quentin Garrido, Russell Howes, Mojtaba
+  Komeili, Matthew Muckley, Ammar Rizvi, Claire Roberts, Koustuv Sinha, Artem
+  Zholus, Sergio Arnaud, Abha Gejji, Ada Martin, Francois~Robert Hogan, Daniel
+  Dugas, Piotr Bojanowski, Vasil Khalidov, Patrick Labatut, Francisco Massa,
+  Marc Szafraniec, Kapil Krishnakumar, Yong Li, Xiaodong Ma, Sarath Chandar,
+  Franziska Meier, Yann LeCun, Michael Rabbat, and Nicolas Ballas.
+\newblock {V-JEPA 2}: Self-supervised video models enable understanding,
+  prediction and planning.
+\newblock \emph{arXiv preprint arXiv:2506.09985}, 2025.
+
+\bibitem[Bardes et~al.(2024)Bardes, Garrido, Ponce, Chen, Rabbat, LeCun,
+  Assran, and Ballas]{bardes2024vjepa}
+Adrien Bardes, Quentin Garrido, Jean Ponce, Xinlei Chen, Michael Rabbat, Yann
+  LeCun, Mahmoud Assran, and Nicolas Ballas.
+\newblock Revisiting feature prediction for learning visual representations
+  from video.
+\newblock \emph{arXiv preprint arXiv:2404.08471}, 2024.
+
+\bibitem[Chen(2026)]{chen2026whyjepa}
+Tianhao Chen.
+\newblock Why {JEPA} and {LeJEPA} can fail at every global optimum: A
+  mathematical impossibility result for predictive representation learning.
+\newblock \emph{arXiv preprint arXiv:2612.26987}, 2026.
+
+\bibitem[Chi et~al.(2023)Chi, Feng, Du, Xu, Cousineau, Burchfiel, and
+  Song]{chi2023diffusion}
+Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin
+  Burchfiel, and Shuran Song.
+\newblock Diffusion policy: Visuomotor policy learning via action diffusion.
+\newblock In \emph{Robotics: Science and Systems (RSS)}, 2023.
+
+\bibitem[{CleanJepa Contributors}(2026)]{cleanjepa2026}
+{CleanJepa Contributors}.
+\newblock {CleanJepa}: Grid9---a world model's first exam.
+\newblock \url{https://github.com/HappyFox001/CleanJepa}, 2026.
+
+\bibitem[George et~al.(2021)George, Rikhye, Gothoskar, Guntupalli, Dedieu, and
+  L{\'a}zaro-Gredilla]{george2021cscg}
+Dileep George, Rajeev~V. Rikhye, Nishad Gothoskar, J.~Swaroop Guntupalli,
+  Antoine Dedieu, and Miguel L{\'a}zaro-Gredilla.
+\newblock Clone-structured graph representations enable flexible learning and
+  vicarious evaluation of cognitive maps.
+\newblock \emph{Nature Communications}, 12\penalty0 (1):\penalty0 2392, 2021.
+
+\bibitem[Hafner et~al.(2023)Hafner, Pasukonis, Ba, and
+  Lillicrap]{hafner2023dreamerv3}
+Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timothy Lillicrap.
+\newblock Mastering diverse domains through world models.
+\newblock \emph{arXiv preprint arXiv:2301.04104}, 2023.
+
+\bibitem[Hansen et~al.(2024)Hansen, Su, and Wang]{hansen2024tdmpc2}
+Nicklas Hansen, Hao Su, and Xiaolong Wang.
+\newblock {TD-MPC2}: Scalable, robust world models for continuous control.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2024.
+
+\bibitem[Kim et~al.(2024)Kim, Pertsch, Karamcheti, Xiao, Balakrishna, Nair,
+  Rafailov, Foster, Lam, Sanketi, Vuong, Kollar, Burchfiel, Tedrake, Sadigh,
+  Levine, Liang, and Finn]{kim2024openvla}
+Moo~Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao, Ashwin Balakrishna,
+  Suraj Nair, Rafael Rafailov, Ethan Foster, Grace Lam, Pannag Sanketi, Quan
+  Vuong, Thomas Kollar, Benjamin Burchfiel, Russ Tedrake, Dorsa Sadigh, Sergey
+  Levine, Percy Liang, and Chelsea Finn.
+\newblock {OpenVLA}: An open-source vision-language-action model.
+\newblock \emph{arXiv preprint arXiv:2406.09246}, 2024.
+
+\bibitem[LeCun(2022)]{lecun2022path}
+Yann LeCun.
+\newblock A path towards autonomous machine intelligence.
+\newblock \emph{OpenReview Preprint}, 2022.
+
+\bibitem[Li et~al.(2024)Li, Wei, Zhang, and Zhang]{li2024eagle}
+Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+\newblock {EAGLE}: Speculative sampling requires rethinking feature
+  uncertainty.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem[Liu et~al.(2023)Liu, Zhu, Gao, Feng, Liu, Zhu, and
+  Stone]{liu2023libero}
+Bo~Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter
+  Stone.
+\newblock {LIBERO}: Benchmarking knowledge transfer for lifelong robot
+  learning.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2023.
+
+\bibitem[Maes et~al.(2026)Maes, Le~Lidec, Scieur, LeCun, and
+  Balestriero]{lewm2026}
+Lucas Maes, Quentin Le~Lidec, Damien Scieur, Yann LeCun, and Randall
+  Balestriero.
+\newblock {LeWorldModel}: Stable end-to-end joint-embedding predictive
+  architecture from pixels.
+\newblock \emph{arXiv preprint arXiv:2603.19312}, 2026.
+
+\bibitem[{Octo Model Team} et~al.(2024){Octo Model Team}, Ghosh, Walke,
+  Pertsch, Black, Mees, Dasari, Hejna, Kreiman, Xu, Luo, Tan, Chen, Sanketi,
+  Vuong, Xiao, Sadigh, Finn, and Levine]{octo2024}
+{Octo Model Team}, Dibya Ghosh, Homer Walke, Karl Pertsch, Kevin Black, Oier
+  Mees, Sudeep Dasari, Joey Hejna, Tobias Kreiman, Charles Xu, Jianlan Luo,
+  You~Liang Tan, Lawrence~Yunliang Chen, Pannag Sanketi, Quan Vuong, Ted Xiao,
+  Dorsa Sadigh, Chelsea Finn, and Sergey Levine.
+\newblock Octo: An open-source generalist robot policy.
+\newblock \emph{arXiv preprint arXiv:2405.12213}, 2024.
+
+\bibitem[Park et~al.(2024)Park, Frans, Eysenbach, and Levine]{park2024ogbench}
+Seohong Park, Kevin Frans, Benjamin Eysenbach, and Sergey Levine.
+\newblock {OGBench}: Benchmarking offline goal-conditioned {RL}.
+\newblock \emph{arXiv preprint arXiv:2410.20092}, 2024.
+
+\bibitem[{Qwen Team}(2024)]{qwen25_2024}
+{Qwen Team}.
+\newblock {Qwen2.5} technical report.
+\newblock \emph{arXiv preprint arXiv:2412.15115}, 2024.
+
+\bibitem[Sch{\"o}nemann(1966)]{schonemann1966procrustes}
+Peter~H. Sch{\"o}nemann.
+\newblock A generalized solution of the orthogonal procrustes problem.
+\newblock \emph{Psychometrika}, 31\penalty0 (1):\penalty0 1--10, 1966.
+
+\bibitem[Shen et~al.(2026)Shen, Huang, Yang, Ma, Yu, Cui, and
+  Zhang]{shen2026a2jepa}
+Yijun Shen, Mingxi Huang, Boyao Yang, Jingheng Ma, Zhiwei Yu, Sen Cui, and
+  Changshui Zhang.
+\newblock {A$^2$-JEPA}: From continuation to consequences, learning action
+  dynamics in {JEPA} world models.
+\newblock \emph{arXiv preprint arXiv:2612.28528}, 2026.
+
+\bibitem[Sun and {ZJU3DV}(2026)]{sadl2026}
+Junhan Sun and {ZJU3DV}.
+\newblock {SADL}: On the demand-supply geometry of representation collapse.
+\newblock \emph{arXiv preprint arXiv:2611.21596}, 2026.
+\newblock \url{https://github.com/zju3dv/SADL}.
+
+\bibitem[Sun et~al.(2026)Sun, Zhao, and Zhang]{intact2026}
+Junhan Sun, Hao Zhao, and Guofeng Zhang.
+\newblock {INTACT}: Isomorphic intent-to-action learning for search-free world
+  models.
+\newblock \emph{arXiv preprint arXiv:2607.26056}, 2026.
+\newblock \url{https://github.com/zju3dv/INTACT-JEPA}.
+
+\bibitem[Tassa et~al.(2018)Tassa, Doron, Muldal, Erez, Li, de~Las~Casas,
+  Budden, Abdolmaleki, Merel, Lefrancq, Lillicrap, and
+  Riedmiller]{tassa2018dmcontrol}
+Yuval Tassa, Yotam Doron, Alistair Muldal, Tom Erez, Yazhe Li, Diego
+  de~Las~Casas, David Budden, Abbas Abdolmaleki, Josh Merel, Andrew Lefrancq,
+  Timothy Lillicrap, and Martin Riedmiller.
+\newblock {DeepMind} control suite.
+\newblock \emph{arXiv preprint arXiv:1801.00690}, 2018.
+
+\bibitem[VanWay(2026)]{opensolvedjepa2026}
+Evan VanWay.
+\newblock Open solved {JEPA}: Language-conditioned action-jepa on 3d
+  manipulation and {LIBERO}.
+\newblock \url{https://whoisevan.com/open_solved_jepa/}, 2026.
+
+\bibitem[Wang et~al.(2023)Wang, Torralba, Isola, and Zhang]{wang2023iqe}
+Tongzhou Wang, Antonio Torralba, Phillip Isola, and Amy Zhang.
+\newblock Optimal goal-reaching reinforcement learning via quasimetric
+  learning.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2023.
+
+\bibitem[Weston et~al.(2016)Weston, Bordes, Chopra, Rush, van Merri{\"e}nboer,
+  Joulin, and Mikolov]{weston2015babi}
+Jason Weston, Antoine Bordes, Sumit Chopra, Alexander~M. Rush, Bart van
+  Merri{\"e}nboer, Armand Joulin, and Tomas Mikolov.
+\newblock Towards {AI}-complete question answering: A set of prerequisite toy
+  tasks.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2016.
+
+\bibitem[Zhai et~al.(2023)Zhai, Mustafa, Kolesnikov, and Beyer]{zhai2023siglip}
+Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer.
+\newblock Sigmoid loss for language image pre-training.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on
+  Computer Vision (ICCV)}, 2023.
+
+\bibitem[Zhou et~al.(2024)Zhou, Pan, LeCun, and Pinto]{zhou2024dinowm}
+Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto.
+\newblock {DINO-WM}: World models on pre-trained visual features enable
+  zero-shot planning.
+\newblock \emph{arXiv preprint arXiv:2411.04983}, 2024.
+
+\bibitem[Zhu et~al.(2020)Zhu, Wong, Mandlekar, Mart{\'i}n-Mart{\'i}n, Joshi,
+  Nasiriany, and Zhu]{zhu2020robosuite}
+Yuke Zhu, Josiah Wong, Ajay Mandlekar, Roberto Mart{\'i}n-Mart{\'i}n, Abhishek
+  Joshi, Soroush Nasiriany, and Yifeng Zhu.
+\newblock {robosuite}: A modular simulation framework and benchmark for robot
+  learning.
+\newblock \emph{arXiv preprint arXiv:2009.12293}, 2020.
+
+\end{thebibliography}

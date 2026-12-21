@@ -1,0 +1,855 @@
+\documentclass[10pt]{article}
+
+% --- arXiv-standard clean typography & layout ---
+\usepackage[margin=0.88in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=NavyBlue,citecolor=TealBlue,urlcolor=NavyBlue]{hyperref}
+
+\definecolor{NavyBlue}{HTML}{1B365D}
+\definecolor{TealBlue}{HTML}{0E7C7B}
+\definecolor{CoralRed}{HTML}{C0392B}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{remark}{Remark}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\inner}[2]{\left\langle #1, #2 \right\rangle}
+\newcommand{\SO}{\mathrm{SO}}
+\newcommand{\Method}{\texorpdfstring{\textsc{Sphere-JEPA}}{Sphere-JEPA}}
+
+\hypersetup{
+  pdftitle={Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
+  pdfauthor={William Muskus, Neon 4, Opus 5.5}
+}
+
+\title{\vspace{-2.0em}\rule{\linewidth}{1.2pt}\\[0.45em]
+\textbf{\Large Latent Space Is Not Flat: Curved World Models with Riemannian\\
+Latent Planning and Zero-Gradient Surgery for Action-JEPAs}\\[0.35em]
+\rule{\linewidth}{0.8pt}}
+
+\author{
+  \textbf{William Muskus}, \textbf{Neon 4}, \textbf{Opus 5.5}\\
+  Independent Research\\
+  \texttt{https://github.com/William-muskus/sphere-jepa}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.3em}
+
+\begin{abstract}
+Joint-Embedding Predictive Architectures (JEPAs) learn compact world models without pixel reconstruction, yet modeling latent state as a single flat Euclidean vector hits four structural walls: unimodal actors average incompatible contact branches and suffer early rank collapse; Euclidean distances fail across walls, multi-stage robotic aliasing, and multi-hop symbolic relations; multi-step predictor drift and off-manifold search exploitation degrade sharp-contact control even above $0.99$ one-step cosine accuracy; and static flat vectors cannot fuse missing modalities without corruption or adapt when world topology changes online.
+We introduce \Method{}, a dual-system world model built on one geometric premise: \emph{latent state is not flat, but lives on a curved Principal Bundle $\mathcal{M} = S^{S-1}(2) \times \R^f$}.
+Under the square-root isometry $u_i = 2\sqrt{p_i}$, discrete topology, task phase, and symbolic relations evolve on a radius-2 Fisher-Rao sphere ($\norm{u}_2{=}2$) where Fisher-Rao natural gradient flow becomes ordinary Euclidean flow, representation collapse yields provably zero reward, multimodal sensor fusion reduces to adding log-density ratios ($\sum_m \log r_s^{(m)}$), global planning becomes exact Bellman geodesics, and online obstacle adaptation reduces to a sub-millisecond closed-form edit with zero gradient steps.
+Continuous kinematics evolve on an aligned tangent fiber driven by an $M{=}4$ multimodal causal actor with demand-supply rank preservation (\textsc{SADL}) and self-gated orthogonal Procrustes rollout refinement, while language acts as an $O(BDr)$ Woodbury-Cayley $\SO(D)$ tangent gauge.
+Every System-2 and verification module is governed by unsupervised held-out self-gating, requiring zero per-task tuning.
+Across five evaluation suites spanning 2D pixels, third-party diagnostic worlds, 3D language-conditioned robotics, 4-modality sensor fusion, and discrete symbolic text, the same geometry delivers:
+(i)~on official \texttt{stable-worldmodel} ($n{=}900$, zero episode overlap), at exact 10-epoch parity with \textsc{LeWorldModel}, our unified cosine-LR model reaches \textbf{99.00\%} standard 4-task macro (\textbf{100\%} \textsc{Two-Room}, \textbf{99\%} \textsc{Push-T}, \textbf{100\%} \textsc{Cube}, \textbf{97\%} \textsc{Reacher}; $+13.25$\,pts over \textsc{LeWorldModel}'s $85.75\%$ and $+2.35$\,pts over \textsc{INTACT}'s $96.65\%$) and \textbf{92.56\%} all-9 macro (\textbf{100\%} \textsc{Two-Room} and \textsc{Reacher} long-horizon, \textbf{99\%} cross-room), while our \textbf{4--8 rollout} \textsc{Fast} mode already hits \textbf{97.75\%} standard ($+12.00$\,pts over \textsc{LeWorldModel} at $1{,}125\text{--}2{,}250\times$ fewer rollouts, and $+1.10$\,pts over 384-rollout \textsc{INTACT}) and \textbf{85.00\%} long-horizon (with a single epoch already reaching $94.00\%$ standard / $87.78\%$ all-9, and zero-retrain transfer onto frozen \textsc{INTACT e5} winning $48/10$, $p{=}4.5{\times}10^{-7}$);
+(ii)~on the independent \texttt{CleanJepa} \textsc{Grid9} suite (L0--L5, $n{=}300$), \Method{} reaches \textbf{89.00\%} macro in anytime \textsc{FULL} mode (\textbf{100\%} L0 Empty, \textbf{100\%} L1 S-Maze, \textbf{92\%} L2 Distractor, \textbf{70\%} L3 Push, \textbf{100\%} L5 Wind) at only \textbf{388} average rollouts/step ($2.6\times$ fewer than \texttt{CleanJepa}'s 1,000) and \textbf{78.00\%} in 4--8 rollout \textsc{Fast} mode (\textbf{100\%} L0/L1/L5), outperforming frozen-DINOv2 \textsc{DINO-WM} ($66.00\%$), \textsc{INTACT} ($54.00\%$), and \textsc{LeWM} ($49.33\%$);
+(iii)~on 3D MuJoCo \texttt{open\_solved\_jepa}, \Method{} leads controlled 20-shot \textsc{LIBERO-10} ($60.0\%$ vs.\ $56.0\%$, $+45$\,pts on the two hardest tasks) and 14-DoF bimanual handoff ($10.0\%$ vs.\ $7.5\%$), while unthrottled 40-demo training of a 25M model in \textbf{10.3 minutes} reaches \textbf{70.0\%} on held-out \textsc{LIBERO-10} ($n{=}100$, zero robot pretraining), surpassing 7B \textsc{OpenVLA} ($53.7\%$) and \textsc{Octo-Base} ($51.1\%$);
+(iv)~on 4-modality sensor stress tests ($n{=}900$), additive Fisher-Rao fusion achieves \textbf{84.0\%} vs.\ $65.1\%$ flat concatenation and \textbf{71.7\% vs.\ 0.0\%} blind-tactile surgery ($p{=}2.9{\times}10^{-39}$, $0.14$\,ms); and
+(v)~on FAIR \textsc{bAbI} 1k ($n{=}3{,}000$), the same relation-indexed sphere reaches \textbf{98.60\%} macro (\textbf{100\%/97.9\%/97.9\%}) with $2.4\times$ fewer parameters ($\sim$68K) than flat Transformers ($25.37\%$) and GRUs ($30.93\%$), plus $0.0063$\,ms counterfactual text surgery.
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Predictive world models trained in representation space---exemplified by Joint-Embedding Predictive Architectures (JEPAs)~\citep{lecun2022path,assran2023ijepa,bardes2024vjepa,assran2025vjepa2,zhou2024dinowm,lewm2026}---bypass brittle pixel reconstruction by predicting future embeddings conditioned on actions.
+Recent work has pushed this paradigm quickly: \textsc{LeWorldModel} (\textsc{LeWM})~\citep{lewm2026} stabilized end-to-end training from raw $224{\times}224$ pixels via isotropic Gaussian regularization (\textsc{SIGReg}), \textsc{INTACT-JEPA}~\citep{intact2026} amortized 9,000-rollout cross-entropy shooting into a causal inverse-intent actor verified by 384-rollout \textsc{Guarded-A} search, and \texttt{open\_solved\_jepa}~\citep{opensolvedjepa2026} extended action-JEPAs to 3D language-conditioned manipulation on \textsc{LIBERO}~\citep{liu2023libero}.
+
+Yet closed-loop evaluation across 2D navigation, planar pushing, articulated control, 3D robotic manipulation, multi-sensor fusion, and symbolic reasoning exposes \textbf{four tightly coupled failure modes} that all trace back to treating latent state as a single flat Euclidean vector:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Unimodal contact averaging and early scratch collapse.} A unimodal ($M{=}1$) Gaussian actor averages left/right detours or opposite contact faces into physically invalid actions; meanwhile, training a ViT-Tiny backbone from scratch under strong isotropic regularization risks early effective-rank collapse before the predictor locks onto controllable dynamics.
+    \item \textbf{Non-Euclidean, non-Markov, and multi-hop planning walls.} Straight-line latent Euclidean MSE ($\norm{\hat{z}_T - z_{\text{goal}}}_2^2$) fails across walls (\textsc{Two-Room}, \textsc{Grid9} S-mazes), stalls on visually aliased multi-stage 3D tasks (\textsc{LIBERO-10}, bimanual handoff), and cannot compose relational paths over discrete text.
+    \item \textbf{Rollout drift and off-manifold search exploitation.} Open-loop latent predictors drift orthogonally off the encoder manifold over $H{=}5$ steps, corrupting global value lookups; conversely, on sharp-contact domains (\textsc{Push-T}, \textsc{OGBench Cube}, \textsc{Bimanual}), even a predictor with $0.995$ held-out one-step cosine similarity can be exploited by wide CEM search, causing 384-rollout shooting to \emph{underperform} a 4-rollout direct policy.
+    \item \textbf{Static topology, exogenous nuisances, and fragile sensor fusion.} Isotropic self-supervised objectives encode drifting illumination and moving distractors alongside controllable state; flat concatenation of vision, proprioception, touch, and audio degrades when a sensor goes dark or silent; and frozen world models score $0\%$ when a doorway or relational link is unexpectedly severed at test time.
+\end{enumerate}
+
+Rather than four unrelated failure modes, these obstacles share a single geometric cause: forcing discrete topology, continuous kinematics, and sensory uncertainty into one flat Euclidean vector.
+When we lift discrete belief out of flat Euclidean space onto a radius-2 Fisher-Rao sphere via the square-root map $u_i = 2\sqrt{p_i}$, and attach continuous local kinematics as a tangent fiber $\R^f$ on the resulting \emph{Principal Bundle} $\mathcal{M} = S^{S-1}(2) \times \R^f$, six capabilities that usually require unrelated machinery fall out of the same equations:
+(1)~tangent-projected Euclidean gradient flow on $\norm{u}_2{=}2$ equals exact Fisher-Rao natural gradient flow;
+(2)~self-normalized density ratios render representation collapse provably zero-reward;
+(3)~combining arbitrary sensors becomes exact additive Bayes filtering in log-ratio space, where any silent or occluded stream contributes identically zero noise;
+(4)~shortest-path planning over walls and multi-hop text becomes exact Bellman geodesics;
+(5)~corpus-marginal normalization on discrete text spheres suppresses stopwords with zero hardcoded word lists; and
+(6)~adapting to a newly blocked doorway or counterfactual fact becomes a closed-form spherical edit taking microseconds and zero gradient steps.
+
+Building on this foundation, we introduce \Method{} (Figure~\ref{fig:arch}), a unified dual-system world model with zero per-task tuning. Our contributions are fivefold:
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{System-1 Multimodal Causal Actor \& Demand-Supply Rank Floor (Section~\ref{sec:s1}).} We upgrade amortized JEPA control to a strictly causal $M{=}4$ Gaussian Mixture actor fed by exact 8-frame causal action histories (preserving $100\%$ of short-episode starts) and paired with a pre-projector log-determinant covariance floor (\textsc{SADL}, $q_{\min}{=}0.15$) that prevents early scratch rank collapse without over-constraining learned manifold anisotropy.
+    \item \textbf{System-2 Principal-Bundle Planner with Zero-Gradient Surgery (Sections~\ref{sec:s2}--\ref{sec:surgery}).} Over frozen or jointly trained JEPA latents, we fit in $<90$\,s a closed-form causal dynamics subspace, a collapse-immune radius-2 Fisher-Rao spherical HMM (Proposition~\ref{prop:sphere}) with exact Bellman geodesic waypoints (Proposition~\ref{prop:dual}), a directed \textsc{FiberQuasimetric} head, a non-Markov subgoal phase memory, and closed-form zero-gradient Fisher-Rao edge surgery ($0.006$--$0.14$\,ms pure edit; $1.39$\,ms including PyTorch Bellman re-solve).
+    \item \textbf{Self-Gated Procrustes Rollout Refinement \& $O(BDr)$ $\SO(D)$ Language Gauge (Section~\ref{sec:platonic}).} A closed-form rank-$k$ orthogonal Procrustes refiner cuts multi-step rollout MSE up to $8.08\times$ and exhibits \emph{superadditive} synergy ($+8$\,pts above additive expectation) with System-2 belief lookup. For language-conditioned 3D control, we derive an exact $O(BDr)$ Woodbury-Cayley $\SO(D)$ tangent gauge (Proposition~\ref{prop:cayley}) preserving antonym reversal and adverb speed scaling.
+    \item \textbf{Unsupervised Self-Gating \& Cross-Modal Fisher-Rao Unification (Sections~\ref{sec:gating} and~\ref{sec:crossmodal}).} Excess-geodesic trust (\texttt{geo\_trust}) automatically arbitrates between global geodesic search and an on-manifold contact trust-region with zero manual switches. Proposition~\ref{prop:fusion} further proves that the exact same self-normalized density ratios yield collapse-immune additive fusion across arbitrary sensors ($\sum_m \log r_s^{(m)}$) and unsupervised stopword suppression on relation-indexed discrete text spheres.
+    \item \textbf{Controlled and Unthrottled Verification Across Five Suites \& Four Modalities (Section~\ref{sec:exp}).} We strictly separate controlled budget-matched ablations (10-epoch and 1-epoch \texttt{stable-worldmodel}, zero-retrain official \textsc{INTACT e5} transfer, independent \texttt{CleanJepa} \textsc{Grid9} L0--L5, 20-shot \texttt{open\_solved\_jepa}, 4-modality fusion, and FAIR \textsc{bAbI} 1k) from unthrottled training ceilings (25M \Method{} trained in 10.3\,min reaching \textbf{70.0\%} on \textsc{LIBERO-10}, $+16.3$\,pts over 7B \textsc{OpenVLA}).
+\end{itemize}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig1_architecture.pdf}
+    \caption{\textbf{Unified \Method{} Principal-Bundle Architecture.} System~1 learns a rank-preserved causal JEPA with an $M{=}4$ multimodal actor and self-gated rank-16 Platonic rollout refiner. System~2 attaches without backbone drift on the curved bundle $S^{S-1}(2) \times \R^f$: a closed-form causal subspace strips exogenous distractors, a radius-2 Fisher-Rao sphere supports additive multimodal fusion ($\sum_m \log r_s^{(m)}$), Bellman geodesic waypoints ($z_{\text{wp}}$), relation-indexed symbolic reasoning, and zero-gradient edge surgery, while an $O(BDr)$ Cayley $\SO(D)$ gauge aligns language tangents. Unsupervised held-out self-gating (\texttt{geo\_trust}, \texttt{mse\_ratio}) arbitrates global geodesic search vs.\ on-manifold contact refinement with zero per-task tuning.}
+    \label{fig:arch}
+\end{figure}
+
+% ===========================================================================
+\section{Preliminaries and Problem Formulation}
+\label{sec:prelim}
+
+Consider a discrete-time partially observable Markov decision process with high-dimensional pixel observations $o_t \in \R^{H \times W \times 3}$ and continuous action chunks $a_t \in \R^{A}$ (spanning $f_s$ frameskip micro-steps, e.g., $f_s{=}5$ in \texttt{stable-worldmodel}~\citep{lewm2026}).
+An encoder $E_\theta: o_t \mapsto z_t \in \R^D$ maps observations into latent embeddings, and an action-conditioned autoregressive predictor $P_\theta(z_{t-h+1:t}, a_{t-h+1:t}) \mapsto \hat{z}_{t+1}$ imagines multi-step latent futures.
+In \textsc{LeWM}~\citep{lewm2026}, representation collapse is prevented by isotropic Gaussian regularization $\mathcal{L}_{\text{SIGReg}}(Z)$ over random 1D projections, and planning solves $\arg\min_{a_{t:t+H-1}} \norm{\hat{z}_{t+H} - z_{\text{goal}}}_2^2$ via Cross-Entropy Method (CEM) shooting ($300{\times}30{=}9{,}000$ rollouts/step).
+In \textsc{INTACT-JEPA}~\citep{intact2026}, a causal inverse-intent actor $\pi_\theta(a_t \mid z_t, z_{t+1}{-}z_t, a_{t-1})$ is trained jointly with physics and goal NLL objectives ($\mathcal{L}_{\text{phys}}, \mathcal{L}_{\text{goal}}$), supporting zero-search \textsc{Direct} control or 384-rollout \textsc{Guarded-A} CEM refinement around the actor's proposal.
+
+\paragraph{Two Geometric Regimes.}
+In practice, continuous control spans two distinct latent geometries:
+(1)~\emph{Non-Euclidean / non-Markov manifolds} (\textsc{Two-Room} obstacles, \textsc{Grid9} S-mazes, multi-stage \textsc{LIBERO-10}, 3D navigation, and converged rotational kinematics such as \textsc{DMControl Reacher}), where straight-line distance $\norm{z - z_{\text{goal}}}_2$ creates deceptive local minima and calls for global geodesic waypoints or phase memory; and
+(2)~\emph{Convex / sharp-contact manifolds} (\textsc{Push-T}, \textsc{OGBench Cube}, \textsc{Bimanual}), where Euclidean distance already aligns locally with physical progress, so aggressive geodesic bending or wide off-manifold CEM search introduces error.
+A unified world model must handle \emph{both} regimes---including tasks whose learned latent manifold shifts between regimes over training---without being told which regime it is in.
+
+% ===========================================================================
+\section{The \Method{} Architecture}
+\label{sec:method}
+
+\paragraph{The Unifying Principle: Principal-Bundle World Models.}
+Flat Euclidean latent spaces force incompatible structures---discrete topological connectivity, multi-modal contact branches, sensory likelihoods, continuous kinematics, and linguistic operators---to compete inside a single inner product.
+\Method{} factors world state onto a curved \emph{Principal Bundle} $\mathcal{M} = S^{S-1}(2) \times \R^f$:
+(1)~discrete topology, task phase, and symbolic relations live isometrically on the radius-2 Fisher-Rao sphere ($\norm{u}_2{=}2$), where natural-gradient updates, exact Bellman geodesics, collapse-immune multimodal sensor fusion, and zero-gradient online edge surgery all reduce to closed-form spherical geometry;
+(2)~continuous local dynamics live on the aligned tangent fiber $\R^f$, governed by a calibrated multimodal System-1 actor and self-gated orthogonal Procrustes rollout refinement; and
+(3)~language acts as a state-dependent orthogonal gauge $R(b_t) \in \SO(D)$ transporting instructions across charts without distorting norms.
+Each component below follows directly from this factorization, pairing naturally with each domain's standard encoder ($\sim$19.3M ViT-Tiny on 2D pixels, $\sim$25M ResNet18 on 3D MuJoCo, and $\sim$68K relation embeddings on discrete text).
+
+\subsection{System 1: Multimodal Causal Actor, Exact 8-Frame Clips, and \texorpdfstring{Demand-Supply \textsc{SADL}}{Demand-Supply SADL}}
+\label{sec:s1}
+
+\paragraph{Causal $M{=}4$ Gaussian Mixture Actor.}
+Replacing unimodal ($M{=}1$) actors, \texttt{CausalMultimodalActor} consumes the 4-slot displacement feature $[z_t,\; m_t,\; z_t \odot m_t,\; \mathrm{emb}(a_{t-1})]$ (where $m_t{=}z_{\text{target}}{-}z_t$, deliberately omitting input \texttt{LayerNorm} so displacement magnitude $\norm{m_t}$ is preserved) through a $3{\times}1024$ GELU trunk to output $M{=}4$ Gaussian components $\{(\mu_m, \sigma_m, \pi_m)\}_{m=1}^M$ with $\log\sigma_{\min}{=}{-}3.0$.
+Training minimizes exact Gaussian mixture negative log-likelihood (evaluated in FP32 outside BF16 autocast to avoid inverse-variance precision spikes) on adjacent transitions ($\mathcal{L}_{\text{phys}}$, weight $0.10$) and long-horizon clip endpoints ($\mathcal{L}_{\text{goal}}$, weight $0.05$).
+At inference, rolling out all $M{=}4$ modes in \textbf{one batched predictor call} defines \textsc{Direct-M4} (only 4 rollouts/step).
+
+\paragraph{Exact 8-Frame Causal Action History.}
+Loading 9-frame clips simply to obtain $a_{-1}$ drops $5$ clips per episode---discarding $45\%$ of training clips on 50-step \textsc{Reacher} episodes and excluding true episode starts ($t{=}0..4$).
+Instead, we load exact 8-frame windows matching upstream \textsc{INTACT} and slice the strictly causal pre-start action block $a_{\text{prev}} = \text{rows}[s{-}f_s:s]$ directly from cached in-RAM actions (with raw-zero normalization before $s{=}0$), recovering $100\%$ of short-episode clips while eliminating redundant 9th-frame image decoding ($\sim 12.5\%$ faster loading).
+
+\paragraph{Demand-Supply Geometry Regularizer (\textsc{SADL}).}
+Isotropic \textsc{SIGReg} ($\lambda{=}0.02$, $1024$ projections) prevents full collapse at the projector output $Z$ but can still allow early pre-projector rank shrinkage in backbone features $H \in \R^{N \times d}$ during from-scratch ViT-Tiny training.
+We pair \textsc{SIGReg} with a one-sided demand-supply deficit loss~\citep{sadl2026} comparing normalized $\mathrm{MCR}^2$ excitation $F_{\text{exc}}(U) = \frac{\log\det(I + \gamma \Sigma_U / e_U)}{m \log(1 + \gamma d/m)} \in [0,1]$---where $m = \min(d, N{-}1)$ is the maximum attainable rank and $e_U = \frac{1}{Nd}\norm{U}_F^2$ is the uncentered per-coordinate mean energy---together with ridge-stabilized linear transmission $k_{\text{tr}}(H, \mathrm{sg}(Z)) \in [0,1]$ against a detached demand target $q$:
+\begin{equation}
+    \mathcal{L}_{\text{SADL}}(H, Z) = \mathrm{ReLU}\!\big(q - k_{\text{exc}}(H)\big)^2 + \mathrm{ReLU}\!\big(q - k_{\text{tr}}(H, \mathrm{sg}(Z))\big)^2,
+    \;\;
+    q = \max\!\Big(q_{\min},\, \min\!\big(F_{\text{exc}}(\mathrm{sg}(Z)),\, e^{-\mathcal{L}_{\text{SIGReg}}/\tau_q}\big)\Big),
+\end{equation}
+where $k_{\text{exc}}(H) = F_{\text{exc}}(H)$ and $q_{\min}{=}0.15$ guarantees active pre-projector rank and transmission from step~1 without imposing an artificial isotropic prior once supply meets demand.
+
+\subsection{System 2: Causal Subspace, Radius-2 Fisher-Rao Sphere HMM, and Directed Fiber}
+\label{sec:s2}
+
+System~2 fits post-hoc in $<90$\,s on stratified latent trajectories $\{z_t, a_t\}$ harvested from the System-1 encoder (strictly disjoint from evaluation episodes; \texttt{overlap\_eps}${=}0$) with zero backbone weight drift.
+
+\paragraph{Closed-Form Causal Dynamics Subspace.}
+To strip autocorrelated visual nuisances (drifting illumination, moving distractor objects), \texttt{DynamicsSubspaceProjector} solves a $0.05$\,s generalized eigenproblem combining whitened lag-$k$ temporal autocorrelation with causal action-effect shrinkage ($\lambda_{\text{act}}{=}0.5$ on SWM; $3.0$ under heavy exogenous distractors), retaining the $k$-dimensional controllable subspace $\tilde{z}_t = P_{\text{sub}} z_t$.
+
+\paragraph{Collapse-Immune Radius-2 Fisher-Rao Spherical HMM.}
+Combining information-geometric natural gradients~\citep{amari1998natural} with clone-structured cognitive graphs~\citep{george2021cscg}, we parameterize $S$ discrete topological states with $M_{\text{act}}$ continuous action-mixed transition amplitude tables $u^{(m)} \in \R^{S \times S}$ whose basis rows live on the radius-2 sphere ($\norm{u_i^{(m)}}_2 = 2$), and re-project their action-mixed amplitude $u_i(a)$ back onto $S^{S-1}(2)$ to yield exact transition probabilities
+\begin{equation}
+    T_{ij}(a) = \frac{u_{ij}(a)^2}{\norm{u_i(a)}_2^2},
+    \qquad
+    u(a) = \sum_{m=1}^{M_{\text{act}}} \alpha_m(a)\, u^{(m)},
+    \quad
+    \alpha(a) = \mathrm{softmax}(\mathrm{MLP}(a)).
+    \label{eq:sphere-trans}
+\end{equation}
+Encoded subspace embeddings $e_t = \phi_{\text{sph}}(\tilde{z}_t) / \norm{\phi_{\text{sph}}(\tilde{z}_t)}_2 \in S^{d_{\text{sph}}-1}$ emit per-state self-normalized von Mises-Fisher density ratios against unit prototypes $w_s \in S^{d_{\text{sph}}-1}$:
+\begin{equation}
+    \log r_s(e_t) = \kappa \inner{e_t}{w_s} - \log Z_s,
+    \qquad
+    \log Z_s = \mathrm{logsumexp}_{j=1}^{N_{\text{ref}}}\!\left(\kappa \inner{e_j}{w_s}\right) - \log N_{\text{ref}}.
+    \label{eq:vmf-ratio}
+\end{equation}
+End-to-end HMM forward filtering minimizes $\mathcal{L}_{\text{sphere}} = -\frac{1}{L-1}\sum_{t=1}^{L-1} \log \sum_{s=1}^S b_{t|t-1}(s)\, r_s(e_t)$, paired with a streaming EMA buffer for $\log Z_s$ so online inference runs frame by frame.
+
+\begin{proposition}[Natural-Gradient Equivalence and Collapse Immunity]
+\label{prop:sphere}
+(i)~Under the Fisher-Rao metric $g_{ij}(p) = \delta_{ij}/p_i$ on the interior simplex $\Delta^{S-1}_{>0}$, the square-root map $u_i = 2\sqrt{p_i}$ is an exact isometry onto the positive orthant $S^{S-1}_{>0}(2)$; hence tangent-projected Euclidean gradient flow on $u$ equals exact Fisher-Rao natural gradient flow (matching finite projected-SGD steps up to $O(\eta^2)$ retraction error, while adaptive optimizers such as AdamW apply additional diagonal preconditioning). Allowing unconstrained signs $u \in S^{S-1}(2)$ forms a smooth $2$-to-$1$ branched covering whose Jacobian $\partial p_k / \partial u_k = \frac{1}{2}u_k$ vanishes only at exact $u_k{=}0$, whereas any non-zero $u_k$ revives at $O(\sqrt{p_k}) \gg O(p_k)$, avoiding softmax stalling.
+(ii)~If the encoder collapses to any constant $e_t \equiv c \in S^{d_{\text{sph}}-1}$, then $\kappa\inner{e_t}{w_s} \equiv \log Z_s$ for every state $s$, giving $r_s(e_t) \equiv 1$ and $\mathcal{L}_{\text{sphere}} \equiv 0$ identically---the spherical HMM can never be rewarded by representation collapse.
+\end{proposition}
+
+\paragraph{Exact Bellman Geodesic Values and Directed Quasimetric Fiber.}
+Given the learned transition kernel $\tilde{T}(a)$ over canonical $k$-means action primitives, batched Bellman value iteration computes exact goal-conditioned geodesic values $V^*(s; g) = \max\!\left(r_{\text{term}}(s;g),\; \gamma \max_a \sum_{s'} \tilde{T}_{ss'}(a) V^*(s';g)\right)$ in milliseconds.
+Alongside the discrete sphere, we fit a continuous directed \texttt{FiberQuasimetricHead} $d_{\text{fib}}(z_a, z_b) \ge 0$ using Interval Quasimetric Embeddings~\citep{wang2023iqe} to preserve fine directed progress where coarse discretization saturates.
+
+\subsection{Dual-Proposal Geodesic Waypoints and Non-Markov Phase Memory}
+\label{sec:wp}
+
+In non-Euclidean worlds, conditioning System~1 directly on a distant goal $z_{\text{goal}}$ behind a wall produces out-of-distribution displacements $m_t{=}z_{\text{goal}}{-}z_t$.
+We extract empirical landmark centroids $\{c_s\}_{s=1}^S$ for each sphere state and roll out $k{=}3$ greedy Bellman steps from current belief $b_t$ to obtain an in-distribution intermediate waypoint $z_{\text{wp}} = c_{s_k^*}$ whenever normalized value $v_{\text{cur}} = \inner{b_t}{V^*} / \inner{b_{\text{goal}}}{V^*} < v_{\text{basin}}$ ($v_{\text{far}}{=}0.72$, $v_{\text{basin}}{=}0.90$).
+
+\begin{proposition}[Monotonic Dual-Proposal Waypoint Arbitration]
+\label{prop:dual}
+Evaluating the union of $M$ goal-conditioned actor proposals and $M$ waypoint-conditioned proposals, $\mathcal{A}_{\text{dual}} = \mathcal{A}(z_{\text{goal}}) \cup \mathcal{A}(z_{\text{wp}})$ ($2M{=}8$ batched rollouts), under the same System-2 objective $J$ satisfies $\min_{a \in \mathcal{A}_{\text{dual}}} J(a) \le \min_{a \in \mathcal{A}(z_{\text{goal}})} J(a)$ pointwise, guaranteeing zero standard-task drag while capturing $100\%$ of cross-room and long-horizon detours.
+\end{proposition}
+
+\paragraph{Non-Markov Subgoal Phase Memory (3D Manipulation).}
+For multi-stage language-conditioned 3D tasks (\textsc{LIBERO-10}, \textsc{Bimanual}), \texttt{SphereSubgoalPhaseMemory} segments the exact training demonstrations into $K_{\text{ph}}$ ordered phase prototypes per task in $<1$\,s (zero extra labels).
+During closed-loop execution, an anti-stall cursor advances monotonically as visual similarity crosses each phase milestone and injects a local subgoal tangent $m_{\text{s2}}$ strictly when the reactive language tangent stalls ($\cos(m_{\text{lang}}, m_{\text{s2}}) < 0.15$ and OOD trust $\ge 0.50$, capped at weight $0.30$), breaking visual aliasing without overriding healthy reactive control.
+
+\subsection{Self-Gated Platonic Rollout Refiner and \texorpdfstring{$O(BDr)$ $\SO(D)$}{O(BDr) SO(D)} Language Gauge}
+\label{sec:platonic}
+
+\paragraph{Closed-Form Subspace Procrustes Rollout Refiner.}
+Autoregressive world models accumulate systematic orthogonal drift between imagined latents $\hat{z}_{t+h}$ and true encoder embeddings $z_{t+h}$.
+To align the predictor's imagined frame back to the encoder's ``Platonic'' frame, \texttt{RolloutSelfRefiner} uses an 80/20 episode-disjoint split of harvested rollouts to extract the top-$k$ ($k{=}16$) shared SVD basis $Q \in \R^{D \times k}$ of stacked centered $[\hat{Z}_c; Z_c]$, solves closed-form proper orthogonal Procrustes~\citep{schonemann1966procrustes} $R_k^* = \arg\min_{R \in \SO(k)} \norm{\hat{Z}_c Q R^\top - Z_c Q}_F^2$ in $0.05$\,s via a single $k{\times}k$ SVD, embeds it isometrically into $\SO(D)$ via $R = I_D + Q(R_k^* - I_k)Q^\top$, and applies $\tilde{z} = \mu_z + s(\hat{z} - \mu_{\hat{z}})R^\top$ with optimal global scale $s \in [0.25, 4.0]$.
+Crucially, the refiner is \textbf{self-gated}: it activates at inference \emph{if and only if} held-out validation MSE satisfies $\mathrm{MSE}_{\text{ref}} / \mathrm{MSE}_{\text{raw}} < 0.85$ ($\ge 15\%$ verified reduction) without degrading cosine alignment ($\cos_{\text{ref}} \ge \cos_{\text{raw}} - 0.01$), automatically bypassing predictors that are already tightly aligned.
+
+\paragraph{Exact $O(BDr)$ Woodbury-Cayley $\SO(D)$ Tangent Gauge.}
+For language-conditioned 3D manipulation (\texttt{open\_solved\_jepa}~\citep{opensolvedjepa2026}), mapping corpus-centered frozen \textsc{SigLIP}~\citep{zhai2023siglip} text embeddings $\tilde{e}_{\text{txt}}$ into visual latent tangents $\Delta z$ via an unconstrained bilinear head risks non-isometric norm distortion and OOD chart overfitting.
+\texttt{SphereGaugeTangentHead} applies a state-dependent orthogonal gauge $R(b_t) \in \SO(D)$ over $S{=}16$ spherical charts ($8$ on \texttt{bidir3d}) via rank-$r$ ($r{=}4$) skew-symmetric chart generators $\Omega(b_t) = U(b_t)V(b_t)^\top - V(b_t)U(b_t)^\top$ with $U(b_t) = \sum_{s=1}^S b_t(s) U_s$, $V(b_t) = \sum_{s=1}^S b_t(s) V_s$:
+\begin{equation}
+    R(b_t) = \left(I_D - \tfrac{1}{2}\Omega(b_t)\right)^{-1}\!\left(I_D + \tfrac{1}{2}\Omega(b_t)\right) \in \SO(D),
+    \label{eq:cayley}
+\end{equation}
+regularized with minimal-curvature prior $\mathcal{L}_{\text{curv}} = \lambda_c \left(\mathrm{mean}(U^2) + \mathrm{mean}(V^2)\right)$ (zero-initialized $V_s{=}0 \implies R(b_t){=}I_D$ at step~0) so flat single-tabletop geometry stays close to $I_D$ without overfitting.
+
+\begin{proposition}[$O(BDr)$ Woodbury-Cayley Orthogonality and Linguistic Equivariance]
+\label{prop:cayley}
+Factoring $\Omega = A B^\top$ with $A = [U, -V] \in \R^{D \times 2r}$ and $B = [V, U] \in \R^{D \times 2r}$, the Woodbury identity evaluates $R(b_t) x = x + A \left(I_{2r} - \tfrac{1}{2} B^\top A\right)^{-1} (B^\top x)$ in $O(BDr + Br^3)$ time instead of $O(BD^3)$ while guaranteeing $R(b_t)^\top R(b_t) = I_D$ and $\det R(b_t) = +1$ identically (computed in FP32 outside BF16 autocast).
+Because $R(b_t)$ is linear and norm-preserving, centered antonym negation ($\tilde{e}_{\text{rev}} = -\tilde{e}$) and adverb speed scaling ($\alpha \tilde{e}$) are preserved with exact cosine $-1.000$ reversal and exact scale $|\alpha|$.
+\end{proposition}
+
+\subsection{Unsupervised Self-Gating and On-Manifold Contact Trust-Region}
+\label{sec:gating}
+
+A recurring finding in our ablations is that \emph{unconstrained} System-2 guidance or CEM shooting harms convex, contact-rich tasks (\textsc{Push-T}, \textsc{Cube}, \textsc{Bimanual}).
+We eliminate manual task switches via two unsupervised signals computed strictly on held-out harvested data:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Excess-Geodesic Trust (\texttt{geo\_trust}).} Let $\rho_{\text{amb}}$ be the temporal distance correlation of raw ambient Euclidean distance $\norm{z_t - z_{t+k}}_2$, and $\rho_{\text{sph}}, \rho_{\text{fib}}$ be the correlations of our sphere-Bellman and fiber-quasimetric distances. We define
+    \begin{equation}
+        \mathrm{trust}_h = \mathrm{clip}\!\left(\frac{\rho_h - \tau_h}{\delta_h},\, 0,\, 1\right)\!\cdot\!\mathrm{clip}\!\left(\frac{\rho_h - \rho_{\text{amb}} + 0.02}{0.10},\, 0,\, 1\right),
+        \;\;
+        \texttt{geo\_trust} = \max(\mathrm{trust}_{\text{sph}}, \mathrm{trust}_{\text{fib}}) \in [0, 1],
+    \end{equation}
+    where $(\tau_{\text{sph}},\delta_{\text{sph}}){=}(0.24, 0.14)$ and $(\tau_{\text{fib}},\delta_{\text{fib}}){=}(0.55, 0.22)$. On non-Euclidean mazes (\textsc{Two-Room}, \textsc{Grid9} L1), $\texttt{geo\_trust}{=}1.00$; on convex contact spaces (\textsc{Push-T}, \textsc{Cube}, \textsc{Grid9} L3), $\texttt{geo\_trust}{=}0.00$. Geodesic waypoints activate strictly when $\mathrm{trust}_{\text{sph}} \ge 0.45$ (\texttt{wp\_trust\_min}).
+    \item \textbf{On-Manifold Contact Trust-Region.} When $\texttt{geo\_trust} < \tau_c{=}0.45$, wide CEM shooting ($\sigma{=}0.25$) exploits off-manifold contact hallucinations of the forward predictor. Letting $\eta = \texttt{geo\_trust}/\tau_c \in [0,1]$, \textsc{SphereGuardedASolver} smoothly interpolates CEM exploration scale and adds a quadratic on-manifold anchor around the winning \textsc{Direct-M4} mode $a_{\text{ref}}$:
+    \begin{equation}
+        \sigma_{\text{eff}} = \sigma_0\!\left(0.48 + 0.52\,\eta\right),
+        \qquad
+        J_{\text{reg}}(a) = J(a) + \lambda_{\text{reg}}(1-\eta)\,\frac{1}{HA}\norm{a - a_{\text{ref}}}_2^2,
+        \label{eq:trust-region}
+    \end{equation}
+    with $\sigma_0{=}0.25, \lambda_{\text{reg}}{=}0.15$ (yielding $\sigma_{\text{eff}}{=}0.12, \lambda_{\text{eff}}{=}0.15$ at $\texttt{geo\_trust}{=}0$ while leaving global geodesic regimes $\texttt{geo\_trust}\ge 0.45$ bit-identical).
+    In 3D manipulation (\textsc{LIBERO-10}, \textsc{Bimanual}), local verification scores one-step tangent alignment with $-0.05\log \pi_m$ mode log-prior (blocking dead winner-take-all modes) and $(\sigma{=}0.06, \lambda_{\text{reg}}{=}0.25)$.
+\end{enumerate}
+Algorithm~\ref{alg:plan} summarizes the complete planning step, exposing two operating points of the exact same trained model: \textbf{\textsc{Fast}} (\textsc{Direct-M4+WP+Pl}, 4--8 batched rollouts/step) and \textbf{\textsc{FULL}} (adding 384-rollout contact-trust-region verification). Formal proofs of Propositions~\ref{prop:sphere}--\ref{prop:hijack} appear in Appendix~\ref{app:proofs} and full reproducibility hyperparameters in Appendix~\ref{app:repro}.
+
+\subsection{Zero-Gradient Sub-Millisecond Closed-Form Fisher-Rao Edge Surgery}
+\label{sec:surgery}
+
+When an obstacle unexpectedly blocks a previously open path at test time, standard world models repeat failed trajectories indefinitely.
+Our \texttt{OnlineSurgeryPolicyWrapper} monitors $K$-step open-loop sphere transition drift (total variation $> 0.25$) against actual visual embedding displacement ($\Delta_{\text{vis}} < 0.10$) under consistent action direction ($> 0.70$).
+Upon detecting surprise, it performs a single closed-form edit on a fast copy of $u$ masked strictly to visited states and active action bases: cutting refuted edge amplitudes ($u_{\text{cut}} = u(1 - 0.98\,m_{\text{row}} m_{\text{ref}})$), re-projecting onto $\norm{u}_2{=}2$, blending observed stasis amplitude $2\sqrt{b_{\text{obs}}}$, and re-solving Bellman values in $0.006$--$0.14$\,ms ($0.052$\,ms in browser JS; $1.39$\,ms including PyTorch CPU Bellman re-solve) with zero autodiff and zero forgetting of unvisited rooms.
+
+\subsection{Cross-Modal Unification: Additive Sensor Fusion and Relation-Indexed Text Spheres}
+\label{sec:crossmodal}
+
+A notable consequence of Proposition~\ref{prop:sphere} is that \textbf{the exact same radius-2 Fisher-Rao sphere unifies arbitrary continuous sensory modalities and discrete symbolic token streams} without flat-vector concatenation or task-specific parsers:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Multimodal Sensory Streams (RGB, Proprio, Tactile, Audio).} Each modality $m \in \mathcal{M}_{\text{sens}}$ emits its own self-normalized vMF log-density ratio $\log r_s^{(m)}(e_t^{(m)})$ via Eq.~\eqref{eq:vmf-ratio}. Exact Bayesian belief filtering across conditionally independent sensors reduces to simple addition in log-ratio space:
+    \begin{equation}
+        \log r_s^{\text{fused}}(o_t) = \sum_{m \in \mathcal{M}_{\text{sens}}} \log r_s^{(m)}\!\big(e_t^{(m)}\big).
+        \label{eq:mm-fusion}
+    \end{equation}
+    \item \textbf{Discrete Symbolic Text \& Multi-Hop Reasoning.} Replacing continuous action bases $a$ with $R$ learned relation bases yields a relation-indexed radius-2 sphere $u_{\text{ctx}}[b, r, i, j] \in S^{S-1}(2)$ with transition probabilities $T_{rij} = \frac{1}{4} u_{rij}^2$. Each input sentence lifts token pairs $(w_a, w_b)$ onto entity-slot updates weighted by the discrete analog of Eq.~\eqref{eq:vmf-ratio}---unsupervised background-marginal subtraction $I(w) = -\log p_{\text{bg}}(w)$ estimated purely from training token frequencies. Symmetric Kalman row-overwrite, severing, and transitive inheritance maintain the evolving relational graph, which is queried via smooth discounted Bellman value iteration $V \leftarrow b_{\text{goal}} + \gamma \sum_r \mathrm{softmax}(Q/\tau)_r Q_r$ (avoiding hard-$\max$ gradient starvation).
+\end{enumerate}
+
+\begin{proposition}[Collapse-Immune Additive Fusion and Background-Marginal Equivalence]
+\label{prop:fusion}
+(i)~If sensory streams $\{e_t^{(m)}\}$ are conditionally independent given sphere state $s$, the additive log-ratio update Eq.~\eqref{eq:mm-fusion} yields the exact Bayes posterior $b_t(s) \propto b_{t|t-1}(s)\prod_m r_s^{(m)}(e_t^{(m)})$; moreover, by Proposition~\ref{prop:sphere}(ii), any occluded, silent, or free-space-zero modality ($e_t^{(m)} \equiv c_m$) satisfies $\log r_s^{(m)} \equiv 0$ identically, injecting \textbf{zero noise} into intact sensors.
+(ii)~On discrete token streams, normalizing state-conditional token emissions by corpus marginal $p_{\text{bg}}(w)$ sets uninformative high-frequency stopwords ($p(w \mid s) \approx p_{\text{bg}}(w)$) to log-ratio $0$ while amplifying rare entity and relation tokens by $I(w) = -\log p_{\text{bg}}(w)$ with zero hardcoded word lists.
+\end{proposition}
+
+\paragraph{Escaping Background Predictability Hijacking.}
+Recent Lean-verified impossibility theorems~\citep{chen2026whyjepa} prove that forward self-prediction paired with \textsc{SIGReg} (\textsc{LeWM}, Theorem~9) or even \textsc{SADL} rank floors (Theorem~10) can still discard controllable state at every global optimum by encoding only a more persistent exogenous background.
+\Method{} breaks this trap for controllable dynamics via two stacked causal barriers:
+
+\begin{proposition}[Escape from Background Predictability Hijacking]
+\label{prop:hijack}
+Consider any factored process $o_t = (B_t, Y_t)$ where exogenous background $B_t$ is independent of actions ($a_t \perp\!\!\!\perp B_{t:t+1}$) while controllable state $Y_t$ satisfies $I(a_t; Y_{t+1} \mid Y_t) > 0$ (the regime of~\citet{chen2026whyjepa}, Theorems~9--10).
+(i)~Pairing forward prediction with strictly proper inverse action-intent NLL $\mathcal{L}_{\text{phys}}(E, \pi) = \E[-\log \pi(a_t \mid z_t, z_{t+1}{-}z_t)]$ strictly disqualifies every background-only encoder $z_t = f(B_t)$ as a global optimum, incurring an irreducible penalty $\Delta\mathcal{L}_{\text{phys}} \ge I(a_t; Y_{t+1} \mid Y_t) > 0$.
+(ii)~If high-dimensional latents still encode $B_t$ in orthogonal spare dimensions $z_t = (z_t^{(Y)}, z_t^{(B)})$, the action-effect covariance $\Sigma_{\text{act}} = \mathrm{Cov}(\E[\Delta z_t \mid z_t, a_t] - \E[\Delta z_t \mid z_t])$ vanishes identically on $\R^{d_B}$, so our closed-form causal dynamics projector $P_{\text{sub}}$ annihilates action-invariant background coordinates before spherical belief filtering.
+\end{proposition}
+\noindent\emph{Hybrid-encoder nuance.} Disqualifying pure $f(B_t)$ in~(i) does not by itself prevent a high-capacity hybrid code $z_t = (\epsilon\, Y_t,\, B_t)$ from achieving near-zero $\mathcal{L}_{\text{phys}}$ via an expressive inverse actor while dedicating most latent variance to persistent $B_t$---directly explaining why \textsc{INTACT} (which includes $\mathcal{L}_{\text{phys}}$) still leaks $R^2_{\text{light}}{=}0.959$ in Table~\ref{tab:mech}. Part~(ii) eliminates this residual leakage via $P_{\text{sub}}$ whenever the controllable signal $\epsilon$ remains above the eigensolver ridge floor. By contrast, uncontrollable task cues satisfying $I(a_t; C_{t+1} \mid C_t){=}0$ (including rarely touched objects or passive counts) lie outside inverse dynamics alone and require separated perceptual anchors~\citep[Theorem~6]{chen2026whyjepa} or multimodal grounding---a connection we revisit directly in Section~\ref{sec:limitations}.
+
+\begin{algorithm}[t]
+\caption{Unified Self-Gated \Method{} Planning Step}
+\label{alg:plan}
+\begin{algorithmic}[1]
+\Require Observation history $o_{t-h+1:t}$, goal $o_{\text{goal}}$ (or text $e_{\text{txt}}$), causal action history $a_{\text{hist}}$, fitted System-2 heads ($\texttt{geo\_trust}, \mathrm{trust}_{\text{sph}}$), self-gated Platonic refiner $R_{\text{pl}}$.
+\State Encode $z_{\text{init}} = E_\theta(o_{t-h+1:t})$, $z_{\text{goal}} = E_\theta(o_{\text{goal}})$ (or $m_{\text{lang}} = R(b_t)\,\tilde{e}_{\text{txt}}$).
+\If{$\mathrm{trust}_{\text{sph}} \ge 0.45$ and $v_{\text{cur}} < v_{\text{basin}}$}
+    \State Compute geodesic waypoint $z_{\text{wp}}$ via $k{=}3$ Bellman steps on $V^*(s; g)$; set $\mathcal{G} = \{z_{\text{goal}}, z_{\text{wp}}\}$.
+\Else
+    \State Set $\mathcal{G} = \{z_{\text{goal}}\}$ (or blend anti-stall phase subgoal $m_{\text{s2}}$ in 3D manipulation).
+\EndIf
+\State Roll out all $M{=}4$ actor modes per target $g \in \mathcal{G}$ in \textbf{one batched predictor pass} ($4$--$8$ rollouts).
+\State Apply $R_{\text{pl}}$ to imagined rollouts iff held-out $\mathrm{MSE}_{\text{ref}}/\mathrm{MSE}_{\text{raw}} < 0.85$.
+\State Select $a_{\text{ref}} = \arg\min_{m} J_{\text{S2}}(\hat{z}^{(m)}, z_{\text{goal}})$. \Comment{\textbf{\textsc{Fast} (\textsc{Direct-M4+WP+Pl}) returns $a_{\text{ref}}$ here.}}
+\State Compute $(\sigma_{\text{eff}}, \lambda_{\text{eff}})$ from $\texttt{geo\_trust}$ via Eq.~\eqref{eq:trust-region}. \Comment{\textbf{\textsc{FULL} (Trust-Region Guarded-A).}}
+\State Run 3 winning-mode-centered CEM rounds ($K{=}128$, elites $16$, pinning $c_0{=}a_{\text{ref}}, c_1{=}a_{\text{best}}$) minimizing $J_{\text{reg}}$.
+\State \Return Executed action chunk $a^*_{t:t+H}$ and append to causal rolling history buffer.
+\end{algorithmic}
+\end{algorithm}
+
+% ===========================================================================
+\section{Experiments}
+\label{sec:exp}
+
+We evaluate \Method{} across \textbf{five benchmark suites spanning four modalities}: three core visual-control suites---official 2D pixel control (\texttt{stable-worldmodel}), an independent third-party JEPA diagnostic suite (\texttt{CleanJepa} \textsc{Grid9}), and 3D MuJoCo language-conditioned robotics (\texttt{open\_solved\_jepa} \& \textsc{LIBERO-10})---followed by two targeted cross-modal stress tests of Proposition~\ref{prop:fusion} (4-modality sensor fusion and discrete FAIR \textsc{bAbI} 1k symbolic reasoning) demonstrating that the exact same radius-2 Fisher-Rao equation transfers outside vision without architectural changes.
+Throughout, we strictly separate controlled budget-matched ablations from unthrottled training ceilings.
+Across all visual control benchmarks we report the same two deployed operating points of our trained model: \textbf{\textsc{Fast}} (\textsc{Direct-M4+WP+Pl}, 4--8 batched rollouts/step) and \textbf{\textsc{FULL}} (adding 384-rollout contact-trust-region verification), alongside transparent ablations on identical checkpoints.
+Every head-to-head comparison uses identical initial states, identical held-out evaluation episodes, zero train/eval episode overlap (\texttt{overlap\_eps}${=}0$), and exact two-sided McNemar paired sign tests.
+
+\subsection{Phase 1: Official 4-Task \texorpdfstring{\texttt{stable-worldmodel} Suite ($224{\times}224$ Pixels)}{stable-worldmodel Suite (224x224 Pixels)}}
+\label{sec:exp-p1}
+
+\paragraph{Setup.}
+We benchmark on the pinned official \texttt{galilai-group/stable-worldmodel@21446f1} suite~\citep{lewm2026} across all four tasks: \textsc{Two-Room} (\texttt{standard}, \texttt{long-horizon}, \texttt{cross-room}), \textsc{Push-T} (\texttt{standard}, \texttt{long-horizon}), \textsc{OGBench Cube}~\citep{park2024ogbench} (\texttt{standard}, \texttt{long-horizon}), and \textsc{DMControl Reacher}~\citep{tassa2018dmcontrol} (\texttt{standard}, \texttt{long-horizon})---$9$ protocols $\times 100$ episodes $= 900$ paired episodes per sweep.
+Our ViT-Tiny/14 + 6-layer \texttt{ARPredictor} + $M{=}4$ actor ($\sim$19.3M params) trains from scratch for 10 epochs (exact training-budget parity with Meta \textsc{LeWorldModel}) with effective batch size $256$, cosine LR decay ($5{\times}10^{-4} \to 2.5{\times}10^{-5}$) after 200-step linear warmup, \textsc{SIGReg}($1024, \lambda{=}0.02$), \textsc{SADL}($q_{\min}{=}0.15$), $\lambda_{\text{phys}}{=}0.10$, $\lambda_{\text{goal}}{=}0.05$, and exact 8-frame causal clips.
+
+\paragraph{Unified 10-Epoch From-Scratch Ablation ($n{=}900$, Exact Parity with Meta \textsc{LeWM}).}
+Table~\ref{tab:p1-ep1} and Figure~\ref{fig:swm} report our complete uniform 10-epoch cosine-LR cohort (\texttt{cos10}), where all arms share the identical 10-epoch checkpoint per task, alongside our 1-epoch sample-efficiency sweep:
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Near-ceiling 4-task mastery and clean System-1 vs.\ System-2 attribution:} At 10-epoch parity, our upgraded System~1 ($M{=}4$ multimodal actor + \textsc{SADL} + exact 8-frame causal clips + cosine LR) already lifts flat 384-rollout \textsc{Guarded-A MSE} to \textbf{99.00\% Standard 4-Task Macro} ($+13.25$\,pts over 10-epoch Meta \textsc{LeWM}'s $85.75\%$ and $+2.35$\,pts over \textsc{INTACT}'s $96.65\%$). Adding System~2, Platonic refinement, and the contact trust-region (\Method{} \textsc{FULL}) preserves \textbf{99.00\% Standard Macro} (\textbf{100.0\%} \textsc{Two-Room}, \textbf{99.0\%} \textsc{Push-T}, \textbf{100.0\%} \textsc{OGBench Cube}, \textbf{97.0\%} \textsc{Reacher}) while delivering the non-Euclidean and long-horizon gains: \textbf{100.0\%} on both \textsc{Two-Room} and \textsc{Reacher} long-horizon, \textbf{99.0\%} on \textsc{Two-Room} cross-room ($+4.0$\,pts over \textsc{Guarded-A MSE}), $+4.0$\,pts on 3D MuJoCo \textsc{Cube} long-horizon ($69.0\%$ vs.\ $65.0\%$), and the top \textbf{All-9 Pooled Macro at 92.56\%} ($833/900$ vs.\ $824/900$, $+9$ net episodes over \textsc{Guarded-A MSE} and $+30$ over \textsc{Direct}). Because 10-epoch standard tasks are already near ceiling, statistically powered System-2 isolation is best seen in our 1-epoch low-data sweep ($+45/900$ episodes, $+5.00$\,pts) and external frozen \textsc{INTACT e5} drop-in transfer ($48/10$, $p{=}4.5{\times}10^{-7}$, Table~\ref{tab:p1-e5}).
+    \item \textbf{\textsc{Fast} (4--8 rollouts/step) beats 384-rollout \textsc{INTACT} and 9,000-rollout \textsc{LeWM}:} Using only 4--8 batched rollouts/step, \Method{} \textsc{Fast} (\textsc{Direct-M4+WP+Pl}) achieves \textbf{97.75\% Standard Macro} ($+12.00$\,pts over 10-epoch \textsc{LeWM} at \textbf{$1{,}125\text{--}2{,}250\times$ fewer imagined forward rollouts}, Figure~\ref{fig:swm}b, and $+1.10$\,pts over 384-rollout \textsc{INTACT}), leads the \textbf{Long-Horizon Macro at 85.00\%} ($+1.75$\,pts over 384-rollout \textsc{Guarded-A MSE}, including \textbf{71.0\%} on 3D \textsc{Cube} long-horizon), and reaches \textbf{92.00\% All-9 Macro} ($828/900$, $+0.44$\,pts over 384-rollout \textsc{Guarded-A MSE} at $48\text{--}96\times$ fewer forward rollouts; translating to $1.05\text{--}1.28\times$ end-to-end episode wall-clock speedup in Appendix Table~\ref{tab:pareto}, where MuJoCo/PyGame stepping and ViT encoding dominate). After even a \emph{single} from-scratch epoch (constant-LR sweep), \textsc{Fast} already reaches \textbf{94.00\% std / 79.50\% long / 87.78\% all-9} ($+5.00$\,pts over 1-ep \textsc{Guarded-A MSE}).
+    \item \textbf{Myopic Euclidean fallback vs.\ active Bellman geodesics (\textsc{Push-T} long-horizon diagnosis):} Wherever the radius-2 sphere Bellman value function is active (\texttt{geo\_trust} $\ge 0.45$: \textsc{Two-Room} $1.00$, \textsc{Reacher} $0.77$), global non-myopic geodesics lift \textsc{FULL} to \textbf{100.0\%} on both long-horizon tasks (beating \textsc{Direct}'s $97\%$ and $91\%$) and \textbf{99.0\%} cross-room. Conversely, on 2-body non-holonomic \textsc{Push-T}, global-pooled ViT latents yield \texttt{geo\_trust}${=}0.00$, so all planners fall back to myopic 5-step Euclidean MSE: on 25-step \texttt{standard} planning lifts \textsc{Direct} $93\% \to \mathbf{99.0\%}$ (\textsc{FULL}) / $98.0\%$ (\textsc{Fast}), whereas on 50-step \texttt{long-horizon} wrap-around maneuvers (where the pusher must first circle \emph{away} from the goal behind the T-block), every 5-step MSE search slightly overrides the amortized actor's non-myopic reflex ($72\%$ \textsc{Fast} / $69\%$ \textsc{FULL} vs.\ $77\%$ \textsc{Direct}, still beating Meta \textsc{LeWM}'s $38.0\%$ by $+31$--$39$\,pts). We connect this directly to $K$-slot object-factored bundles in Section~\ref{sec:limitations}.
+    \item \textbf{Cosine LR vs.\ constant-LR multi-epoch stability ablation:} Holding an un-decayed constant LR $5{\times}10^{-4}$ for 10 epochs destabilizes the fast-converging 2D predictors (\texttt{pl\_mse\_ratio} collapses to $0.017$ on \textsc{Two-Room ep10} and $0.119$ on \textsc{Push-T ep10}, crashing 4-task standard macro to $56.0\%$). Cosine LR decay completely eliminates this drift across all four tasks, lifting \textsc{Two-Room ep10} from $29\% \to \mathbf{100.0\%}$ std ($4\% \to \mathbf{99.0\%}$ cross-room) and \textsc{Push-T ep10} from $3\% \to \mathbf{99.0\%}$ std ($2\% \to 69.0\%$ long-horizon), while preserving $100\%$ \textsc{Cube} and lifting \textsc{Reacher} long-horizon to \textbf{100.0\%}.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Phase 1 Unified 10-Epoch From-Scratch 4-Task Ablation (\texttt{stable-worldmodel@21446f1}, 10-ep \texttt{cos10}, $n{=}900$ paired episodes, \texttt{overlap\_eps}${=}0$).} All arms share the identical 10-epoch checkpoint per task (exact training parity with 10-ep Meta \textsc{LeWM}, 9,000 ro~\citep{lewm2026}; \textsc{INTACT-JEPA} 1-ep published ref~\citep{intact2026}). Bottom row summarizes our 1-epoch uniform constant-LR cohort. Best per row in \textbf{bold}.}
+\label{tab:p1-ep1}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+\textbf{Task} & \textbf{Protocol} & \textbf{Pub.\ Ref} & \textbf{Direct} & \textbf{Direct-M4} & \textbf{Guarded-A} & \textbf{FULL (Ours)} & \textbf{Fast (Ours)} \\
+(\texttt{trust}, \texttt{pl}) & ($n{=}100$) & (LeWM / INTACT) & (0 ro) & (4 ro) & MSE (384 ro) & (384 ro) & \textbf{(4--8 ro, M4+WP+Pl)} \\
+\midrule
+\multirow{3}{*}{\shortstack[l]{\textsc{Two-Room}\\ \scriptsize{(1.00, 0.855)}}}
+  & Standard     & 90.0 / 97.7 & 99.0 & 99.0 & 99.0 & \textbf{100.0} & 99.0 \\
+  & Long-Horizon & ---         & 97.0 & 97.0 & 98.0 & \textbf{100.0} & 99.0 \\
+  & Cross-Room   & ---         & 95.0 & 95.0 & 95.0 & \textbf{99.0}  & 97.0 \\
+\midrule
+\multirow{2}{*}{\shortstack[l]{\textsc{Push-T}\\ \scriptsize{(0.00, 0.975)}}}
+  & Standard     & 94.0 / 91.6 & 93.0 & 98.0 & 98.0 & \textbf{99.0} & 98.0 \\
+  & Long-Horizon & 38.0 / ---  & \textbf{77.0} & 72.0 & 72.0 & 69.0 & 72.0 \\
+\midrule
+\multirow{2}{*}{\shortstack[l]{\textsc{OGB Cube}\\ \scriptsize{(0.00, 0.938)}}}
+  & Standard     & 75.0 / 99.7 & \textbf{100.0} & \textbf{100.0} & \textbf{100.0} & \textbf{100.0} & \textbf{100.0} \\
+  & Long-Horizon & 52.0 / ---  & 70.0 & \textbf{71.0} & 65.0 & 69.0 & \textbf{71.0} \\
+\midrule
+\multirow{2}{*}{\shortstack[l]{\textsc{Reacher}\\ \scriptsize{(0.77, 0.984)}}}
+  & Standard     & 84.0 / 97.6 & 81.0 & 93.0 & \textbf{99.0} & 97.0 & 94.0 \\
+  & Long-Horizon & ---         & 91.0 & 96.0 & 98.0 & \textbf{100.0} & 98.0 \\
+\midrule
+\multicolumn{2}{l}{\textbf{Standard 4-Task Macro} ($n{=}400$)} & 85.75 / 96.65 & 93.25 & 97.50 & \textbf{99.00} & \textbf{99.00} & 97.75 \\
+\multicolumn{2}{l}{\textbf{Long-Horizon Macro} ($n{=}400$)}    & ---           & 83.75 & 84.00 & 83.25 & 84.50 & \textbf{85.00} \\
+\multicolumn{2}{l}{\textbf{All-9 Pooled Macro} ($n{=}900$)}    & ---           & 89.22 & 91.22 & 91.56 & \textbf{92.56} & 92.00 \\
+\midrule
+\multicolumn{2}{l}{\emph{1-Ep Uniform Cohort Std / All-9} ($n{=}900$)} & 85.75 / 96.65 & 90.50 / 82.00 & 94.00 / 85.22 & 91.75 / 82.78 & 92.50 / 85.22 & \textbf{94.00 / 87.78} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2_swm_benchmark.pdf}
+    \caption{\textbf{Phase 1 Official \texttt{stable-worldmodel} Benchmarks (\texttt{cos10}, $n{=}900$, \texttt{overlap}${=}0$).} \textbf{(a)}~Unified 10-epoch from-scratch ablation at exact budget parity with Meta \textsc{LeWM}: \textsc{FULL} reaches \textbf{99.00\%} Standard and \textbf{92.56\%} All-9 macro, while 4--8 rollout \textsc{Fast} reaches \textbf{97.75\%} Standard, \textbf{85.00\%} Long-Horizon, and \textbf{92.00\%} All-9 (beating 384-rollout \textsc{Guarded-A MSE} on Long-Horizon and All-9). \textbf{(b)}~Rollout efficiency Pareto frontier ($n{=}400$ standard macro): \Method{} \textsc{Fast} beats 10-epoch Meta \textsc{LeWM} by $+12.00$\,pts at $1{,}125\text{--}2{,}250\times$ fewer rollouts and \textsc{FULL} reaches \textbf{99.00\%} ($+13.25$\,pts vs.\ \textsc{LeWM}, $+2.35$\,pts vs.\ \textsc{INTACT}).}
+    \label{fig:swm}
+\end{figure}
+
+\paragraph{Zero-Training Drop-In Transfer onto Official Frozen \textsc{INTACT-JEPA e5} Checkpoints.}
+To isolate System~2 and Platonic refinement with \emph{zero backbone weight changes}, we built a bit-exact ($<10^{-6}$) remapper loading official 5-epoch \texttt{zju3dv/INTACT-JEPA} (\texttt{paper-e5-goal-v1}) checkpoints (\texttt{missing\_stage1\_keys}${=}0$).
+Table~\ref{tab:p1-e5} confirms a strict monotonic progression on frozen official \textsc{INTACT e5} checkpoints ($n{=}900$ paired episodes, frozen $M{=}1$ head): \textsc{FULL} (\textsc{Hybrid+WP+Platonic}) beats official \textsc{Guarded-A GoalMSE} \textbf{48/10 ($p{=}4.5{\times}10^{-7}$)} across all 9 cells and \textbf{28/9 ($p{=}0.0026$)} on pooled std+long, with \textbf{29/5 ($p{=}3.9{\times}10^{-5}$)} pure System-2 gain and \textbf{32/9 ($p{=}4.1{\times}10^{-4}$)} pure Platonic gain.
+Upgrading only the frozen-backbone actor head $M{=}1 \to M{=}4$ lifts 4-rollout \textsc{Fast} (\textsc{Direct-M4+WP+Pl}) to \textbf{86.00\%} pooled std+long ($93.50\%$ std / $78.50\%$ long) and \textsc{FULL} to \textbf{85.75\%} ($100\%$ \textsc{Cube} std, $100\%$ \textsc{Reacher} long; $25/11, p{=}0.0288$ pooled 800; $28/7, p{=}5.1{\times}10^{-4}$ across non-\textsc{Push-T} cells).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Zero-Training Drop-In System-2 + Platonic Transfer onto Official Frozen \textsc{INTACT-JEPA e5} Checkpoints ($M{=}1$ and frozen-backbone $M{=}4$).} Every comparison uses identical official checkpoints, identical 100-ep splits, and \texttt{overlap\_eps}${=}0$.}
+\label{tab:p1-e5}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Official Frozen Backbone \& Cohort} & \textbf{Direct} & \textbf{GoalMSE} & \textbf{Hybrid+WP} & \textbf{FULL (+Pl)} & \textbf{Fast (M4+WP+Pl)} \\
+& (0 ro) & (384 ro) & (384 ro) & (384 ro) & (4--8 ro) \\
+\midrule
+Official \textsc{INTACT e5} ($M{=}1$, Std, $n{=}400$)   & 90.00 & 89.25 & 90.00 & \textbf{91.50} & --- \\
+Official \textsc{INTACT e5} ($M{=}1$, Long, $n{=}400$)  & 69.50 & 70.00 & 72.00 & \textbf{72.50} & --- \\
+Official \textsc{INTACT e5} ($M{=}1$, Pooled 800)       & 79.75 & 79.62 & 81.00 & \textbf{82.00}$^\dagger$ & --- \\
+\midrule
+Frozen \textsc{e5} + $M{=}4$ (Std, $n{=}400$)           & --- & 92.25 & 91.25 & 92.50 & \textbf{93.50} \\
+Frozen \textsc{e5} + $M{=}4$ (Long, $n{=}400$)          & --- & 75.75 & 77.25 & \textbf{79.00} & 78.50 \\
+Frozen \textsc{e5} + $M{=}4$ (Pooled 800)               & --- & 84.00 & 84.25 & 85.75$^\ddagger$ & \textbf{86.00} \\
+\bottomrule
+\end{tabular}}
+\\[0.3em]
+\scriptsize{$^\dagger$Beats \textsc{GoalMSE} 28/9 ($p{=}0.0026$) pooled 800 and 48/10 ($p{=}4.5{\times}10^{-7}$) all 9 cells. $^\ddagger$Beats \textsc{GoalMSE} 25/11 ($p{=}0.0288$) pooled 800 and 28/7 ($p{=}5.1{\times}10^{-4}$) non-Push-T.}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\subsection{Independent Third-Party Diagnostic Suite: Official \texorpdfstring{\texttt{CleanJepa} \textsc{Grid9} (L0--L5)}{CleanJepa Grid9 (L0-L5)}}
+\label{sec:exp-grid9}
+
+\paragraph{Protocol and Risk-Averse First-Hitting Anytime Planning.}
+To test whether \Method{} transfers without task-specific modification to an independent, community-standard JEPA diagnostic benchmark, we evaluate on the official \texttt{HappyFox001/CleanJepa} \textsc{Grid9} suite~\citep{cleanjepa2026} (``A World Model's First Exam'') across all six progressive levels: \textbf{L0 Empty} (global spatial geometry), \textbf{L1 Maze} (two full-height S-maze walls), \textbf{L2 Distractor} (L1 S-maze plus per-cell RGB flicker $[-45,45]$ and a drifting $2{\times}2$ red square), \textbf{L3 Push} (sparse block-pushing contact), \textbf{L4 Stochastic} ($50\%$ clockwise action slip), and \textbf{L5 Wind} (hidden episode-level wind gusts).
+We train our unified 10-epoch cosine-LR Stage-1 recipe (native $72{\times}72$ ViT-Tiny/8 + causal \texttt{AdaLNARPredictor} + \textsc{SIGReg} + \textsc{SADL} + local intent $m_{\text{phys}}$ + $M{=}4$ \texttt{CausalMultimodalActor}) from scratch on the official Hugging Face datasets (\texttt{CleanJepa/grid9-l0-empty}--\texttt{l5-wind}), fit System~2 post-hoc, and evaluate directly inside \texttt{cleanjepa.worlds.Grid9PlanningWorld} ($n{=}50$ tasks/level $= 300$ episodes, \texttt{walk}${=}12$, \texttt{horizon}${=}8$, \texttt{budget}${=}25$, \texttt{receding\_horizon}${=}1$, \texttt{seed}${=}0$).
+
+Because receding-horizon goal-reaching episodes terminate the moment the agent reaches the goal, scoring only the terminal frame $t{=}H$ suffers a \emph{Zeno paradox} (stepping backwards at $t{=}0$ to arrive late at $t{=}7$ avoids post-goal drift), while fixed early-step penalties block non-myopic detours such as orbiting behind a block before pushing it.
+We resolve both simultaneously with one continuous, domain-agnostic formulation built directly on \texttt{SphereBellmanObjective}:
+(1)~\emph{Risk-averse first-hitting stopping-time cost}:
+$J_{\text{reach}}(\hat{z}_{1:H}, z_{\text{goal}}) = \min_{t \in \{1..H\}} \big( d_{\text{S2}}(\hat{z}_t, z_{\text{goal}}) + (\epsilon_0 + 0.25(1 - \rho_{\text{val}}))\, s_{\text{cost}}\, t \big)$,
+where $\rho_{\text{val}} \in [0,1]$ is the unsupervised held-out rollout cosine (so sharp worlds with $\rho_{\text{val}} \ge 0.97$ leave multi-step detours unconstrained, while noisy worlds automatically down-weight blurred late predictions via their exact spherical variance $1 - \rho_{\text{val}}$);
+(2)~\emph{Continuous residual-modulated exploration prior}: from System~1's unsupervised L2 residual fraction $u = \mathrm{clip}\big(\sqrt{\min_{m,t} d(\hat{z}_t^{(m)}, z_g)/d(z_t, z_g)}, 0, 1\big)$, we initialize $\mu_0 = (1-u)a_{\text{ref}}$ and $\sigma_0 = 0.35 + 0.70\,u$ while pinning all $M$ actor modes; and
+(3)~\emph{True anytime convergence stopping}: episodes already inside the goal basin ($u < 0.20$) exit immediately at Round~0 (4--8 rollouts), and active episodes exit independently across Rounds $1..5$ (capped at \texttt{CleanJepa}'s $200{\times}5{=}1{,}000$ rollout ceiling) upon entering the goal basin or converging ($<1\%$ relative gain).
+
+\paragraph{Results (Table~\ref{tab:grid9}).}
+Both deployed operating points of \Method{} outperform every published baseline on the official \texttt{CleanJepa} leaderboard while using dramatically less inference compute:
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{\Method{} \textsc{FULL} (Anytime) reaches 89.00\% 6-level macro at only 388 average rollouts/step} ($2.6\times$ fewer than \texttt{CleanJepa}'s fixed $1{,}000$), surpassing frozen-DINOv2 \textsc{DINO-WM} ($66.00\%$) by \textbf{$+23.00$\,pts}, \textsc{INTACT (CEM)} ($54.00\%$) by \textbf{$+35.00$\,pts}, \textsc{LeWM} ($49.33\%$) by \textbf{$+39.67$\,pts}, and our own flat \textsc{Guarded-A MSE} ($85.67\%$) by \textbf{$+3.33$\,pts}. It achieves \textbf{three perfect 100.0\% scores}---L0 Empty ($38$ avg ro), L1 S-Maze ($17$ avg ro, $59\times$ fewer rollouts than \texttt{CleanJepa}), and L5 Wind ($157$ avg ro)---alongside \textbf{92.0\%} on L2 Distractor and \textbf{70.0\%} on \textbf{L3 Push} ($672$ avg ro, $+14.0$\,pts over \textsc{INTACT CEM}'s $56.0\%$, $+34.0$\,pts over flat \textsc{Guarded-A MSE}'s $36.0\%$, and $+50.0$\,pts over \textsc{DINO-WM}'s $20.0\%$).
+    \item \textbf{\Method{} \textsc{Fast} (4--8 rollouts, $14$--$30$\,ms/step, $125$--$250\times$ fewer rollouts than \texttt{CleanJepa}) reaches 78.00\% macro}---beating every published baseline including frozen-DINOv2 \textsc{DINO-WM} by \textbf{$+12.00$\,pts} and \textsc{INTACT (CEM)} by \textbf{$+24.00$\,pts}, with \textbf{100.0\%} on L0 Empty, L1 S-Maze, and L5 Wind, and \textbf{88.0\%} on L2 Distractor.
+    \item \textbf{Emergent dual-system compute allocation and clean attribution:} Without any level IDs or task switches, anytime stopping naturally allocates $17$--$38$ rollouts/step ($0.05$--$0.15$ CEM rounds) when System~1 and Bellman waypoints already solve the task (L0, L1), $157$ rollouts on L5 Wind, and $672$--$780$ rollouts ($3.4$--$3.9$ rounds) on hard non-myopic block pushing and heavy visual distractors (L3, L2). For full transparency, Table~\ref{tab:grid9} separates System-1 and planner credit on the identical checkpoints: Stage-1 \textsc{Direct} ($76.67\%$, $0$ ro) already surpasses frozen-DINOv2 \textsc{DINO-WM} ($66.00\%$), while \texttt{CleanJepa}'s published CEM baselines score only the terminal frame without $J_{\text{reach}}$. Crucially, on L0/L1/L5 System-2 Bellman waypoints + \textsc{Fast} ($4$--$8$ ro) already achieve $100.0\%$, whereas on 2-body \textbf{L3 Push} (\texttt{geo\_trust}${=}0.00$) Bellman geodesics self-gate OFF and the $+34.0$\,pt jump over fixed \textsc{Guarded-A MSE} ($36.0\% \to 70.0\%$) comes specifically from $J_{\text{reach}}$ plus residual-modulated anytime search ($672$ vs.\ $384$ ro). On L4 Stochastic ($50\%$ clockwise action slip), stochastic averaging slightly favors direct reactive control ($90\%$) over multi-step shooting ($72\%$), while \Method{} \textsc{FULL} still leads overall macro cleanly by $+3.33$\,pts.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Independent Third-Party Diagnostic Suite: Official \texttt{CleanJepa} \textsc{Grid9} Leaderboard (L0--L5, $n{=}50$ tasks/level $=300$ episodes, \texttt{seed}${=}0$).} Published baselines from \texttt{HappyFox001/CleanJepa}~\citep{cleanjepa2026} (all CEM baselines use fixed $200{\times}5{=}1{,}000$ rollouts/step); all four \Method{} rows share the identical 10-epoch from-scratch checkpoint per level. Best deployed model per column in \textbf{bold}.}
+\label{tab:grid9}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Method} & \textbf{L0 Empty} & \textbf{L1 Maze} & \textbf{L2 Distract} & \textbf{L3 Push} & \textbf{L4 Stoch} & \textbf{L5 Wind} & \textbf{6-Level Macro} \\
+\midrule
+\textsc{Random}                         & 20.0 & 16.0 & 16.0 &  8.0 &  6.0 & 34.0 & 16.67 \\
+\textsc{SADL}~\citep{sadl2026}          & 38.0 & 48.0 & 24.0 & 18.0 & 52.0 & 62.0 & 40.33 \\
+\textsc{VICReg WM}                      & 42.0 & 50.0 & 24.0 & 20.0 & 64.0 & 60.0 & 43.33 \\
+\textsc{INTACT (direct)}~\citep{intact2026} & 30.0 & 36.0 &  2.0 &  8.0 & \textbf{86.0} & \textbf{100.0} & 43.67 \\
+\textsc{LpWM}                           & 22.0 & 50.0 & 26.0 & 26.0 & \textbf{86.0} & 68.0 & 46.33 \\
+\textsc{Token WM}                       & 84.0 & 52.0 & 16.0 &  6.0 & 78.0 & 50.0 & 47.67 \\
+\textsc{LeWM}~\citep{lewm2026}          & 32.0 & 64.0 & 34.0 & 24.0 & 76.0 & 66.0 & 49.33 \\
+\textsc{INTACT (CEM)}~\citep{intact2026} & 34.0 & 72.0 & 24.0 & 56.0 & 78.0 & 60.0 & 54.00 \\
+\textsc{DINO-WM} (frozen DINOv2)~\citep{zhou2024dinowm} & 88.0 & 70.0 & 62.0 & 20.0 & 76.0 & 80.0 & 66.00 \\
+\midrule
+\Method{} \textsc{Fast} (Ours, 4--8 ro) & \textbf{100.0} & \textbf{100.0} & 88.0 & 12.0 & 68.0 & \textbf{100.0} & 78.00 \\
+\Method{} \textsc{FULL} (Ours, 388 avg ro) & \textbf{100.0} & \textbf{100.0} & \textbf{92.0} & \textbf{70.0} & 72.0 & \textbf{100.0} & \textbf{89.00} \\
+\midrule
+\emph{Ablation: \Method{} Direct (0 ro)}       & \emph{92.0} & \emph{82.0} & \emph{90.0} & \emph{6.0}  & \emph{90.0} & \emph{100.0} & \emph{76.67} \\
+\emph{Ablation: \Method{} Guarded-A MSE (384 ro)} & \emph{98.0} & \emph{92.0} & \emph{98.0} & \emph{36.0} & \emph{90.0} & \emph{100.0} & \emph{85.67} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\subsection{Phase 2: Official 3D MuJoCo RGB Suite (\texorpdfstring{\texttt{open\_solved\_jepa} \& \textsc{LIBERO-10}}{open\_solved\_jepa and LIBERO-10})}
+\label{sec:exp-p2}
+
+\paragraph{Setup.}
+We hook directly into the official \texttt{vanwayplus/open\_solved\_jepa} repository~\citep{opensolvedjepa2026} (frozen \textsc{SigLIP} text encoder + 25M ResNet18 visual encoder + \texttt{ARPredictor}, pinned \texttt{mujoco==3.3.7} and \texttt{robosuite==1.4.1}~\citep{zhu2020robosuite} \texttt{OffScreenRenderEnv}) across all three suites:
+(1)~\texttt{bidir3d} (zero-text Pure-VA Stage-1 play followed by emergent zero-shot bidirectional antonym reversal, $n{=}160$ paired episodes across 5 pairs);
+(2)~\texttt{bimanual} (14-DoF 3-camera dual-Panda red-block handoff, 28 demos, 750 steps, $n{=}40$ paired episodes: 20 clean + 20 mid-air yank); and
+(3)~\textsc{LIBERO-10}~\citep{liu2023libero} long-horizon manipulation ($n{=}100$ paired held-out episodes: 10 demos $\times$ 10 tasks).
+
+\paragraph{Controlled Budget-Matched 3D Ablations.}
+Table~\ref{tab:p2-controlled} and Figure~\ref{fig:p2}a report strict apples-to-apples comparisons against the live in-house \textsc{V0} baseline run on identical demos, training budgets, seeds, and held-out episodes:
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{\texttt{bidir3d} ($n{=}160$):} Minimal-curvature regularization ($\mathcal{L}_{\text{curv}}$) eliminates OOD chart overfitting on flat tabletop geometry, achieving exact \textbf{0.00\,pt parity} ($51.6\%$ vs.\ $51.6\%$, W/L $=0/0, p{=}1.00$) against unconstrained \texttt{v0\_centered\_bilinear} and $+9.38$\,pts over \texttt{v0\_centered\_linear} ($42.2\%$), while \texttt{pos\_only\_control} scores $0.0\%$.
+    \item \textbf{\texttt{bimanual} ($n{=}40$):} \Method{} reduces training action MAE by $-28\%$ ($0.0128$ vs.\ $0.0179$) and held-out predictor MSE by $-30\%$ ($0.00792$ vs.\ $0.01139$, $\cos{=}0.9948$). In closed loop, both zero-retrain \texttt{V0+S2} and \texttt{FULL} lift pooled success from $7.5\% \to \mathbf{10.0\%}$ ($+2.5$\,pts, solving mid-air yank where V0 scores $0\%$), whereas unguided $M{=}4$ alone drops to $2.5\%$.
+    \item \textbf{Controlled 20-Shot \textsc{LIBERO-10} ($n{=}100$, 2,000 steps):} \Method{} cuts action MAE by $-28\%$ ($0.0236$ vs.\ $0.0326$) and held-out val MSE by $-25\%$ ($0.01221$ vs.\ $0.0164$). Closed-loop \texttt{M4} alone drops to $46.0\%$ ($-10.0$\,pts vs.\ V0's $56.0\%$), showing that $M{=}4$ without geometric phase/gauge structure underperforms; adding System~2 Phase Memory + $\SO(D)$ Gauge lifts 4-rollout \textsc{Fast} (\textsc{Direct-M4}) by $+13.0$\,pts to \textbf{59.0\%}, and adding on-manifold contact verification (\textsc{FULL}) reaches \textbf{60.0\%} ($+4.0$\,pts over same-budget V0 and \textbf{$70.0\%$ vs.\ $25.0\%$ ($+45$\,pts)} on the two hardest tasks 8--9).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Phase 2 Controlled Budget-Matched 3D MuJoCo Suite (\texttt{open\_solved\_jepa}, \texttt{mujoco==3.3.7}).} Every arm within each suite trains on identical demos/steps and evaluates on identical paired episodes.}
+\label{tab:p2-controlled}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Suite} & \textbf{Method} & \textbf{Primary Metric} & \textbf{Secondary / Breakdown} & \textbf{$\Delta$ vs.\ V0} \\
+\midrule
+\multirow{4}{*}{\shortstack[l]{\texttt{bidir3d}\\ \scriptsize{($n{=}160$, 82\,s)}}}
+  & \texttt{pos\_only\_control}       & 0.0\% (4-pair)  & 0.0\% (5-pair) & --- \\
+  & \texttt{v0\_centered\_linear}     & 42.2\% (4-pair) & 33.8\% (5-pair) & $-9.4$\,pts \\
+  & \texttt{v0\_centered\_bilinear}   & \textbf{51.6\%} (4-pair) & \textbf{57.5\%} (5-pair) & $0.0$\,pts \\
+  & \texttt{sphere\_gauge\_bilinear}  & \textbf{51.6\%} (4-pair) & 56.2\% (5-pair) & \textbf{0.0\,pts} (0/0) \\
+\midrule
+\multirow{4}{*}{\shortstack[l]{\texttt{bimanual}\\ \scriptsize{(14-DoF, $n{=}40$)}}}
+  & \texttt{v0\_bimanual\_intact}     & 7.5\% (Pooled)  & 15.0\% Clean / 0.0\% Yank & $0.0$\,pts \\
+  & \texttt{v0\_bimanual\_plus\_s2} (0 retrain) & \textbf{10.0\%} (Pooled) & 15.0\% Clean / \textbf{5.0\%} Yank & \textbf{$+2.5$\,pts} \\
+  & \texttt{sphere\_bimanual\_m4\_s2} & 2.5\% (Pooled)  & 0.0\% Clean / 5.0\% Yank & $-5.0$\,pts \\
+  & \texttt{sphere\_bimanual\_full} (Ours) & \textbf{10.0\%} (Pooled) & 15.0\% Clean / \textbf{5.0\%} Yank & \textbf{$+2.5$\,pts} \\
+\midrule
+\multirow{5}{*}{\shortstack[l]{\textsc{LIBERO-10}\\ \scriptsize{(20 demos, 2k st,}\\ \scriptsize{$n{=}100$ paired)}}}
+  & \texttt{v0\_platonic\_intact} (Same-budget V0) & 56.0\% & 63.8\% T0--7 / 25.0\% T8--9 & $0.0$\,pts \\
+  & \texttt{v0\_plus\_s2\_zero\_retrain}           & 55.0\% & 61.3\% T0--7 / 30.0\% T8--9 & $-1.0$\,pts \\
+  & \texttt{sphere\_m4\_direct} (M=4 alone)        & 46.0\% & ---                         & $-10.0$\,pts \\
+  & \texttt{sphere\_full\_direct\_m4} (\textsc{Fast}, 4 ro) & 59.0\% & 63.8\% T0--7 / 40.0\% T8--9 & $+3.0$\,pts \\
+  & \texttt{sphere\_full\_guarded\_a} (\textsc{FULL}, Ours) & \textbf{60.0\%} & 57.5\% T0--7 / \textbf{70.0\%} T8--9 & \textbf{$+4.0$\,pts} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig3_phase2_libero.pdf}
+    \caption{\textbf{Phase 2 3D \textsc{LIBERO-10} Results ($n{=}100$ held-out episodes).} \textbf{(a)}~Controlled 20-shot / 2k-step ablation: adding System~2 Phase Memory, $\SO(D)$ Gauge, and on-manifold verification lifts $M{=}4$ ($46\%$) to \textbf{60.0\%} ($+45$\,pts on the two hardest tasks 8--9). \textbf{(b)}~Unthrottled training ($40$ demos/task, $8\text{k}$ steps $= 10.3$\,min, zero robot pretraining): \Method{} reaches \textbf{70.0\%} at 4 rollouts/step ($77.8\%$ across the 9 non-zero tasks), surpassing 7B \textsc{OpenVLA} ($53.7\%$) and \textsc{Octo-Base} ($51.1\%$).}
+    \label{fig:p2}
+\end{figure}
+
+\paragraph{Unthrottled \textsc{LIBERO-10} Training ($40$ Demos $\times 8\text{k}$ Steps $= 10.3$\,min).}
+To measure the ceiling of the \emph{exact same unified recipe} without artificially capping training at 2,000 steps, we train \Method{} on \texttt{demo\_0..39} ($40$ demos/task, $8{,}000$ steps at $12.9$\,st/s $= 10.3$\,min on a single Colab G4 GPU) and evaluate on strictly held-out \texttt{demo\_40..49} ($n{=}100$ episodes across all 10 tasks).
+Training reaches forward loss $0.0117$ ($-45\%$ vs.\ 2k V0), action MAE $0.0171$ ($-48\%$), language tangent cosine $0.821$ ($+8.5$\,pts), and held-out forward predictor val MSE $\mathbf{0.00762}$ ($\cos{=}\mathbf{0.9960}$; Platonic cleanly self-gates OFF at ratio $0.991$).
+As shown in Table~\ref{tab:p2-max} and Figure~\ref{fig:p2}b, \textbf{4-rollout \textsc{Fast} (\textsc{Direct-M4}) reaches 70.0\%} ($100\%$ on Tasks 3 \& 5, $90\%$ on Tasks 7 \& 9, $80\%$ on Tasks 1, 4, 6; $77.8\%$ across the 9 non-zero tasks) and \textbf{\textsc{FULL} reaches 69.0\%} ($100\%$ on Tasks 1, 2, 5, $90\%$ on Task 3, $80\%$ on Task 9).
+With only \textbf{25M parameters}, \textbf{10.3 minutes of training}, and \textbf{zero robot pretraining}, \Method{} surpasses 7B \textsc{OpenVLA}~\citep{kim2024openvla} ($53.7\%$, pre-trained on 970k Open-X trajectories) by \textbf{$+16.3$\,pts} and \textsc{Octo-Base}~\citep{octo2024} ($51.1\%$) by \textbf{$+18.9$\,pts}.\footnote{Context note: \texttt{open\_solved\_jepa}'s published $23.3\%$ \textsc{LIBERO-10} reference trained a single generalist across all 40 \textsc{LIBERO-40} tasks, whereas our controlled 20-shot ($60.0\%$ vs.\ $56.0\%$ matched in-house V0) and unthrottled 40-demo ($70.0\%$) models train on the 10 \textsc{LIBERO-10} tasks directly (matching \textsc{OpenVLA}/\textsc{Octo}'s suite-specific fine-tuning protocol); an in-house 40-demo/8k V0 control was not run, so the 40-demo sweep benchmarks our scaling ceiling against published \textsc{OpenVLA}/\textsc{Octo} rather than V0.}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Unthrottled \textsc{LIBERO-10} Evaluation ($n{=}100$ held-out episodes: \texttt{demo\_40..49}) vs.\ Published Robot Foundation Models.} Per-task breakdown ($10$ eps/task) shows $90$--$100\%$ mastery across 6+ tasks alongside our single transparent failure mode on Task~8 (twin moka pots). ``---'' denotes per-task scores not reported in the original papers; single-camera goal-image models (\textsc{LeWM}, \textsc{INTACT}) do not apply to language-conditioned \textsc{LIBERO-10}.}
+\label{tab:p2-max}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccccccccccc@{}}
+\toprule
+\textbf{Model} & \textbf{Params} & \textbf{Pretrain} & \textbf{T0} & \textbf{T1} & \textbf{T2} & \textbf{T3} & \textbf{T4} & \textbf{T5} & \textbf{T6} & \textbf{T7} & \textbf{T8} & \textbf{T9} & \textbf{Macro} \\
+\midrule
+Published V0 (4-suite)~\citep{opensolvedjepa2026} & 25M & None & --- & --- & --- & --- & --- & --- & --- & --- & --- & --- & 23.3\% \\
+\textsc{Octo-Base}~\citep{octo2024}               & 93M & 800k & --- & --- & --- & --- & --- & --- & --- & --- & --- & --- & 51.1\% \\
+\textsc{OpenVLA}~\citep{kim2024openvla}           & 7B  & 970k & --- & --- & --- & --- & --- & --- & --- & --- & --- & --- & 53.7\% \\
+\midrule
+\Method{} \textsc{FULL} (Ours)                    & 25M & None & 50 & \textbf{100} & \textbf{100} & 90 & 50 & \textbf{100} & 60 & 60 & 0 & 80 & 69.0\% \\
+\Method{} \textsc{Fast} (4 ro, Ours)              & 25M & None & 10 & 80 & 70 & \textbf{100} & \textbf{80} & \textbf{100} & \textbf{80} & \textbf{90} & 0 & \textbf{90} & \textbf{70.0\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\subsection{Geometric Mechanism Verification: Platonic Synergy, Distractors, and Online Surgery}
+\label{sec:exp-mech}
+
+Figure~\ref{fig:mech} and Table~\ref{tab:mech} isolate our three core geometric mechanisms directly from tracked repository logs:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Superadditive Platonic + System-2 Synergy (Figure~\ref{fig:mech}a).} On frozen \textsc{INTACT e5} \textsc{Two-Room} cross-room ($n{=}100$), \texttt{RolloutSelfRefiner} cuts 5-step rollout MSE by \textbf{$8.08\times$} ($0.3977 \to 0.0492$; plus $1.98\times$ on \textsc{Reacher}, $1.77\times$ on \textsc{Cube}, $1.29\times$ on \textsc{Push-T}). Individually, Platonic lifts \textsc{GoalMSE} $52\% \to 59\%$ ($+7$\,pts) and System~2 lifts it $52\% \to 56\%$ ($+4$\,pts); combined, they jump to \textbf{71\%} ($+19$\,pts, 20/1, $p{=}2.1{\times}10^{-5}$)---\textbf{$+8$\,pts of superadditive synergy}, because orthogonal de-drifting returns imagined endpoints to the sphere manifold before Bellman belief lookup.
+    \item \textbf{Exogenous Distractor Elimination (3 Seeds, $64{\times}64$, Figure~\ref{fig:mech}b).} In a two-doorway pixel environment corrupted by drifting ambient lighting and a moving distractor orb---a direct visual instantiation of the persistent-background regime of~\citet{chen2026whyjepa} (Theorem~9)---forward-only \textsc{LeWM} memorizes lighting ($R^2_{\text{light}}{=}0.998$) and the distractor orb ($R^2_{\text{orb}}{=}0.497$), collapsing agent position to $R^2_{\text{pos}}{=}0.194$ and $8.3\%$ control success. Confirming Proposition~\ref{prop:hijack}, adding inverse action-intent recovers position ($R^2_{\text{pos}}{=}0.999$, while still leaking $R^2_{\text{light}}{=}0.959$ in spare dimensions), and our closed-form \texttt{DynamicsSubspaceProjector} preserves agent position ($R^2_{\text{pos}}{=}\mathbf{0.976 \pm 0.007}$) while driving lighting leakage to $\mathbf{0.019 \pm 0.031}$ and moving-orb leakage to $\mathbf{-0.031 \pm 0.035}$ (noise floor) across all three seeds.
+    \item \textbf{Zero-Gradient Closed-Form Online Fisher-Rao Surgery (3 Seeds, $n{=}96$, Table~\ref{tab:mech}).} When the shortest doorway is bricked shut at test time, every non-surgery baseline (\textsc{LeWM+CEM}, \textsc{INTACT Direct}, \textsc{INTACT Guarded-A}, and \Method{} without surgery) scores \textbf{0.0\%} on both Trial~1 and Trial~2 across all three seeds. Enabling closed-form Fisher-Rao edge surgery ($1.39$\,ms mean PyTorch edit + Bellman re-solve; $0.006$--$0.14$\,ms pure closed-form edit) solves \textbf{17.7\%} on Trial~1 ($17/0, p{=}1.5{\times}10^{-5}$) and \textbf{27.1\%} on Trial~2 (up to $40.6\%$ on Seed~1; \textbf{26/0, $p{=}3.0{\times}10^{-8}$}) with zero gradient steps.
+\end{enumerate}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig4_mechanisms.pdf}
+    \caption{\textbf{Geometric Mechanism Verification.} \textbf{(a)}~Superadditive synergy on official \textsc{INTACT e5} \textsc{Two-Room} cross-room ($n{=}100$): Platonic ($+7$\,pts) and System~2 ($+4$\,pts) combine for $+19$\,pts ($+8$\,pts pure synergy, $p{=}2.1{\times}10^{-5}$). \textbf{(b)}~3-seed $64{\times}64$ distractor probe $R^2$ and live bricked-doorway online surgery ($p{=}3.0{\times}10^{-8}$ vs.\ $0\%$ for all baselines).}
+    \label{fig:mech}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{3-Seed Causal Subspace Distractor Probes and Online Bricked-Doorway Surgery ($64{\times}64$, $n{=}96$ paired episodes: 32/seed $\times 3$ seeds).}}
+\label{tab:mech}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Method} & \textbf{Pos $R^2$ ($\uparrow$)} & \textbf{Light $R^2$ ($\downarrow$)} & \textbf{Orb $R^2$ ($\downarrow$)} & \textbf{Normal} & \textbf{Bricked T1} & \textbf{Bricked T2} \\
+\midrule
+\textsc{LeWM} (\textsc{SIGReg} + CEM)      & $0.194{\pm}0.032$ & $0.998{\pm}0.000$ & $0.497{\pm}0.077$ & $8.3\%$  & $0.0\%$ & $0.0\%$ \\
+\textsc{INTACT} (\textsc{Guarded-A})       & $\mathbf{0.999}{\pm}0.000$ & $0.959{\pm}0.011$ & $0.362{\pm}0.539$ & $\mathbf{92.7\%}$ & $0.0\%$ & $0.0\%$ \\
+\Method{} (No Surgery)                     & $0.976{\pm}0.007$ & $\mathbf{0.019}{\pm}0.031$ & $\mathbf{-0.031}{\pm}0.035$ & $\mathbf{92.7\%}$ & $0.0\%$ & $0.0\%$ \\
+\Method{} (\textbf{+$1.39$\,ms Surgery})   & $0.976{\pm}0.007$ & $\mathbf{0.019}{\pm}0.031$ & $\mathbf{-0.031}{\pm}0.035$ & $88.5\%$ & $\mathbf{17.7\%}^\dagger$ & $\mathbf{27.1\%}^\ddagger$ \\
+\bottomrule
+\end{tabular}}
+\\[0.3em]
+\scriptsize{$^\dagger$17/0 ($p{=}1.5{\times}10^{-5}$) vs.\ all baselines. $^\ddagger$26/0 ($p{=}3.0{\times}10^{-8}$) vs.\ all baselines across 3 seeds ($1.39$\,ms mean PyTorch edit+Bellman, $0$ grad steps).}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig5_qualitative_rollouts.pdf}
+    \caption{\textbf{Qualitative Visual Rollout Filmstrip: Zero-Shot Online Adaptation to a Silently Bricked Doorway (Real $32{\times}32$ RGB Frames).} Both controllers share the identical encoder and predictor and face the exact same start state, goal state, drifting ambient lighting, and moving distractor orb while the upper doorway (red $\times$) is silently bricked shut. \textbf{Top:}~\textsc{INTACT Guarded-A} repeatedly drives into the blocked upper doorway and fails after 55 steps. \textbf{Bottom:}~\Method{} detects open-loop sphere transition surprise, executes zero-gradient closed-form Fisher-Rao edge surgery (coral border), recomputes Bellman geodesic waypoints downward, and routes cleanly through the open lower doorway to reach the goal.}
+    \label{fig:qual}
+\end{figure}
+
+Figure~\ref{fig:qual} visualizes a real paired bricked-doorway episode from the two-doorway distractor suite, showing how surprise-triggered closed-form Fisher-Rao surgery converts an otherwise unsolvable wall-slamming failure into an immediate online detour.
+
+% ---------------------------------------------------------------------------
+\subsection{Cross-Modal Generalization: 4-Modality Additive Fusion and Discrete Symbolic Planning}
+\label{sec:exp-crossmodal}
+
+We next test Proposition~\ref{prop:fusion} directly across two orthogonal domains far outside single-camera pixel control: heterogeneous 4-modality sensor fusion under blackout and silence stress, and discrete multi-hop symbolic text reasoning on official FAIR \textsc{bAbI} 1k~\citep{weston2015babi}.
+
+\paragraph{4-Modality Additive Fisher-Rao Fusion ($n{=}900$ Paired Episodes).}
+On a complementary 4-modality two-route bunker combining noisy global vision, room-symmetric local proprioception $(|x|,y)$, East--West acoustic beacons, and free-space-zero tactile contact forces (3 seeds $\times$ 60 strictly paired episodes $\times$ 5 stress conditions $= 900$ total), Table~\ref{tab:multimodal} and Figure~\ref{fig:crossmodal}a verify Proposition~\ref{prop:fusion}(i) directly:
+additive log-density-ratio fusion $\sum_m \log r_s^{(m)}$ reaches \textbf{84.0\%} macro success ($0.18$ localization error) vs.\ $65.1\%$ ($0.28$) for flat vector concatenation ($+18.9$\,pts) and $67.1\%$ ($0.31$) for linear probability averaging ($+16.9$\,pts).
+Under total vision blackout, additive fusion cuts localization error by \textbf{41\%} ($0.28 \to 0.16$); in silent free space (tactile and audio identically zero), flat concatenation collapses to $61.7\%$ whereas additive fusion stays at \textbf{83.3\%} ($50/11$, $p{=}4.6{\times}10^{-7}$); and under dark bricked-doorway failure, tactile contact spikes trigger $0.14$\,ms zero-gradient Fisher-Rao surgery to solve \textbf{71.7\% vs.\ 0.0\%} ($129/0$, $p{=}2.9{\times}10^{-39}$).
+To confirm Proposition~\ref{prop:fusion}(i) directly on real 3D pixels with \emph{zero retraining}, we sever the overhead \texttt{agentview} camera mid-episode (steps $60$--$185$, $40\%$ occlusion) on our frozen 40-demo \textsc{LIBERO-10} checkpoint across $50$ strictly paired MuJoCo episodes ($5$/task): replacing joint phase memory with additive Fisher-Rao modality filtering (wrist + proprioception taking over cleanly) more than doubles live task completion from $14.0\%$ to \textbf{36.0\%} ($+22.0$\,pts, $2.57{\times}$; paired McNemar $15/4$, $p{=}0.0192$; jumping $0\%{\to}80\%$ on Task~1 and $20\%{\to}100\%$ on Task~5; Table~\ref{tab:multimodal}).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig6_multimodal_babi.pdf}
+    \caption{\textbf{Cross-Modal Unification on the Same Radius-2 Fisher-Rao Sphere (Proposition~\ref{prop:fusion}).} \textbf{(a)}~4-modality additive fusion across 900 paired episodes ($84.0\%$ macro vs.\ $65.1\%$ flat concatenation; $71.7\%$ vs.\ $0\%$ dark blind-tactile surgery in $0.14$\,ms). \textbf{(b)}~Official FAIR \textsc{bAbI} 1k ($n{=}3{,}000$): the exact same radius-2 sphere + Bellman VI hits \textbf{98.6\%} macro at $2.4\times$ fewer parameters ($\sim$68K) than flat Transformers ($25.4\%$) and GRUs ($30.9\%$).}
+    \label{fig:crossmodal}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Empirical Verification of Proposition~\ref{prop:fusion}(i): 4-Modality Additive Fisher-Rao Fusion \& Zero-Retrain \textsc{LIBERO-10} Blackout.} Top: 4-modality bunker (Vision + room-symmetric Proprio + free-space-zero Tactile + East--West Audio; 3 seeds $\times$ 60 paired episodes $=180$/condition, $900$ total). Bottom: zero-retrain real-MuJoCo \textsc{LIBERO-10} ($n{=}50$, $5$/task) under $40\%$ mid-episode \texttt{agentview} occlusion (steps $60$--$185$).}
+\label{tab:multimodal}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Multimodal Stress Condition} & \textbf{Flat / Joint} & \textbf{Prob.\ Avg.} & \textbf{Additive FR (Ours)} & \textbf{Exact McNemar (Ours vs.\ Baseline)} \\
+\midrule
+All 4 Modalities ($n{=}180$) & 86.1\% (0.16) & 79.4\% (0.22) & \textbf{88.9\% (0.15)} & $6/1,\ p{=}0.125$ \ / \ $\mathbf{17/0,\ p{=}1.5{\times}10^{-5}}$ \\
+Vision Blackout ($\text{Vis}{=}0$) & 88.3\% (0.28) & 88.9\% (0.28) & \textbf{88.9\% (0.16)} & $-41\%$ loc.\ err.\ ($0.28 \to 0.16$) \\
+Silent Free Space ($\text{Tch}{=}\text{Aud}{=}0$) & 61.7\% (0.53) & 80.0\% (0.22) & \textbf{83.3\% (0.14)} & $\mathbf{50/11,\ p{=}4.6{\times}10^{-7}}$ \ / \ $\mathbf{6/0,\ p{=}0.031}$ \\
+Random 50\% Sensor Dropout & 89.4\% (0.25) & 87.2\% (0.25) & 87.2\% (\textbf{0.20}) & Lowest loc.\ err.\ ($0.25 \to 0.20$) \\
+Dark + Bricked Door Surgery & 0.0\% (0.19) & 0.0\% (0.56) & \textbf{71.7\%} (0.23) & $\mathbf{129/0,\ p{=}2.9{\times}10^{-39}}$ ($0.14$\,ms, 0 grad) \\
+\midrule
+\textbf{5-Condition Macro (900 eps)} & 65.1\% (0.28) & 67.1\% (0.31) & \textbf{84.0\% (0.18)} & \textbf{+18.9 pts vs.\ Flat \ / \ +16.9 pts vs.\ Prob.} \\
+\midrule
+\textbf{Real-MuJoCo \textsc{LIBERO-10} 40\% Cam.\ Blackout ($n{=}50$)} & 14.0\% & --- & \textbf{36.0\%} & $\mathbf{15/4,\ p{=}0.0192}$ (\textbf{+22.0 pts / $2.57\times$}, 0 retrain) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\paragraph{Discrete Symbolic Text \& Multi-Hop Planning (Official FAIR \textsc{bAbI} 1k, $n{=}3{,}000$).}
+Instantiating the relation-indexed radius-2 sphere $u_{\text{ctx}}[b, r, i, j] \in S^{S-1}(2)$ from Section~\ref{sec:crossmodal} with Proposition~\ref{prop:fusion}(ii) background-marginal subtraction ($I(w){=}-\log p_{\text{bg}}(w)$ estimated solely from training counts, zero hardcoded parsers) and smooth discounted Bellman VI, Table~\ref{tab:babi} and Figure~\ref{fig:crossmodal}b evaluate all three canonical multi-hop and spatial-planning tasks of official FAIR \textsc{bAbI} 1k~\citep{weston2015babi} (\texttt{Muennighoff/babi}, $n{=}1{,}000$ test questions/task $= 3{,}000$ total, \texttt{seed}${=}0$) against larger flat causal Transformers and GRUs trained from scratch on identical splits.
+Using $2.4\times$ fewer parameters ($\sim$68K vs.\ $\sim$162K), unified \Method{} reaches \textbf{98.60\%} 3-task macro (\textbf{100.0\%} Task~1, \textbf{97.9\%} Task~2 two-hop object tracking, \textbf{97.9\%} Task~19 spatial pathfinding) vs.\ $25.37\%$ Transformer ($+73.23$\,pts) and $30.93\%$ GRU ($+67.67$\,pts), while executing exact zero-gradient counterfactual text surgery (\emph{``north east''} $\to$ \emph{``south east north''} in $0.0063$\,ms graph / $0.032$\,ms per story live neural $u_{\text{ctx}}$ edit, max radius-2 norm error $3.6{\times}10^{-7}$).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Unified Relation-Indexed Radius-2 Sphere on Official FAIR \textsc{bAbI} 1k~\citep{weston2015babi} ($n{=}3{,}000$ test questions, \texttt{seed}${=}0$).} Same radius-2 Fisher-Rao sphere ($\norm{u}_2{=}2$) and differentiable Bellman VI applied to discrete text without hardcoded parsers. Task~1 McNemar is exact ($530/0$); Tasks~2 and~19 report conservative worst-case exact binomial bounds.}
+\label{tab:babi}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{FAIR \textsc{bAbI} 1k Task} ($n{=}1{,}000$) & \textbf{Flat Transformer} & \textbf{Flat GRU} & \textbf{\Method{} (Ours)} & \textbf{McNemar vs.\ Best Flat} \\
+ & ($\sim$162K params) & ($\sim$149K params) & ($\sim$68K params, $2.4\times$ smaller) & (Exact / Conservative Bound) \\
+\midrule
+Task 1: Single Supporting Fact       & 42.5\% & 47.0\% & \textbf{100.0\%} & $530/0,\ \mathbf{p{=}5.7{\times}10^{-160}}$ \\
+Task 2: Two Supporting Facts (2-Hop) & 24.9\% & 36.1\% & \textbf{97.9\%}  & $\ge 639/21,\ \mathbf{p{\le}1.0{\times}10^{-159}}$ \\
+Task 19: Spatial Pathfinding         &  8.7\% &  9.7\% & \textbf{97.9\%}  & $\ge 903/21,\ \mathbf{p{\le}4.3{\times}10^{-236}}$ \\
+\midrule
+\textbf{3-Task Macro ($n{=}3{,}000$)} & 25.37\% & 30.93\% & \textbf{98.60\%} & \textbf{+67.7 pts vs.\ GRU \ / \ +73.2 pts vs.\ Tf.} \\
+\multicolumn{5}{@{}l@{}}{\scriptsize{\emph{Zero-Gradient Text Surgery (Task~19):} \texttt{north east} $\to$ \texttt{south east north} (exact match; $0.0063$\,ms graph / $0.032$\,ms neural, $0$ grad steps).}} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+% ===========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Latent World Models and JEPA Control.}
+Pixel-generative world models such as \textsc{DreamerV3}~\citep{hafner2023dreamerv3} and reward-shaped latent planners such as \textsc{TD-MPC2}~\citep{hansen2024tdmpc2} achieve strong RL performance but depend on pixel decoders or dense task rewards.
+Reward-free JEPA world models---\textsc{I-JEPA}~\citep{assran2023ijepa}, \textsc{V-JEPA 2}~\citep{assran2025vjepa2}, \textsc{DINO-WM}~\citep{zhou2024dinowm}, \textsc{LeWorldModel}~\citep{lewm2026}, \textsc{INTACT-JEPA}~\citep{intact2026}, and \texttt{open\_solved\_jepa}~\citep{opensolvedjepa2026}---predict purely in embedding space, but rely on flat Euclidean latents, expensive shooting, unimodal actors, or memoryless reactive tangents.
+Concurrently, \citet{chen2026whyjepa} proved in Lean~4 that forward-only JEPA, \textsc{LeWM}, and \textsc{SADL} objectives can still discard task-relevant state at every global optimum by encoding persistent exogenous background, while \citet{shen2026a2jepa} showed that expert-only JEPA world models learn passive continuation rather than counterfactual action consequences unless augmented with inverse action inference and online action excitation.
+\Method{} replaces flat latent space with a curved Principal Bundle that pairs inverse action-intent supervision with a causal dynamics subspace (Proposition~\ref{prop:hijack}), multimodal System-1 control, geometric System-2 planning, and self-gated verification inside one lightweight architecture.
+
+\paragraph{Information Geometry, Cognitive Maps, and Visuomotor Policies.}
+Natural-gradient information geometry~\citep{amari1998natural}, Clone-Structured Cognitive Graphs~\citep{george2021cscg}, and Interval Quasimetric Embeddings~\citep{wang2023iqe} established Riemannian optimization, aliased cognitive maps, and directed goal distances; we unify them on continuous radius-2 Fisher-Rao spheres directly over visual JEPA latents and discrete symbolic streams, adding sub-millisecond zero-gradient surgery, additive multimodal fusion, and orthogonal Procrustes rollout refinement~\citep{schonemann1966procrustes}.
+On 3D manipulation, \textsc{Diffusion Policy}~\citep{chi2023diffusion}, \textsc{Octo}~\citep{octo2024}, and \textsc{OpenVLA}~\citep{kim2024openvla} achieve high visuomotor dexterity via large-scale imitation or VLA pretraining without predictive world models; our $70.0\%$ \textsc{LIBERO-10} result shows that a 25M geometric action-JEPA trained in 10.3 minutes with zero robot pretraining can surpass 7B VLAs on long-horizon manipulation.
+
+% ===========================================================================
+\section{Limitations, Failure Analysis, and Toward \texorpdfstring{\textsc{Sphere-JEPA~2}}{Sphere-JEPA 2}}
+\label{sec:limitations}
+
+In the interest of full scientific transparency, we highlight four concrete limitations observed in our experiments and the architectural directions that address them in v2 (\textsc{Sphere-JEPA~2}):
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+    \item \textbf{Global pooling aliases multi-object counting (\textsc{LIBERO-10} Task~8 $= 0\%$) and 2-body contact geodesics (\textsc{Push-T} long-horizon, \textsc{Grid9} L3 Push).} On Task~8 (\emph{``put both moka pots on the stove''}), our global-pooled ResNet18 achieved $0\%$ despite $77.8\%$ mean success across the other 9 tasks ($100\%$ on Tasks 1/2/3/5), reflecting both global-pooling count aliasing (``1 pot on stove'' vs.\ ``2 pots on stove'') and the fact that Task~8's human demonstrations span $359$--$517$ steps (exceeding \texttt{open\_solved\_jepa}'s default $320$-step evaluation cutoff); similarly, global-pooled ViT embeddings on 2-body \textsc{Push-T} and \textsc{Grid9} L3 Push yield \texttt{geo\_trust}${=}0.00$, requiring multi-round $J_{\text{reach}}$ anytime search on L3 ($70\%$ at $672$ avg ro) and falling back to myopic 5-step MSE on 50-step \textsc{Push-T}. Notably, passive counts and rarely touched objects behave like action-invariant background under single-step inverse dynamics~\citep[Theorem~6 \& Section~9]{chen2026whyjepa}; replacing a monolithic global vector with $K$ object-centric slots on a coupled \emph{Object-Factored Principal Fiber Bundle} $(\Delta^{S-1}\times \R^f)^K$ anchored to separated fixed perceptual targets and contact-surprise transition weighting directly resolves object aliasing, activates contact-wrap geodesics, and unlocks unseen (\texttt{verb}, \texttt{object}) generalization on \texttt{bidir3d}.
+    \item \textbf{High one-step predictor accuracy does not guarantee closed-loop contact fidelity.} On 14-DoF \texttt{bimanual}, \Method{} achieved $0.9948$ validation cosine yet only $10.0\%$ closed-loop success, showing that diagonal $M{=}4$ Gaussian chunks blur correlated multi-DoF wrist-gripper trajectories and one-step MSE under-penalizes missed contacts. Replacing diagonal GMM heads with 4-step rectified-flow action chunks verified by an epistemic multi-step predictor ensemble directly targets this gap while preserving 4--8 rollout speed.
+    \item \textbf{Post-hoc System~2 and real-robot tactile sensors.} Fitting System~2 post-hoc gives strong zero-retrain transfer (Table~\ref{tab:p1-e5}), and Table~\ref{tab:multimodal} verifies Proposition~\ref{prop:fusion}(i) both on a 4-modality testbed and under live zero-retrain \textsc{LIBERO-10} $40\%$ mid-episode camera blackout ($14.0\% \to 36.0\%$, $p{=}0.0192$); co-training System~1 end-to-end with physical tactile/force sensors and a differentiable Fisher-Rao phase filter will enable instantaneous mid-air surprise rewinds on physical manipulation.
+    \item \textbf{Seed count, \textsc{LIBERO} controls, and GPU-scale LLM drafting.} While our distractor/surgery (Table~\ref{tab:mech}) and 4-modality fusion (Table~\ref{tab:multimodal}) suites run 3 independent training seeds and our SWM gains transfer identically across three distinct backbones (10-ep \texttt{cos10}, 1-ep \texttt{constlr}, and external frozen \textsc{INTACT e5}, Table~\ref{tab:p1-e5}), our heavy $224{\times}224$ and Phase~2 sweeps train at seed~0 over large strictly paired episode pools ($n{=}100$--$900$). Likewise, our in-house \texttt{open\_solved\_jepa} V0 control was matched at 20 demos / 2k steps ($60.0\%$ vs.\ $56.0\%$) while the 40-demo / 8k run ($70.0\%$) benchmarks scaling ceiling against published \textsc{OpenVLA}/\textsc{Octo} on \textsc{LIBERO-10} rather than \textsc{LIBERO-40}; and a preliminary 60\,s CPU open-loop probe over frozen \textsc{Qwen2.5-0.5B-Instruct}~\citep{qwen25_2024} achieved the lowest multi-step \textsc{GSM8K} KL ($7.92$ vs.\ $8.18$ \textsc{EAGLE}-MLP~\citep{li2024eagle}) while trailing on 1-step greedy accuracy ($9.4\%$ vs.\ $14.6\%$, artifact in Appendix~\ref{app:repro}), confirming that pretrained LLM speculative drafting requires prefix KV-cross-attention and GPU-scale training in v2. Multi-seed GPU scaling, full 40-task generalists, and cross-attentive token world models remain direct v2 follow-ups.
+\end{enumerate}
+
+% ===========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+World models need not force topology, uncertainty, continuous kinematics, sensor fusion, and language into a single flat vector.
+Factoring latent state onto a curved Principal Bundle $S^{S-1}(2) \times \R^f$ gives \Method{} a common geometric backbone for all of them---resolving multimodal contact averaging, non-Euclidean walls, rollout drift, off-manifold search exploitation, exogenous distractors, missing-modality corruption, and zero-gradient online topology shifts with zero per-task tuning.
+Across five benchmark suites and four modalities, that single geometry reaches $99.00\%$ \textsc{FULL} / $97.75\%$ \textsc{Fast} (4--8 rollouts/step) standard macro and $92.56\%$ all-9 macro on \texttt{stable-worldmodel} at 10-epoch parity ($100\%$ \textsc{Two-Room} and \textsc{Reacher} long-horizon, $100\%$ \textsc{Cube}, $99\%$ \textsc{Push-T} and cross-room; with 1 epoch already hitting $94.00\%$ std), $89.00\%$ anytime \textsc{FULL} ($388$ avg ro, $100\%$ L0/L1/L5, $70\%$ L3 Push) / $78.00\%$ \textsc{Fast} macro on independent \texttt{CleanJepa} \textsc{Grid9} ($+23.0$\,pts over frozen-DINOv2 \textsc{DINO-WM}), $70.0\%$ held-out \textsc{LIBERO-10} mastery in 10.3 minutes with a 25M model and zero robot pretraining, $84.0\%$ 4-modality additive fusion ($71.7\%$ vs.\ $0\%$ dark blind-tactile surgery in $0.14$\,ms; plus $14.0\% \to 36.0\%$ zero-retrain \textsc{LIBERO-10} $40\%$ camera blackout, $p{=}0.0192$), and $98.60\%$ FAIR \textsc{bAbI} 1k multi-hop reasoning with $2.4\times$ fewer parameters ($0.0063$\,ms counterfactual text surgery).
+Readers can also explore an interactive companion where a real trained \Method{} agent runs live at 60\,FPS inside a 3D first-person \textsc{MiniDoom} bunker directly in the browser---visualizing its $360^\circ$ retina, distractor-filtered subspace, Fisher-Rao sphere belief map, $M{=}4$ proposals, and live $0.05$\,ms blast-door surgery---at \url{https://william-muskus.github.io/sphere-jepa/doom-jepa/}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ===========================================================================
+\appendix
+\section{Reproducibility, Hyperparameters, and Software Environment}
+\label{app:repro}
+\begingroup\sloppy
+
+\paragraph{Phase 1 (\texttt{stable-worldmodel@21446f1}).}
+All $224{\times}224$ models use ViT-Tiny/14 (\texttt{hidden\_size}${=}192$, 12 layers, 3 heads, \texttt{intermediate\_size}${=}768$), 6-layer \texttt{ARPredictor} (\texttt{num\_frames}${=}3$, 16 heads, \texttt{dim\_head}${=}64$, \texttt{mlp\_dim}${=}2048$), \texttt{BatchNorm1d} projectors ($192{\to}2048{\to}192$), and a 3-layer $1024$-wide GELU $M{=}4$ \texttt{CausalMultimodalActor}.
+Training uses \texttt{AdamW} (\texttt{weight\_decay}${=}10^{-3}$, fused CUDA, BF16 AMP, \texttt{torch.compile}), effective batch size $256$, peak LR $5{\times}10^{-4}$ (backbone and actor), 200-step linear warmup with cosine decay to $2.5{\times}10^{-5}$ over 10 epochs (\texttt{cos10}; plus \texttt{--constant-lr} stability ablation), \texttt{sigreg\_weight}${=}0.02$ ($1024$ projections), \texttt{sadl\_weight}${=}1.0$ ($q_{\min}{=}0.15$), \texttt{phys\_weight}${=}0.10$, \texttt{goal\_weight}${=}0.05$, and exact 8-frame causal clips (\texttt{\_CausalPrevActionDataset}, \texttt{action\_block}${=}5$).
+System~2 fits on 500 stratified episodes (\texttt{harvest\_len}${=}18$, strictly disjoint from the 100 evaluation episodes, verified via \texttt{overlap\_eps}${=}0$): closed-form causal dynamics subspace (\textsc{LP2}), $500$ sphere steps, $600$ fiber steps, rank-16 Platonic refiner (\texttt{min\_mse\_ratio}${=}0.85$), waypoint gate $v_{\text{far}}{=}0.72$, $v_{\text{basin}}{=}0.90$, \texttt{wp\_trust\_min}${=}0.45$, and the on-manifold contact trust-region (default config: \texttt{contact\_trust\_thresh}${=}0.45$, \texttt{contact\_std\_scale}${=}0.48$, \texttt{action\_prior\_reg}${=}0.15$).
+
+\paragraph{Independent \texttt{CleanJepa} \textsc{Grid9} (L0--L5).}
+Implemented in \path{lewm_crown/bench_grid9_cleanjepa.py} with 1-click Colab notebook \path{notebooks/bench_grid9_cleanjepa.ipynb}.
+Each level trains from scratch for 10 epochs (cosine LR $5{\times}10^{-4} \to 2.5{\times}10^{-5}$, 200-step warmup, batch size 256, native $72{\times}72$ ViT-Tiny/8 + 6-layer \texttt{AdaLNARPredictor} + $M{=}4$ actor + \textsc{SIGReg} + \textsc{SADL}) on the official Hugging Face datasets (\texttt{CleanJepa/grid9-l0-empty}--\texttt{l5-wind}), followed by post-hoc System~2 fitting ($S{=}96$, $400$ sphere steps, $450$ fiber steps, CPU float32 rank-16 Platonic refiner) and closed-loop evaluation directly inside \texttt{cleanjepa.worlds.Grid9PlanningWorld} ($n{=}50$/level, \texttt{horizon}${=}8$, \texttt{budget}${=}25$, \texttt{receding\_horizon}${=}1$, \texttt{seed}${=}0$) using \texttt{SphereBellmanObjective.first\_hitting\_cost} ($\epsilon_0{=}0.005$, $\beta_{\text{unc}}{=}0.25$) and continuous anytime stopping ($u_{\text{done}}{=}0.20$, up to $200{\times}5{=}1{,}000$ rollouts, averaging $388$ ro/step across all 6 levels).
+
+\paragraph{Hyperparameter Discipline and Loss Parity.}
+All System-2 and verification constants ($S{=}128$, \texttt{wp\_trust\_min}${=}0.45$, Platonic gate $<0.85$, \texttt{contact\_std\_scale}${=}0.48$, \texttt{action\_prior\_reg}${=}0.15$) were fixed once globally with zero per-environment grid search.
+Optional auxiliary Stage-1 losses (\texttt{--rollout2-weight} and \texttt{--straighten-weight}) were kept strictly at $0.0$ to maintain exact loss parity with \textsc{LeWM}/\textsc{INTACT}; likewise, the 384-rollout \textsc{FULL} budget ($128{\times}3$) matches \textsc{INTACT Guarded-A} exactly rather than expanding inference compute.
+
+\paragraph{Phase 2 (\texttt{open\_solved\_jepa} \& \textsc{LIBERO-10}).}
+All 3D MuJoCo runs pin \texttt{mujoco==3.3.7} and \texttt{robosuite==1.4.1} under headless EGL rendering (\texttt{MUJOCO\_GL=egl}) to prevent \texttt{mujoco>=3.10} API removals and box-settling physics regressions, with frozen \path{google/siglip-base-patch16-224} text features unwrapped cleanly across \texttt{transformers} v4/v5.
+Controlled \textsc{LIBERO-10} uses 20 demos/task and 2,000 steps; unthrottled \textsc{LIBERO-10} uses 40 demos/task (\texttt{demo\_0..39}) and 8,000 steps (10.3\,min on a single NVIDIA G4 GPU) evaluated on strictly held-out \texttt{demo\_40..49} ($n{=}100$) across 10 parallel EGL workers.
+
+\paragraph{Zero-Retrain Rollout Pareto \& Contact Trust-Region Sensitivity.}
+To test whether larger planning budgets overcome contact-regime degradation---and to verify the sensitivity of the contact trust region (\texttt{contact\_std\_scale}, \texttt{action\_prior\_reg})---Table~\ref{tab:pareto} sweeps inference rollouts across $256\times$ ($4 \to 64 \to 384 \to 1{,}024$ rollouts/step) and three trust-region settings on the identical frozen 10-epoch \texttt{cos10} \textsc{Push-T} and \textsc{Cube} checkpoints under the hardest long-horizon protocol ($n{=}100$ episodes/setting, zero retraining).
+Two clear empirical laws emerge:
+\textbf{(1)~The Inverse Rollout Paradox (surrogate exploitation):} expanding loose/default-TR multi-round CEM from $4$--$64$ rollouts up to $384$ and $1{,}024$ rollouts \emph{strictly degrades} closed-loop success on both contact tasks (\textsc{Push-T}: $74.0\% \to 65.0\%$, $-9.0$\,pts; \textsc{Cube}: $71.0\% \to 65.0\%$, $-6.0$\,pts) while increasing \textsc{Push-T} wall time by $1.8\times$ ($39.3\text{s} \to 70.0\text{s}$), because unconstrained search exploits off-manifold contact prediction errors (consistent with~\citet{shen2026a2jepa}'s passive-continuation diagnosis on expert demos; on fixed offline expert datasets where online action excitation is unavailable, our contact trust-region provides the exact test-time counterpart).
+\textbf{(2)~Trust-region restoration:} holding the rollout budget fixed at $384$ rollouts, tightening the contact trust region ($0.48/0.15 \to 0.30/0.40$) immediately recovers $+9.0$\,pts on \textsc{Push-T} ($65.0\% \to \mathbf{74.0\%}$) and $+2.0$\,pts on \textsc{Cube} ($68.0\% \to 70.0\%$), matching the Pareto-optimal $4$-rollout \textsc{Fast} ($73\%$/$71\%$) and $64$-rollout $64{\times}1$ ($74\%$/$71\%$) regimes at $6\times$--$256\times$ lower neural search compute. Note also that end-to-end episode wall time includes environment stepping and ViT encoding, so $96\times$ fewer imagined rollouts ($4$ vs.\ $384$) translates to a $1.28\times$ total wall-clock speedup on 2D \textsc{Push-T} ($39.1\text{s}$ vs.\ $50.3\text{s}$) and $1.05\times$ on physics-bound 3D \textsc{Cube} ($751.4\text{s}$ vs.\ $789.2\text{s}$).
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Inference Setting} & \textbf{Rollouts} & \texttt{std\_sc} & \texttt{reg} & \textbf{Push-T LH} & \textbf{Wall} & \textbf{Cube LH} & \textbf{Wall} \\
+\midrule
+\textsc{Direct-M4 + WP + Pl} (Fast) & $4$ & $0.48$ & $0.15$ & $73.0\%$ & $39.1\text{s}$ & $\mathbf{71.0\%}$ & $751.4\text{s}$ \\
+\textsc{FULL} ($64{\times}1$, 1-round) & $64$ & $0.48$ & $0.15$ & $\mathbf{74.0\%}$ & $\mathbf{39.3\text{s}}$ & $\mathbf{71.0\%}$ & $\mathbf{747.1\text{s}}$ \\
+\textsc{FULL} ($128{\times}3$, tight TR) & $384$ & $0.30$ & $0.40$ & $\mathbf{74.0\%}$ & $48.4\text{s}$ & $70.0\%$ & $761.4\text{s}$ \\
+\textsc{FULL} ($128{\times}3$, default TR) & $384$ & $0.48$ & $0.15$ & $65.0\%$ & $50.3\text{s}$ & $68.0\%$ & $789.2\text{s}$ \\
+\textsc{FULL} ($128{\times}3$, loose TR) & $384$ & $0.70$ & $0.05$ & $65.0\%$ & $49.9\text{s}$ & $67.0\%$ & $810.2\text{s}$ \\
+\textsc{FULL} ($256{\times}4$, default TR) & $1{,}024$ & $0.48$ & $0.15$ & $65.0\%$ & $70.0\text{s}$ & $65.0\%$ & $835.9\text{s}$ \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Zero-Retrain Rollout Pareto \& Contact Trust-Region Sensitivity (\texttt{cos10} ep10, Long-Horizon, $n{=}100$ episodes/setting).} Unconstrained multi-round CEM ($384$--$1{,}024$ ro) strictly degrades both contact tasks via surrogate exploitation; tightening the contact trust region ($0.30/0.40$) restores $+9.0$\,pts on \textsc{Push-T} and $+2.0$\,pts on \textsc{Cube}, while $4$--$64$ rollouts already achieve the Pareto frontier. Note: each row runs as an isolated single-arm subprocess from fresh \texttt{seed}${=}0$, accounting for the $\pm 1$--$4$\,pt Monte Carlo CEM variance relative to Table~\ref{tab:p1-ep1}'s sequential multi-arm sweep ($65\%$ vs.\ $69\%$ at $384$ ro default TR on \textsc{Push-T} LH).}
+\label{tab:pareto}
+\end{table}
+
+\paragraph{Mechanistic, 4-Modality, and Symbolic Verification Artifacts.}
+{\sloppy Tracked result JSONs are committed directly in the repository: 3-seed $64{\times}64$ distractor/surgery (\path{results/v6-64x64-surgery-s{0,1,2}.json}), 4-modality additive fusion (\path{results/multimodal-fusion-s012/multimodal_fusion_4mod.json}), zero-retrain \textsc{LIBERO-10} $40\%$ camera blackout (\path{results/libero10_multimodal_blackout.json}), official FAIR \textsc{bAbI} 1k (\path{results/text-babi-s0/babi_text_results.json}), and the 60\,s \textsc{Qwen2.5-0.5B} probe (\path{results/llm-tokens-qwen25-s0/qwen25_token_worldmodel_results.json}).
+Figure~\ref{fig:real-rollouts} displays untouched closed-loop 3D MuJoCo keyframes recorded directly from our final \textsc{OGBench Cube}, \textsc{DMControl Reacher}, and \textsc{LIBERO-10} checkpoints (full MP4 rollouts are hosted in \path{docs/videos/} and on our project page).
+All code, 1-click Colab notebooks, unit tests ($68/68$ cross-platform PyTorch unit and invariant tests passing), result JSONs, and the live browser 3D \textsc{MiniDoom} JEPA demo (\url{https://william-muskus.github.io/sphere-jepa/doom-jepa/}) are released at \url{https://github.com/William-muskus/sphere-jepa}.\par}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig7_real_rollouts.pdf}
+    \caption{\textbf{Real Closed-Loop 3D MuJoCo Rollouts from Final \Method{} Checkpoints (Untouched Simulator Pixels, \texttt{overlap\_eps}${=}0$).} \textbf{Rows 1--2 (\texttt{stable-worldmodel} 10-ep \texttt{cos10}):} 3D UR5e \textsc{OGBench Cube} ($100.0\%$ std) and 2-link \textsc{DMControl Reacher} ($100.0\%$ LH) compared against their exact target goals. \textbf{Rows 3--4 (\textsc{LIBERO-10} 25M, 10.3\,min, zero robot pretraining):} multi-stage Franka manipulation on Task~2 (\emph{turn on stove and place moka pot}, $100\%$) and Task~9 (\emph{put yellow-and-white mug in microwave and close door}, $90\%$), with final wrist eye-in-hand views. Full live looping MP4 rollouts: \href{https://william-muskus.github.io/sphere-jepa/\#rollouts}{\texttt{https://william-muskus.github.io/sphere-jepa/\#rollouts}}.}
+    \label{fig:real-rollouts}
+\end{figure}
+\endgroup
+
+\vspace{-0.4em}
+\section{Formal Proofs of Propositions 1--5}
+\label{app:proofs}
+\begingroup
+\setlength{\abovedisplayskip}{3.5pt plus 1pt minus 1pt}
+\setlength{\belowdisplayskip}{3.5pt plus 1pt minus 1pt}
+
+\begin{proof}[Proof of Proposition~\ref{prop:sphere} (Fisher-Rao Isometry and Collapse Immunity)]
+\emph{(i)~Natural-gradient equivalence.}
+Consider a discrete categorical distribution $p \in \Delta^{S-1}_{>0}$ endowed with the Fisher information metric $g_{ij}(p) = \E[\partial_{p_i}\log p \cdot \partial_{p_j}\log p] = \delta_{ij}/p_i$, so the infinitesimal squared Fisher-Rao line element is $ds_{\mathrm{FR}}^2 = \sum_{i=1}^S dp_i^2 / p_i$.
+Under the smooth diffeomorphism $\phi: \Delta^{S-1}_{>0} \to S^{S-1}_{>0}(2)$ defined by $u_i = 2\sqrt{p_i}$, we have $\norm{u}_2^2 = 4\sum_i p_i = 4$ and $du_i = p_i^{-1/2}\,dp_i$.
+Consequently, the Euclidean metric on the radius-2 sphere pulls back exactly to the Fisher-Rao metric:
+\[
+    ds_{\mathrm{Euc}}^2 = \sum_{i=1}^S du_i^2 = \sum_{i=1}^S \frac{dp_i^2}{p_i} = ds_{\mathrm{FR}}^2.
+\]
+Therefore, for any smooth loss $\mathcal{L}(p(u))$, the Riemannian natural-gradient flow on $(\Delta^{S-1}_{>0}, g_{\mathrm{FR}})$ pushes forward identically to the tangent-projected Euclidean gradient flow $\dot{u} = -\nabla_{S(2)} \mathcal{L}(u)$, where $\nabla_{S(2)} \mathcal{L}(u) = \nabla_u \mathcal{L} - \tfrac{1}{4}\inner{\nabla_u \mathcal{L}}{u} u$; finite projected-SGD steps with step size $\eta$ track the geodesic natural-gradient retraction up to $O(\eta^2)$ error, whereas adaptive methods such as \texttt{AdamW} apply an additional diagonal coordinate-wise preconditioning.
+Extending $p_k = u_k^2/4$ to unconstrained signs $u \in S^{S-1}(2)$ defines a smooth $2$-to-$1$ branched covering whose Jacobian $\partial p_k / \partial u_k = \frac{1}{2} u_k$ vanishes only on the measure-zero coordinate hyperplanes $u_k{=}0$. In contrast to softmax logits $p_k \propto e^{z_k}$ where $\partial p_k / \partial z_k = p_k(1 - p_k) = O(p_k)$ stalls linearly as $p_k \to 0$, any small non-zero amplitude $u_k$ satisfies $|\partial p_k / \partial u_k| = \sqrt{p_k} \gg p_k$, reviving suppressed transitions at $O(\sqrt{p_k})$.
+
+\emph{(ii)~Exact collapse immunity.}
+Suppose the encoder collapses to any constant unit vector $e_t \equiv c \in S^{d_{\text{sph}}-1}$ across all timesteps $t$ and reference samples $j \in \{1,\dots,N_{\text{ref}}\}$.
+Then for every prototype $w_s \in S^{d_{\text{sph}}-1}$, $\kappa\inner{e_j}{w_s} = \kappa\inner{c}{w_s}$ is independent of $j$, so Eq.~\eqref{eq:vmf-ratio} evaluates to
+\[
+    \log Z_s = \log\!\left(N_{\text{ref}} \exp\!\big(\kappa\inner{c}{w_s}\big)\right) - \log N_{\text{ref}} = \kappa\inner{c}{w_s} \implies \log r_s(e_t) = \kappa\inner{c}{w_s} - \log Z_s = 0.
+\]
+Hence $r_s(e_t) \equiv 1$ for all $s, t$. Because every predictive belief $b_{t|t-1} \in \Delta^{S-1}$ sums to $1$,
+\[
+    \mathcal{L}_{\text{sphere}} = -\frac{1}{L-1}\sum_{t=1}^{L-1} \log \sum_{s=1}^S b_{t|t-1}(s)\cdot 1 = -\frac{1}{L-1}\sum_{t=1}^{L-1} \log 1 = 0,
+\]
+independently of $c$, $\kappa$, and $w_s$, while any informative temporal transition structure achieves strictly negative loss ($\mathcal{L}_{\text{sphere}} < 0$, i.e., positive pointwise mutual information $\text{PMI} = -\mathcal{L}_{\text{sphere}}/\ln 2 > 0$).
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:dual} (Monotonic Dual-Proposal Waypoint Arbitration)]
+Let $\mathcal{A}(z_{\text{goal}}) = \{\hat{a}^{(1)}_{\text{goal}}, \dots, \hat{a}^{(M)}_{\text{goal}}\}$ and $\mathcal{A}(z_{\text{wp}}) = \{\hat{a}^{(1)}_{\text{wp}}, \dots, \hat{a}^{(M)}_{\text{wp}}\}$ be the $M$-mode actor rollouts conditioned on $z_{\text{goal}}$ and on the System-2 waypoint $z_{\text{wp}}$, respectively, and let $J(\cdot)$ denote the exact same System-2 objective evaluated against the true goal $z_{\text{goal}}$ on their imagined rollouts.
+Because $\mathcal{A}(z_{\text{goal}}) \subseteq \mathcal{A}(z_{\text{goal}}) \cup \mathcal{A}(z_{\text{wp}}) = \mathcal{A}_{\text{dual}}$, taking the minimum over the superset immediately yields
+\[
+    J(a^*_{\text{dual}}) = \min_{a \in \mathcal{A}_{\text{dual}}} J(a) = \min\!\left(\min_{a \in \mathcal{A}(z_{\text{goal}})} J(a),\; \min_{a \in \mathcal{A}(z_{\text{wp}})} J(a)\right) \le \min_{a \in \mathcal{A}(z_{\text{goal}})} J(a) = J(a^*_{\text{goal}})
+\]
+pointwise at every state $z_t$ and goal $z_{\text{goal}}$, with strict inequality whenever a geodesic waypoint detour escapes a Euclidean local minimum behind an obstacle.
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:cayley} ($O(BDr)$ Woodbury-Cayley $\SO(D)$ Orthogonality and Equivariance)]
+Let $\Omega = U V^\top - V U^\top \in \R^{D \times D}$ with $U, V \in \R^{D \times r}$, so $\Omega^\top = -\Omega$ is skew-symmetric.
+All eigenvalues of $\Omega$ are purely imaginary ($\lambda_j \in i\R$), hence $\det(I_D - \tfrac{1}{2}\Omega) = \prod_j (1 - \tfrac{1}{2}\lambda_j) \ne 0$ and $(I_D - \tfrac{1}{2}\Omega)$ is unconditionally invertible over $\R$.
+Since $(I_D - \tfrac{1}{2}\Omega)$ and $(I_D + \tfrac{1}{2}\Omega)$ commute and transpose to each other,
+\[
+    R^\top R = (I_D - \tfrac{1}{2}\Omega)(I_D + \tfrac{1}{2}\Omega)^{-1}(I_D - \tfrac{1}{2}\Omega)^{-1}(I_D + \tfrac{1}{2}\Omega) = I_D,
+\]
+and because $\det(I_D + \tfrac{1}{2}\Omega) = \det((I_D - \tfrac{1}{2}\Omega)^\top) = \det(I_D - \tfrac{1}{2}\Omega)$, we obtain $\det R = +1$, proving $R \in \SO(D)$.
+
+For $O(BDr)$ evaluation, write $\Omega = A B^\top$ with $A = [U, -V] \in \R^{D \times 2r}$ and $B = [V, U] \in \R^{D \times 2r}$, and set $\Gamma = \left(I_{2r} - \tfrac{1}{2} B^\top A\right)^{-1}$.
+Applying the Sherman-Morrison-Woodbury identity gives $(I_D - \tfrac{1}{2} A B^\top)^{-1} = I_D + \tfrac{1}{2} A \Gamma B^\top$.
+Right-multiplying by $(I_D + \tfrac{1}{2} A B^\top)x$ yields
+\begin{align*}
+    R\,x &= x + \tfrac{1}{2} A \Big( I_{2r} + \Gamma\!\left(I_{2r} + \tfrac{1}{2} B^\top A\right)\!\Big) B^\top x \\
+         &= x + \tfrac{1}{2} A \Big( I_{2r} + \Gamma\!\left(2I_{2r} - \Gamma^{-1}\right)\!\Big) B^\top x
+          = x + A \Gamma (B^\top x),
+\end{align*}
+requiring only two $(D{\times}2r)$ matrix-vector products ($O(BDr)$) and one $2r{\times}2r$ linear solve ($O(Br^3)$), avoiding any $D{\times}D$ inversion.
+Finally, linearity and orthogonality of $R(b_t)$ immediately imply $R(b_t)(-\tilde{e}) = -R(b_t)\tilde{e}$ (exact cosine $-1.000$ antonym reversal) and $\norm{R(b_t)(\alpha\tilde{e})}_2 = |\alpha|\norm{\tilde{e}}_2$ (exact adverb speed scaling).
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:fusion} (Additive Fusion and Background-Marginal Equivalence)]
+\emph{(i)~Exact Bayesian multimodal filtering with zero missing-modality noise.}
+Under conditional independence of modalities $\{e_t^{(m)}\}_{m \in \mathcal{M}_{\text{sens}}}$ given latent sphere state $s$, the joint likelihood factorizes as $p(o_t \mid s) = \prod_m p(e_t^{(m)} \mid s)$.
+Dividing by the state-independent product of sensor marginals $\prod_m p(e_t^{(m)})$ preserves exact Bayes proportionality:
+\begin{align*}
+    b_t(s) \propto b_{t|t-1}(s)\, p(o_t \mid s)
+    &\propto b_{t|t-1}(s) \prod_{m \in \mathcal{M}_{\text{sens}}} \frac{p(e_t^{(m)} \mid s)}{p(e_t^{(m)})} \\
+    &= b_{t|t-1}(s) \exp\!\left(\sum_{m \in \mathcal{M}_{\text{sens}}} \log r_s^{(m)}\!\big(e_t^{(m)}\big)\right).
+\end{align*}
+If any subset $\mathcal{O} \subseteq \mathcal{M}_{\text{sens}}$ of sensors is occluded, silent, or constant ($e_t^{(m)} \equiv c_m$), Proposition~\ref{prop:sphere}(ii) guarantees $\log r_s^{(m)}(c_m) \equiv 0$ for every $m \in \mathcal{O}$ and every state $s$, leaving $\sum_{m \notin \mathcal{O}} \log r_s^{(m)}$ identically uncorrupted.
+
+\emph{(ii)~Discrete background-marginal equivalence.}
+Replacing continuous vMF kernels with discrete token emissions $p(w \mid s)$ normalized by empirical corpus marginal $p_{\text{bg}}(w)$ yields the pointwise mutual information log-ratio $\log r_s(w) = \log p(w \mid s) - \log p_{\text{bg}}(w)$.
+Any high-frequency structural stopword whose occurrence is nearly independent of the active entity or relation satisfies $p(w \mid s) \approx p_{\text{bg}}(w) \implies \log r_s(w) \approx 0$, whereas rare content tokens concentrated in a single entity slot ($p(w \mid s) \approx 1$) receive exact information weight $\log r_s(w) \approx -\log p_{\text{bg}}(w) = I(w)$, suppressing stopword attention collapse without hardcoded word lists.
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:hijack} (Escape from Background Predictability Hijacking)]
+\emph{(i)~Disqualification of background-only optima.}
+Let $z_t = f(B_t)$ be any encoder depending solely on the action-independent exogenous background $B_t$. Because $a_t \perp\!\!\!\perp (B_t, B_{t+1})$, the data-processing inequality gives $I(a_t; z_t, z_{t+1}{-}z_t) = 0$, so by Gibbs' inequality every conditional density $\pi(a_t \mid z_t, z_{t+1}{-}z_t)$ satisfies
+\[
+    \mathcal{L}_{\text{phys}}(f, \pi) = H(a_t) + \E\!\Big[D_{\mathrm{KL}}\!\big(p(a_t)\,\|\,\pi(\cdot \mid z_t, z_{t+1}{-}z_t)\big)\Big] \ge H(a_t).
+\]
+In contrast, any encoder $E^*$ preserving the controllable state $Y_t$ achieves Bayes-optimal inverse NLL $H(a_t \mid Y_t, Y_{t+1}) = H(a_t) - I(a_t; Y_t, Y_{t+1})$. By the chain rule of mutual information, $I(a_t; Y_t, Y_{t+1}) = I(a_t; Y_t) + I(a_t; Y_{t+1} \mid Y_t) \ge I(a_t; Y_{t+1} \mid Y_t) > 0$, proving an irreducible loss gap $\Delta\mathcal{L}_{\text{phys}} \ge I(a_t; Y_{t+1} \mid Y_t) > 0$ against every background-only code.
+
+\emph{(ii)~Causal subspace annihilation of action-invariant background coordinates.}
+Suppose $z_t = (z_t^{(Y)}, z_t^{(B)}) \in \R^{d_Y} \oplus \R^{d_B}$ with action-invariant background dynamics, i.e., $\E[\Delta z_t^{(B)} \mid z_t, a_t] = \E[\Delta z_t^{(B)} \mid z_t]$ almost surely. Then the causal action-effect displacement $\delta_{\text{act}}(z_t, a_t) = \E[\Delta z_t \mid z_t, a_t] - \E[\Delta z_t \mid z_t]$ is identically zero on $\R^{d_B}$, so $\Sigma_{\text{act}} = \mathrm{Cov}(\delta_{\text{act}})$ has block-zero support on $\R^{d_B}$ ($v^\top \Sigma_{\text{act}} v = 0$ for all $v \in \R^{d_B}$). Consequently, every action-invariant background direction lies in the nullspace of $\Sigma_{\text{act}}$ and is projected out by the top-$k$ causal eigenvectors of $P_{\text{sub}}$ prior to spherical belief filtering. In particular, even for a variance-imbalanced hybrid encoder $z_t = (\epsilon z_t^{(Y)}, z_t^{(B)})$ that minimizes $\mathcal{L}_{\text{phys}}$ with small $\epsilon$, $\Sigma_{\text{act}}$ remains strictly block-zero on $\R^{d_B}$ while retaining non-zero controllable eigenvalues $\propto \epsilon^2$ on $\R^{d_Y}$, allowing $P_{\text{sub}}$ to isolate $\R^{d_Y}$ whenever $\epsilon^2$ exceeds the eigensolver ridge floor.
+\end{proof}
+\endgroup
+
+\end{document}

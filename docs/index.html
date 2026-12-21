@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sphere-JEPA — Latent Space Is Not Flat</title>
+  <meta name="description" content="Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800;900&family=Spectral:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root,
+    html[data-theme="dark"] {
+      --bg: #05070c;
+      --ink: #eef1f6;
+      --sub: #9aa3b2;
+      --hair: #1e2430;
+      --hair-strong: #323c4e;
+      --accent: #3fcf9a;       /* digress.blog machine learning emerald */
+      --amber: #e0922f;        /* digress.blog dark accent amber */
+      --surface: #0a0e17;
+      --nav-bg: rgba(5, 7, 12, 0.88);
+      --mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+      --sans: 'Archivo', -apple-system, BlinkMacSystemFont, sans-serif;
+      --serif: 'Spectral', Georgia, serif;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f2f3ef;           /* digress.blog archival warm paper */
+      --ink: #16191d;
+      --sub: #4c535a;
+      --hair: #c4c9c2;
+      --hair-strong: #8e968d;
+      --accent: #0f766e;       /* archival deep emerald */
+      --amber: #a33b1f;        /* digress.blog light terracotta */
+      --surface: #e8e9e3;
+      --nav-bg: rgba(242, 243, 239, 0.90);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--serif);
+      font-size: 18px;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.35s ease, color 0.35s ease;
+    }
+
+    a { color: inherit; }
+
+    /* Sticky minimal digress-style breadcrumb bar */
+    #top-nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--nav-bg);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--hair);
+    }
+    .nav-inner {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 13px 24px;
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .nav-brand {
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-decoration: none;
+      color: var(--ink);
+    }
+    .nav-sep { color: var(--hair-strong); }
+    .nav-cat { color: var(--accent); font-weight: 500; }
+    .nav-links {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    .nav-links a {
+      text-decoration: none;
+      color: var(--sub);
+      transition: color 0.2s;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .theme-btn {
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--hair-strong);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: lowercase;
+      padding: 2px 0;
+      cursor: pointer;
+      transition: border-color 0.2s, color 0.2s;
+    }
+    .theme-btn:hover { border-color: var(--ink); color: var(--accent); }
+
+    /* Container */
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+    .measure { max-width: 68ch; }
+
+    /* Hero Masthead — poster-grade Archivo + Spectral dek + accent rule */
+    header.masthead {
+      padding: 72px 0 52px;
+      border-bottom: 1px solid var(--hair);
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--sub);
+      margin-bottom: 20px;
+    }
+    .meta-row .idx { color: var(--sub); }
+    .meta-row .tag { color: var(--accent); font-weight: 700; }
+    .meta-row .dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      background: var(--accent);
+      margin-right: 6px;
+      vertical-align: 1px;
+    }
+
+    h1 {
+      font-family: var(--sans);
+      font-weight: 900;
+      font-size: clamp(36px, 5.8vw, 64px);
+      line-height: 0.98;
+      letter-spacing: -0.038em;
+      margin: 0 0 22px;
+      max-width: 24ch;
+    }
+    .dek {
+      font-family: var(--serif);
+      font-style: italic;
+      font-size: clamp(19px, 2.5vw, 24px);
+      line-height: 1.42;
+      color: var(--sub);
+      max-width: 56ch;
+      margin: 0;
+    }
+    .accent-rule {
+      width: 40px;
+      height: 2px;
+      background: var(--amber);
+      margin: 26px 0 22px;
+    }
+    .abstract-lead {
+      font-size: 17.5px;
+      line-height: 1.72;
+      color: var(--ink);
+      max-width: 68ch;
+      margin: 0 0 28px;
+    }
+    .eq-inline {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      color: var(--accent);
+    }
+
+    /* Sharp zero-radius hairline action bar */
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 26px;
+      align-items: center;
+      padding-top: 6px;
+    }
+    .act-link {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      text-decoration: none;
+      color: var(--ink);
+      padding: 8px 0 6px;
+      border-bottom: 1px solid var(--hair-strong);
+      transition: color 0.2s, border-color 0.2s;
+    }
+    .act-link:hover { color: var(--accent); border-color: var(--accent); }
+    .act-link.primary {
+      background: var(--ink);
+      color: var(--bg);
+      padding: 9px 16px;
+      border: 1px solid var(--ink);
+    }
+    .act-link.primary:hover {
+      background: transparent;
+      color: var(--ink);
+    }
+    .act-link.amber {
+      color: var(--amber);
+      border-bottom-color: var(--amber);
+    }
+    .act-link.amber:hover {
+      color: var(--ink);
+      border-bottom-color: var(--ink);
+    }
+
+    /* Editorial Sections */
+    section {
+      padding: 60px 0;
+      border-bottom: 1px solid var(--hair);
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      margin-bottom: 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--sub);
+    }
+    .sec-head .num { color: var(--amber); font-weight: 700; }
+    h2 {
+      font-family: var(--sans);
+      font-weight: 800;
+      font-size: clamp(24px, 3.6vw, 34px);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin: 0 0 14px;
+    }
+    .lead {
+      font-size: 17px;
+      color: var(--sub);
+      max-width: 66ch;
+      margin: 0 0 28px;
+    }
+
+    /* Sharp Media Frames (0 radius, 1px hairlines) */
+    .media-frame {
+      border: 1px solid var(--hair);
+      background: #000;
+    }
+    .media-frame video,
+    .media-frame img {
+      width: 100%;
+      display: block;
+    }
+    .media-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 11px 16px;
+      background: var(--surface);
+      border-top: 1px solid var(--hair);
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      color: var(--sub);
+    }
+    .media-bar a {
+      color: var(--accent);
+      text-decoration: none;
+      border-bottom: 1px solid transparent;
+    }
+    .media-bar a:hover { border-bottom-color: var(--accent); }
+
+    /* Interactive 3D MiniDoom Feature (Split Editorial Grid) */
+    .doom-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    .spec-list {
+      list-style: none;
+      margin: 0 0 24px;
+      padding: 0;
+      border-top: 1px solid var(--hair);
+    }
+    .spec-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--hair);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .spec-list .k { color: var(--sub); }
+    .spec-list .v { color: var(--ink); font-weight: 700; text-align: right; }
+    .spec-list .v.good { color: var(--accent); }
+
+    /* 4-Column Hairline KPI Ledger (Zero SaaS boxes!) */
+    .kpi-ledger {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid var(--hair);
+      border-bottom: 1px solid var(--hair);
+      margin-bottom: 32px;
+    }
+    .kpi-cell {
+      padding: 22px 18px 22px 0;
+      border-right: 1px solid var(--hair);
+    }
+    .kpi-cell:not(:first-child) { padding-left: 18px; }
+    .kpi-cell:last-child { border-right: 0; padding-right: 0; }
+    .kpi-num {
+      font-family: var(--sans);
+      font-weight: 900;
+      font-size: clamp(32px, 4vw, 44px);
+      line-height: 1.0;
+      letter-spacing: -0.035em;
+      color: var(--ink);
+    }
+    .kpi-num span { color: var(--accent); font-size: 0.62em; }
+    .kpi-label {
+      margin-top: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink);
+    }
+    .kpi-sub {
+      margin-top: 5px;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--sub);
+    }
+
+    /* Hairline Benchmark Comparison Chart (Theme-Aware SVG) */
+    .chart-box {
+      border: 1px solid var(--hair);
+      background: var(--surface);
+      padding: 20px 22px 16px;
+      margin-bottom: 32px;
+    }
+    .chart-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      margin-bottom: 14px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--sub);
+    }
+    .chart-legend {
+      display: flex;
+      gap: 18px;
+      align-items: center;
+    }
+    .leg-item { display: inline-flex; align-items: center; gap: 7px; }
+    .leg-swatch { width: 10px; height: 10px; display: inline-block; }
+    .leg-swatch.ours { background: var(--accent); }
+    .leg-swatch.base { background: var(--hair-strong); }
+    .chart-box svg { width: 100%; height: auto; display: block; }
+    .chart-box text { font-family: var(--mono); }
+
+    /* Editorial Hairline Benchmark Table */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14.5px;
+      border-top: 1px solid var(--hair-strong);
+      border-bottom: 1px solid var(--hair-strong);
+    }
+    th, td {
+      padding: 13px 12px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--hair);
+    }
+    th {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--sub);
+    }
+    tr:last-child td { border-bottom: 0; }
+    td.mono {
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--sub);
+    }
+    td.hi {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    td strong { font-family: var(--sans); font-weight: 800; letter-spacing: -0.01em; }
+
+    /* Symmetrical 2x4 Closed-Loop Rollout Grid (Zero Orphan Gap!) */
+    .rollout-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+    .rollout-card {
+      border: 1px solid var(--hair);
+      background: var(--surface);
+    }
+    .rollout-card video {
+      width: 100%;
+      display: block;
+      background: #000;
+    }
+    .rollout-meta {
+      padding: 12px 14px;
+      border-top: 1px solid var(--hair);
+    }
+    .rollout-title {
+      font-family: var(--sans);
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+    .rollout-sub {
+      margin-top: 3px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--sub);
+    }
+
+    /* Citation Block with Copy Button (Zero Clipping!) */
+    .bib-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    pre.bibtex {
+      margin: 0;
+      padding: 18px 20px;
+      border: 1px solid var(--hair);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--ink);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .copy-btn {
+      background: transparent;
+      border: 1px solid var(--hair-strong);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: border-color 0.2s, color 0.2s;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Digress-Style Colophon Footer */
+    footer {
+      padding: 28px 0 64px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      color: var(--sub);
+    }
+    .foot-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 22px;
+    }
+    .foot-right { margin-left: auto; display: flex; gap: 18px; }
+    footer a { text-decoration: none; color: var(--sub); }
+    footer a:hover { color: var(--accent); }
+
+    @media (max-width: 820px) {
+      .doom-grid { grid-template-columns: 1fr; }
+      .kpi-ledger { grid-template-columns: repeat(2, 1fr); }
+      .kpi-cell { padding: 18px 12px !important; border-right: 0; border-bottom: 1px solid var(--hair); }
+      .rollout-grid { grid-template-columns: 1fr; }
+      .nav-links a { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav id="top-nav">
+    <div class="nav-inner">
+      <a class="nav-brand" href="#">SPHERE-JEPA</a>
+      <span class="nav-sep">/</span>
+      <span class="nav-cat">MACHINE LEARNING</span>
+      <div class="nav-links">
+        <a href="#film">film</a>
+        <a href="#doom">3d doom</a>
+        <a href="#results">results</a>
+        <a href="#rollouts">rollouts</a>
+        <a href="#bibtex">cite</a>
+        <button class="theme-btn" id="theme-toggle" type="button">◐ light</button>
+      </div>
+    </div>
+  </nav>
+
+  <header class="masthead">
+    <div class="wrap">
+      <div class="meta-row">
+        <span class="idx">00</span>
+        <span class="tag"><span class="dot"></span>ACTION-JEPA WORLD MODELS</span>
+        <span>2026.12 · WILLIAM MUSKUS, NEON 4, OPUS 5.5 · INDEPENDENT RESEARCH</span>
+      </div>
+      <h1>Latent Space Is Not Flat.</h1>
+      <p class="dek">Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs.</p>
+      <div class="accent-rule"></div>
+      <p class="abstract-lead">
+        Flat Euclidean latent vectors force discrete topology, multimodal contact branches, sensory likelihoods, continuous kinematics, and language operators to collide inside a single inner product.
+        <strong>Sphere-JEPA</strong> lifts world state onto a curved Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span> under the Fisher-Rao square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span>: natural-gradient flow becomes Euclidean flow, representation collapse yields provably zero reward, multimodal sensor fusion reduces to adding log-density ratios, global planning becomes exact Bellman geodesics, and online obstacle adaptation takes microseconds with zero gradient steps.
+      </p>
+      <div class="action-row">
+        <a class="act-link primary" href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
+        <a class="act-link amber" href="./doom-jepa/">▶ Play Live 3D MiniDoom (60 FPS) →</a>
+        <a class="act-link" href="#film">Explainer Film ↓</a>
+        <a class="act-link" href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub Code ↗</a>
+        <a class="act-link" href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="film">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">01</span><span>VISUAL EXPLAINER · 1080P THREE.JS</span></div>
+        <h2>Flat Euclidean JEPA vs. Curved Sphere-JEPA</h2>
+        <p class="lead">
+          A 94-second side-by-side breakdown contrasting flat-latent JEPAs against Sphere-JEPA across the Principal Bundle equations, non-Euclidean walls, exogenous distractors, live &lt;0.15 ms Fisher-Rao edge surgery, full-suite benchmarks, and real closed-loop 2D &amp; 3D MuJoCo rollouts.
+        </p>
+        <div class="media-frame">
+          <video controls playsinline preload="metadata" poster="./doom-jepa/film_poster.jpg">
+            <source src="./doom-jepa/film_v2.mp4" type="video/mp4" />
+          </video>
+          <div class="media-bar">
+            <span>1920×1080 · 24 FPS H.264 · Stereo audio · All metrics from held-out runs</span>
+            <a href="./doom-jepa/film_v2.mp4" download>DOWNLOAD MP4 ↓</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="doom">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">02</span><span>INTERACTIVE BROWSER DEMO</span></div>
+        <h2>Real PyTorch Weights Playing 3D MiniDoom Live at 60 FPS</h2>
+        <p class="lead">
+          The browser runs the exported 73,758-parameter PyTorch weights directly in JavaScript at roughly 2 ms per step. Slam the North blast door mid-run to sever the blocked transition on the sphere with zero gradient updates and watch the Bellman planner reroute through the South Service Tunnel.
+        </p>
+        <div class="doom-grid">
+          <div class="media-frame">
+            <a href="./doom-jepa/">
+              <img src="./gifs/minidoom_surgery.gif" alt="Live 3D MiniDoom JEPA Zero-Gradient Blast-Door Surgery" />
+            </a>
+            <div class="media-bar">
+              <span>Captured directly from the browser demo · 0 gradient steps</span>
+              <a href="./doom-jepa/">OPEN INTERACTIVE DEMO →</a>
+            </div>
+          </div>
+          <div>
+            <ul class="spec-list">
+              <li><span class="k">Exported Weights</span><span class="v">73,758 params (FP32)</span></li>
+              <li><span class="k">Retina + Subspace</span><span class="v">360° RGB → LP2 Filter</span></li>
+              <li><span class="k">Base Manifold</span><span class="v">Sˢ⁻¹(2), ‖u‖₂ = 2</span></li>
+              <li><span class="k">System-1 Proposals</span><span class="v">M=4 Multimodal Actor</span></li>
+              <li><span class="k">JS Surgery Latency</span><span class="v good">0.052 ms · 0 grads</span></li>
+              <li><span class="k">Unseen Door Colors</span><span class="v good">6/6 Solved (100%)</span></li>
+            </ul>
+            <a class="act-link primary" href="./doom-jepa/">Launch 3D MiniDoom JEPA →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="results">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">03</span><span>BENCHMARK EVALUATION</span></div>
+        <h2>Results across five benchmark suites</h2>
+        <p class="lead">
+          Every ablation separates budget-matched controls from unthrottled ceilings, with zero train/eval episode overlap (<span class="eq-inline">overlap_eps = 0</span>) and exact two-sided McNemar paired sign tests.
+        </p>
+
+        <div class="kpi-ledger">
+          <div class="kpi-cell">
+            <div class="kpi-num">99.0<span>%</span></div>
+            <div class="kpi-label">SWM 4-Task Std</div>
+            <div class="kpi-sub">10-ep cos10 · Fast 97.75% (4–8 ro) · +13.25 vs LeWM</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-num">89.0<span>%</span></div>
+            <div class="kpi-label">CleanJepa Grid9</div>
+            <div class="kpi-sub">388 avg ro · +23.0 vs DINO-WM · 70% L3 Push</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-num">70.0<span>%</span></div>
+            <div class="kpi-label">LIBERO-10 3D</div>
+            <div class="kpi-sub">25M, 10.3 min, 0 pretrain · vs 53.7% OpenVLA (7B)</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-num">98.6<span>%</span></div>
+            <div class="kpi-label">FAIR bAbI 1k</div>
+            <div class="kpi-sub">~68K params (2.4× smaller) · vs 25.4% Tf / 30.9% GRU</div>
+          </div>
+        </div>
+
+        <div class="chart-box" aria-label="Sphere-JEPA vs strongest baseline across six benchmark suites">
+          <div class="chart-head">
+            <span>HEAD-TO-HEAD SUCCESS RATE (%)</span>
+            <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>Strongest Contender</span>
+            </div>
+          </div>
+          <svg viewBox="0 0 880 358" role="img">
+            <!-- Vertical 1px reference gridlines (0, 25, 50, 75, 100%) -->
+            <g stroke="var(--hair)" stroke-width="1">
+              <line x1="264" y1="8" x2="264" y2="330" />
+              <line x1="384" y1="8" x2="384" y2="330" stroke-dasharray="2 3" />
+              <line x1="504" y1="8" x2="504" y2="330" stroke-dasharray="2 3" />
+              <line x1="624" y1="8" x2="624" y2="330" stroke-dasharray="2 3" />
+              <line x1="744" y1="8" x2="744" y2="330" stroke-dasharray="2 3" />
+            </g>
+            <!-- Row 1: stable-worldmodel (99.0% vs 85.75% LeWM) -->
+            <g transform="translate(0, 18)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">stable-worldmodel (Std)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs LeWM 10-ep (9k ro)</text>
+              <rect x="264" y="2" width="475.2" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="411.6" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">99.0% (+13.3)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">85.8%</text>
+            </g>
+            <!-- Row 2: CleanJepa Grid9 (89.0% vs 66.0% DINO-WM) -->
+            <g transform="translate(0, 72)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs DINO-WM (DINOv2)</text>
+              <rect x="264" y="2" width="427.2" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="316.8" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">89.0% (+23.0)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">66.0%</text>
+            </g>
+            <!-- Row 3: LIBERO-10 3D (70.0% vs 53.7% OpenVLA 7B) -->
+            <g transform="translate(0, 126)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO-10 3D (25M)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs OpenVLA (7B, 970k pre)</text>
+              <rect x="264" y="2" width="336.0" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="257.8" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">70.0% (+16.3)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">53.7%</text>
+            </g>
+            <!-- Row 4: LIBERO-10 40% Camera Blackout (36.0% vs 14.0%) -->
+            <g transform="translate(0, 180)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO 40% Cam Blackout</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Joint Policy (0 retrain)</text>
+              <rect x="264" y="2" width="172.8" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="67.2" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">36.0% (2.57×)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">14.0%</text>
+            </g>
+            <!-- Row 5: 4-Modality Fusion Macro (84.0% vs 65.1% Flat Concat) -->
+            <g transform="translate(0, 234)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Modality Sensor Fusion</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat Concatenation</text>
+              <rect x="264" y="2" width="403.2" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="312.5" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">84.0% (+18.9)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">65.1%</text>
+            </g>
+            <!-- Row 6: FAIR bAbI 1k Symbolic (98.6% vs 30.9% GRU) -->
+            <g transform="translate(0, 288)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">FAIR bAbI 1k (68K params)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat GRU (149K)</text>
+              <rect x="264" y="2" width="473.3" height="12" fill="var(--accent)" />
+              <rect x="264" y="18" width="148.3" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">98.6% (+67.7)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">30.9%</text>
+            </g>
+            <!-- X-axis tick labels -->
+            <g fill="var(--sub)" font-size="10" text-anchor="middle">
+              <text x="264" y="348">0%</text>
+              <text x="384" y="348">25%</text>
+              <text x="504" y="348">50%</text>
+              <text x="624" y="348">75%</text>
+              <text x="744" y="348">100%</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Benchmark Suite</th>
+                <th>Protocol &amp; Parity</th>
+                <th>Strongest Baseline</th>
+                <th>Sphere-JEPA (Ours)</th>
+                <th>Key Mechanism / Significance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>stable-worldmodel</strong><br /><span class="mono">4 tasks · 224² pixels</span></td>
+                <td class="mono">Unified 10-ep cos10<br />n=900, overlap=0</td>
+                <td>LeWM 10-ep: 85.75% (9k ro)<br />INTACT GA: 96.65% std</td>
+                <td class="hi">99.00% FULL / 97.75% Fast (4–8 ro)<br />92.56% all-9 · 100% TwoRoom &amp; Reacher LH</td>
+                <td class="mono">+13.25 pts vs LeWM · 1,125–2,250× fewer rollouts in Fast (1-ep: 94.0% std)</td>
+              </tr>
+              <tr>
+                <td><strong>Official INTACT e5 Drop-In</strong><br /><span class="mono">Frozen backbone</span></td>
+                <td class="mono">Zero weight drift<br />n=900 paired eps</td>
+                <td>GoalMSE (384 ro): 79.62%</td>
+                <td class="hi">82.00% (M=1) / 86.00% (+M4 Fast)</td>
+                <td class="mono">Paired McNemar 48/10, p = 4.5×10⁻⁷</td>
+              </tr>
+              <tr>
+                <td><strong>CleanJepa Grid9</strong><br /><span class="mono">L0–L5 · 72² pixels</span></td>
+                <td class="mono">Official 3rd-party<br />n=300, seed=0</td>
+                <td>DINO-WM (DINOv2): 66.00%<br />INTACT CEM: 54.00% · LeWM: 49.33%</td>
+                <td class="hi">89.00% FULL (100% L0/L1/L5 · 70% L3)<br />78.00% Fast (4–8 ro · 100% L0/L1/L5)</td>
+                <td class="mono">388 avg ro (2.6× fewer) · +23.0 vs DINO-WM · J_reach anytime search on L3</td>
+              </tr>
+              <tr>
+                <td><strong>LIBERO-10 Controlled</strong><br /><span class="mono">3D MuJoCo Franka</span></td>
+                <td class="mono">20 demos × 2k steps<br />n=100 paired eps</td>
+                <td>Same-budget V0: 56.0%</td>
+                <td class="hi">60.0% FULL / 59.0% Fast (4 ro)</td>
+                <td class="mono">+45 pts on hardest Tasks 8–9 (70% vs 25%) via Phase Memory + SO(D) Gauge</td>
+              </tr>
+              <tr>
+                <td><strong>LIBERO-10 Unthrottled</strong><br /><span class="mono">3D MuJoCo Franka</span></td>
+                <td class="mono">40 demos × 8k steps<br />10.3 min, n=100</td>
+                <td>7B OpenVLA: 53.7%<br />Octo-Base: 51.1%</td>
+                <td class="hi">70.0% Fast (4 ro)<br />69.0% FULL</td>
+                <td class="mono">25M params, zero robot pretraining · 70/90 (77.8%) on 9 tasks; Task 8 = 0% (2-pot count aliasing)</td>
+              </tr>
+              <tr>
+                <td><strong>Distractors &amp; Surgery</strong><br /><span class="mono">3 seeds · 64² pixels</span></td>
+                <td class="mono">Drifting light + orb<br />n=96 paired eps</td>
+                <td>All baselines: 0.0% bricked<br />INTACT Light R² = 0.959</td>
+                <td class="hi">27.1% Bricked T2 (up to 40.6%)<br />Light R² = 0.019 · Orb R² = −0.031</td>
+                <td class="mono">26/0 wins, p = 3.0×10⁻⁸ · 1.39 ms PyTorch edit+Bellman, 0 grad steps</td>
+              </tr>
+              <tr>
+                <td><strong>4-Modality Fusion &amp; Blackout</strong><br /><span class="mono">RGB + Proprio + Touch + Audio</span></td>
+                <td class="mono">4-mod n=900 · LIBERO<br />40% cam blackout n=50</td>
+                <td>Flat Concat: 65.1% (0% dark)<br />Joint LIBERO Blackout: 14.0%</td>
+                <td class="hi">84.0% 4-mod (71.7% dark surg)<br />36.0% LIBERO 40% blackout (0 retrain)</td>
+                <td class="mono">Prop. 4 exact Σ log r⁽ᵐ⁾ · p = 2.9×10⁻³⁹ (0.14 ms) / p = 0.0192 (2.57×)</td>
+              </tr>
+              <tr>
+                <td><strong>Official FAIR bAbI 1k</strong><br /><span class="mono">Tasks 1, 2, 19 · Text</span></td>
+                <td class="mono">n=3,000 test Qs<br />0 hardcoded parsers</td>
+                <td>Transformer (162K): 25.37%<br />GRU (149K): 30.93%</td>
+                <td class="hi">98.60% (~68K params)<br />100.0% / 97.9% / 97.9%</td>
+                <td class="mono">+67.7 pts vs GRU · 0.0063 ms zero-gradient counterfactual text surgery</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="rollouts">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">04</span><span>CLOSED-LOOP SIMULATIONS</span></div>
+        <h2>Real Closed-Loop Rollouts (2D Pixels &amp; 3D MuJoCo)</h2>
+        <p class="lead">
+          Rendered directly from our final trained checkpoints via <span class="eq-inline">lewm_crown/record_eval_videos.py</span> (<span class="eq-inline">overlap_eps = 0</span>) across all four <span class="eq-inline">stable-worldmodel</span> tasks (Two-Room, Push-T, 3D OGBench Cube, 3D DMControl Reacher) and four multi-stage 3D Franka <span class="eq-inline">LIBERO-10</span> tasks.
+        </p>
+        <div class="rollout-grid" id="rollout-grid"></div>
+      </div>
+    </section>
+
+    <section id="bibtex">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">05</span><span>CITATION</span></div>
+        <div class="bib-head">
+          <h2 style="margin:0;">BibTeX</h2>
+          <button class="copy-btn" id="copy-bib" type="button">Copy BibTeX</button>
+        </div>
+        <pre class="bibtex" id="bib-code">@article{muskus2026spherejepa,
+  title   = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
+  author  = {William Muskus and Neon 4 and Opus 5.5},
+  year    = {2026},
+  url     = {https://github.com/William-muskus/sphere-jepa}
+}</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>SPHERE-JEPA · © 2026 WILLIAM MUSKUS, NEON 4, OPUS 5.5</span>
+      <div class="foot-right">
+        <a href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GITHUB</a>
+        <a href="./doom-jepa/">3D MINIDOOM</a>
+        <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">PAPER PDF</a>
+        <a href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">REPRODUCIBILITY</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Theme toggle matching digress.blog (dark obsidian default <-> archival paper light)
+    const htmlEl = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    function setTheme(t) {
+      htmlEl.setAttribute("data-theme", t);
+      themeBtn.textContent = t === "dark" ? "◐ light" : "◐ dark";
+      try { localStorage.setItem("sphere_jepa_theme", t); } catch (_) {}
+    }
+    try {
+      const saved = localStorage.getItem("sphere_jepa_theme");
+      if (saved === "light" || saved === "dark") setTheme(saved);
+    } catch (_) {}
+    themeBtn.addEventListener("click", () => {
+      setTheme(htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+
+    // Symmetrical 2x4 autoplay closed-loop rollout gallery
+    const ROLLOUT_SLOTS = [
+      { file: "videos/swm_tworoom_ep2_solved.mp4", title: "Two-Room Cross-Wall (224²)", meta: "10-ep cos10 · 100.0% Std & LH · Live vs Target Goal" },
+      { file: "videos/swm_cube_ep2_solved.mp4", title: "OGBench Cube (3D MuJoCo UR5e)", meta: "10-ep cos10 · 100.0% Std · Live vs Target Goal" },
+      { file: "videos/swm_reacher_ep1_solved.mp4", title: "DMControl Reacher (3D MuJoCo)", meta: "10-ep cos10 · 100.0% LH · Live vs Target Goal" },
+      { file: "videos/libero10_task1_solved.mp4", title: "LIBERO-10 Task 1 · Basket (3D Franka)", meta: "25M · 10.3 min · 100% FULL · Agentview + Wrist" },
+      { file: "videos/libero10_task2_solved.mp4", title: "LIBERO-10 Task 2 · Stove + Moka Pot", meta: "25M · 10.3 min · 100% FULL · Turn Stove On & Place Pot" },
+      { file: "videos/libero10_task3_solved.mp4", title: "LIBERO-10 Task 3 · Bowl in Drawer", meta: "25M · 10.3 min · 90% FULL · Place Bowl & Close Drawer" },
+      { file: "videos/libero10_task5_solved.mp4", title: "LIBERO-10 Task 5 · Book in Caddy", meta: "25M · 10.3 min · 100% FULL & Fast · Agentview + Wrist" },
+      { file: "videos/libero10_task9_solved.mp4", title: "LIBERO-10 Task 9 · Mug in Microwave", meta: "25M · 10.3 min · 90% Fast · Place Mug & Close Door" }
+    ];
+    const grid = document.getElementById("rollout-grid");
+    ROLLOUT_SLOTS.forEach(slot => {
+      const card = document.createElement("div");
+      card.className = "rollout-card";
+      card.innerHTML = `
+        <video autoplay controls loop muted playsinline preload="auto" src="${slot.file}"></video>
+        <div class="rollout-meta">
+          <div class="rollout-title">${slot.title}</div>
+          <div class="rollout-sub">${slot.meta}</div>
+        </div>
+      `;
+      grid.appendChild(card);
+    });
+
+    // 1-click Copy BibTeX (with fallback for non-HTTPS contexts)
+    const copyBtn = document.getElementById("copy-bib");
+    copyBtn.addEventListener("click", async () => {
+      const txt = document.getElementById("bib-code").textContent;
+      let ok = false;
+      try {
+        await navigator.clipboard.writeText(txt);
+        ok = true;
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch (__) {}
+        ta.remove();
+      }
+      if (ok) {
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => { copyBtn.textContent = "Copy BibTeX"; }, 1800);
+      }
+    });
+  </script>
+</body>
+</html>
