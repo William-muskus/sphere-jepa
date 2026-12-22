@@ -126,8 +126,8 @@
     }
     .masthead-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
-      gap: 40px;
+      grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+      gap: 36px;
       align-items: center;
     }
     .hero-bench {
@@ -847,88 +847,18 @@
           </div>
         </div>
 
-        <aside class="hero-bench" aria-label="Aggregated benchmark overview across all evaluation suites">
+        <aside class="hero-bench" aria-label="Aggregated multi-baseline vertical benchmark overview across all evaluation suites">
           <div class="chart-head">
             <span class="ch-title">Overview · All Benchmark Suites (%)</span>
             <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch dim"></span>Other Baselines</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>Best Baseline</span>
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
-              <span class="leg-item"><span class="leg-swatch base"></span>Published / Ctrl</span>
             </div>
           </div>
-          <svg viewBox="0 0 470 368" role="img">
-            <g stroke="var(--hair)" stroke-width="1">
-              <line x1="162" y1="6" x2="162" y2="344" />
-              <line x1="214.5" y1="6" x2="214.5" y2="344" stroke-dasharray="2 3" />
-              <line x1="267" y1="6" x2="267" y2="344" stroke-dasharray="2 3" />
-              <line x1="319.5" y1="6" x2="319.5" y2="344" stroke-dasharray="2 3" />
-              <line x1="372" y1="6" x2="372" y2="344" stroke-dasharray="2 3" />
-            </g>
-            <g transform="translate(0, 12)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">stable-worldmodel (Std)</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs LeWM 10-ep (INTACT 96.7%)</text>
-              <rect x="162" y="1" width="207.9" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="180.1" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">99.0% (+13.3)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">85.8%</text>
-            </g>
-            <g transform="translate(0, 59)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">stable-worldmodel (LH)</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">PushT/Cube vs LeWM · 85% 4-LH</text>
-              <rect x="162" y="1" width="150.2" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="94.5" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">71.5% (+26.5)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">45.0%</text>
-            </g>
-            <g transform="translate(0, 106)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs DINO-WM (published)</text>
-              <rect x="162" y="1" width="186.9" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="138.6" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">89.0% (+23.0)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">66.0%</text>
-            </g>
-            <g transform="translate(0, 153)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">LIBERO-10 3D (25M)</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs OpenVLA 7B (published)</text>
-              <rect x="162" y="1" width="147.0" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="112.8" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">70.0% (+16.3)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">53.7%</text>
-            </g>
-            <g transform="translate(0, 200)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">LIBERO 40% Blackout</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Joint Policy (ctrl)</text>
-              <rect x="162" y="1" width="75.6" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="29.4" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">36.0% (2.57×)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">14.0%</text>
-            </g>
-            <g transform="translate(0, 247)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">4-Modality Fusion</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Prob. Avg (ctrl)</text>
-              <rect x="162" y="1" width="176.4" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="140.9" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">84.0% (+16.9)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">67.1%</text>
-            </g>
-            <g transform="translate(0, 294)">
-              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">FAIR bAbI 1k (68K)</text>
-              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Flat GRU 149K (ctrl)</text>
-              <rect x="162" y="1" width="207.1" height="10" fill="var(--accent)" />
-              <rect x="162" y="14" width="64.9" height="8" fill="var(--hair-strong)" />
-              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">98.6% (+67.7)</text>
-              <text x="380" y="22" fill="var(--sub)" font-size="8.6">30.9%</text>
-            </g>
-            <g fill="var(--sub)" font-size="8.8" text-anchor="middle">
-              <text x="162" y="359">0%</text>
-              <text x="214.5" y="359">25%</text>
-              <text x="267" y="359">50%</text>
-              <text x="319.5" y="359">75%</text>
-              <text x="372" y="359">100%</text>
-            </g>
-          </svg>
+          <svg id="svg-hero" viewBox="0 0 540 318" role="img"></svg>
           <div class="hero-bench-foot">
-            <span>overlap_eps = 0 · paired McNemar tests</span>
+            <span>overlap_eps = 0 · deltas vs best baseline (pts) · hover bars for details</span>
             <a href="#results">Full charts &amp; ablations ↓</a>
           </div>
         </aside>
@@ -1579,7 +1509,7 @@
                 <td class="mono">4-mod n=900 · LIBERO<br />40% cam blackout n=50</td>
                 <td>Flat Concat: 65.1% (0% dark)<br />Joint LIBERO Blackout: 14.0%</td>
                 <td class="hi">84.0% 4-mod (71.7% dark surg)<br />36.0% LIBERO 40% blackout (0 retrain)</td>
-                <td class="mono">Prop. 4 exact Σ log r⁽ᵐ⁾ · p = 2.9×10⁻³⁹ (0.14 ms) / p = 0.0192 (2.57×)</td>
+                <td class="mono">Prop. 4 exact Σ log r⁽ᵐ⁾ · p = 2.9×10⁻³⁹ (0.14 ms) / p = 0.0192 (+22.0 pts)</td>
               </tr>
               <tr>
                 <td><strong>Official FAIR bAbI 1k</strong><br /><span class="mono">Tasks 1, 2, 19 · Text</span></td>
@@ -1811,6 +1741,138 @@
         }
       });
     }
+
+    // Hero Overview: Multi-baseline grouped vertical bar chart across all 7 headline regimes
+    (function renderHeroOverview() {
+      const svg = document.getElementById("svg-hero");
+      if (!svg) return;
+      const NS = "http://www.w3.org/2000/svg";
+      const el = (tag, attrs, text) => {
+        const n = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+        if (text !== undefined) n.textContent = text;
+        return n;
+      };
+      const x0 = 34, x1 = 532, yTop = 26, yBot = 246, h = yBot - yTop;
+      const gGrid = el("g", { stroke: "var(--hair)", "stroke-width": 1 });
+      [0, 25, 50, 75, 100].forEach(pct => {
+        const y = yBot - (pct / 100) * h;
+        const la = { x1: x0, y1: y, x2: x1, y2: y };
+        if (pct > 0) la["stroke-dasharray"] = "2 3";
+        gGrid.appendChild(el("line", la));
+        svg.appendChild(el("text", { x: x0 - 6, y: y + 3, fill: "var(--sub)", "font-size": 8.8, "text-anchor": "end" }, `${pct}%`));
+      });
+      gGrid.appendChild(el("line", { x1: x0, y1: yTop, x2: x0, y2: yBot }));
+      svg.appendChild(gGrid);
+
+      const groups = [
+        {
+          label: "SWM Std", sub: "LeWM·INTACT", delta: "+2.3 pts",
+          bars: [
+            { name: "Meta LeWM (10-ep, 9k ro)", val: 85.8, kind: "dim" },
+            { name: "INTACT-JEPA (1-ep, 384 ro)", val: 96.7, kind: "best_base" },
+            { name: "Sphere-JEPA FULL (384 ro)", val: 99.0, kind: "ours" }
+          ]
+        },
+        {
+          label: "SWM LH", sub: "LeWM (4LH 85)", delta: "+26.5 pts",
+          bars: [
+            { name: "Meta LeWM (Push-T/Cube LH)", val: 45.0, kind: "best_base" },
+            { name: "Sphere-JEPA Fast (Push-T/Cube LH; 85.0% 4-LH)", val: 71.5, kind: "ours" }
+          ]
+        },
+        {
+          label: "Grid9", sub: "Le·IN·DINO", delta: "+23.0 pts",
+          bars: [
+            { name: "LeWM (Grid9 L0–L5)", val: 49.3, kind: "dim2" },
+            { name: "INTACT CEM (Grid9 L0–L5)", val: 54.0, kind: "dim" },
+            { name: "DINO-WM frozen DINOv2 (Grid9 L0–L5)", val: 66.0, kind: "best_base" },
+            { name: "Sphere-JEPA FULL (388 avg ro)", val: 89.0, kind: "ours" }
+          ]
+        },
+        {
+          label: "LIBERO-10", sub: "Octo·OpenVLA", delta: "+16.3 pts",
+          bars: [
+            { name: "Octo-Base (published)", val: 51.1, kind: "dim" },
+            { name: "OpenVLA 7B (published)", val: 53.7, kind: "best_base" },
+            { name: "Sphere-JEPA 25M (0 pretrain, 10.3m)", val: 70.0, kind: "ours" }
+          ]
+        },
+        {
+          label: "Blackout", sub: "Joint Ctrl", delta: "+22.0 pts",
+          bars: [
+            { name: "Joint Policy (LIBERO 40% cam blackout)", val: 14.0, kind: "best_base" },
+            { name: "Sphere-JEPA Additive FR (0 retrain)", val: 36.0, kind: "ours" }
+          ]
+        },
+        {
+          label: "4-Modal", sub: "Cat·ProbAvg", delta: "+16.9 pts",
+          bars: [
+            { name: "Flat Concat (4-modality macro)", val: 65.1, kind: "dim" },
+            { name: "Prob. Avg (4-modality macro)", val: 67.1, kind: "best_base" },
+            { name: "Sphere-JEPA Additive FR (4-modality)", val: 84.0, kind: "ours" }
+          ]
+        },
+        {
+          label: "bAbI 1k", sub: "Tf·GRU", delta: "+67.7 pts",
+          bars: [
+            { name: "Flat Transformer (165K params)", val: 25.4, kind: "dim" },
+            { name: "Flat GRU (149K params)", val: 30.9, kind: "best_base" },
+            { name: "Sphere-JEPA Token Sphere (68K params)", val: 98.6, kind: "ours" }
+          ]
+        }
+      ];
+
+      const gW = (x1 - x0) / groups.length;
+      const barW = 11.5, gap = 2.5;
+      const styleFor = k => {
+        if (k === "ours") return { fill: "var(--accent)", opacity: "1" };
+        if (k === "best_base") return { fill: "var(--hair-strong)", opacity: "1" };
+        if (k === "dim") return { fill: "var(--hair-strong)", opacity: "0.52" };
+        return { fill: "var(--hair-strong)", opacity: "0.32" };
+      };
+
+      groups.forEach((grp, gi) => {
+        const cx = x0 + gi * gW + gW / 2;
+        const nB = grp.bars.length;
+        const cw = nB * barW + (nB - 1) * gap;
+        const bx0 = cx - cw / 2;
+        grp.bars.forEach((b, bi) => {
+          const bh = (b.val / 100) * h;
+          const bx = bx0 + bi * (barW + gap);
+          const by = yBot - bh;
+          const st = styleFor(b.kind);
+          const rect = el("rect", {
+            x: bx.toFixed(1), y: by.toFixed(1), width: barW, height: bh.toFixed(1),
+            fill: st.fill, opacity: st.opacity
+          });
+          rect.appendChild(el("title", {}, `${b.name}: ${b.val.toFixed(1)}%`));
+          svg.appendChild(rect);
+          if (b.kind === "ours") {
+            svg.appendChild(el("text", {
+              x: (bx + barW / 2).toFixed(1),
+              y: Math.max(14, by - 6).toFixed(1),
+              fill: "var(--accent)",
+              "font-size": 9.2,
+              "font-weight": 700,
+              "text-anchor": "middle"
+            }, b.val.toFixed(1)));
+          }
+        });
+        svg.appendChild(el("text", {
+          x: cx.toFixed(1), y: yBot + 16, fill: "var(--ink)",
+          "font-size": 9.2, "font-weight": 700, "text-anchor": "middle"
+        }, grp.label));
+        svg.appendChild(el("text", {
+          x: cx.toFixed(1), y: yBot + 30, fill: "var(--sub)",
+          "font-size": 7.8, "text-anchor": "middle"
+        }, grp.sub));
+        svg.appendChild(el("text", {
+          x: cx.toFixed(1), y: yBot + 44, fill: "var(--accent)",
+          "font-size": 8.4, "font-weight": 700, "text-anchor": "middle"
+        }, grp.delta));
+      });
+    })();
 
     // Chart 01: stable-worldmodel — ALL 9 protocols + Std & LH macros vs Meta LeWM & INTACT-JEPA
     renderGroupedChart("svg-swm", {
