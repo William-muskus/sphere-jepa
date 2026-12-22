@@ -1,6 +1,6 @@
-# Sphere-WM: Latent Space Is Not Flat
+# Sphere-WM
 
-**Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs**
+**Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery**
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(24%20pp)-1B365D?style=for-the-badge)](paper/main.pdf)
 [![Zenodo DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25522653-2D6A4F?style=for-the-badge)](https://doi.org/10.5281/zenodo.25522653)
@@ -111,7 +111,7 @@ pytest -v tests/
 
 ```bibtex
 @misc{muskus2026spherewm,
-  title     = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
+  title     = {Sphere-WM: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery},
   author    = {William Muskus},
   year      = {2026},
   publisher = {Zenodo},
