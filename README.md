@@ -111,7 +111,7 @@ pytest -v tests/
 ```bibtex
 @article{muskus2026spherewm,
   title   = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
-  author  = {William Muskus and Neon 4 and Opus 5.5},
+  author  = {William Muskus},
   year    = {2026},
   url     = {https://github.com/William-muskus/sphere-wm}
 }

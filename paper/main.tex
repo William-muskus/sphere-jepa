@@ -18,6 +18,7 @@
 \usepackage{caption}
 \usepackage{subcaption}
 \usepackage[numbers,sort&compress]{natbib}
+\setlength{\bibsep}{4pt plus 1pt minus 1pt}
 \usepackage[colorlinks=true,linkcolor=NavyBlue,citecolor=TealBlue,urlcolor=NavyBlue]{hyperref}
 
 \definecolor{NavyBlue}{HTML}{1B365D}
@@ -36,7 +37,7 @@
 
 \hypersetup{
   pdftitle={Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
-  pdfauthor={William Muskus, Neon 4, Opus 5.5}
+  pdfauthor={William Muskus}
 }
 
 \title{\vspace{-2.0em}\rule{\linewidth}{1.2pt}\\[0.45em]
@@ -45,7 +46,7 @@ Latent Planning and Zero-Gradient Surgery for Action-JEPAs}\\[0.35em]
 \rule{\linewidth}{0.8pt}}
 
 \author{
-  \textbf{William Muskus}, \textbf{Neon 4}, \textbf{Opus 5.5}\\
+  \textbf{William Muskus}\\
   Independent Research\\
   \texttt{https://github.com/William-muskus/sphere-wm}
 }
@@ -697,6 +698,9 @@ World models need not force topology, uncertainty, continuous kinematics, sensor
 Factoring latent state onto a curved Principal Bundle $S^{S-1}(2) \times \R^f$ gives \Method{} a common geometric backbone for all of them---resolving multimodal contact averaging, non-Euclidean walls, rollout drift, off-manifold search exploitation, exogenous distractors, missing-modality corruption, and zero-gradient online topology shifts with zero per-task tuning.
 Across five benchmark suites and four modalities, that single geometry reaches $99.00\%$ \textsc{FULL} / $97.75\%$ \textsc{Fast} (4--8 rollouts/step) standard macro and $92.56\%$ all-9 macro on \texttt{stable-worldmodel} at 10-epoch parity ($100\%$ \textsc{Two-Room} and \textsc{Reacher} long-horizon, $100\%$ \textsc{Cube}, $99\%$ \textsc{Push-T} and cross-room; with 1 epoch already hitting $94.00\%$ std), $89.00\%$ anytime \textsc{FULL} ($388$ avg ro, $100\%$ L0/L1/L5, $70\%$ L3 Push) / $78.00\%$ \textsc{Fast} macro on independent \texttt{CleanJepa} \textsc{Grid9} ($+23.0$\,pts over frozen-DINOv2 \textsc{DINO-WM}), $70.0\%$ held-out \textsc{LIBERO-10} mastery in 10.3 minutes with a 25M model and zero robot pretraining, $84.0\%$ 4-modality additive fusion ($71.7\%$ vs.\ $0\%$ dark blind-tactile surgery in $0.14$\,ms; plus $14.0\% \to 36.0\%$ zero-retrain \textsc{LIBERO-10} $40\%$ camera blackout, $+22.0$\,pts, $p{=}0.0192$), and $98.60\%$ FAIR \textsc{bAbI} 1k multi-hop reasoning with $2.4\times$ fewer parameters ($0.0063$\,ms counterfactual text surgery).
 Readers can also explore an interactive companion where a real trained \Method{} agent runs live at 60\,FPS inside a 3D first-person \textsc{MiniDoom} bunker directly in the browser---visualizing its $360^\circ$ retina, distractor-filtered subspace, Fisher-Rao sphere belief map, $M{=}4$ proposals, and live $0.05$\,ms blast-door surgery---at \url{https://william-muskus.github.io/sphere-wm/doom-jepa/}.
+
+\paragraph{Acknowledgements.}
+The author acknowledges AI research and engineering assistance from Neon~4 and Opus~5.5 in mathematical formalization, experimental implementation, verification, and manuscript preparation.
 
 \bibliographystyle{plainnat}
 \bibliography{references}
