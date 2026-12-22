@@ -3,6 +3,7 @@
 **Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs**
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(24%20pp)-1B365D?style=for-the-badge)](paper/main.pdf)
+[![Zenodo DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25522653-2D6A4F?style=for-the-badge)](https://doi.org/10.5281/zenodo.25522653)
 [![Project Page](https://img.shields.io/badge/Project%20Page-Live%20Rollouts%20%26%2094s%20Film-0E7C7B?style=for-the-badge)](https://william-muskus.github.io/sphere-wm/)
 [![Live 3D MiniDoom Demo](https://img.shields.io/badge/Play%20Live%203D%20Demo-60%20FPS%20in%20Browser-C0392B?style=for-the-badge)](https://william-muskus.github.io/sphere-wm/doom-jepa/)
 
@@ -54,7 +55,7 @@ lewm_crown/              # Sphere-WM: System-1 M=4 actor + SADL, System-2 Fisher
                          #   online surgery, multimodal fusion, symbolic bAbI, & all benchmark harnesses
 notebooks/               # 1-click Colab H100/A100/G4 notebooks for Phase 1 SWM, Grid9, & Phase 2 MuJoCo
 paper/                   # LaTeX source (main.tex, references.bib, 7 figures) & compiled 24-page main.pdf
-docs/                    # GitHub Pages site, 94s 1080p film_v2.mp4, docs/videos/ rollouts, & 3D MiniDoom demo
+docs/                    # GitHub Pages site, 94s 1080p film_v3.mp4, docs/videos/ rollouts, & 3D MiniDoom demo
 minidoom_env.py          # 64x64 first-person 3D raycasted MiniDoom bunker simulator
 results/                 # Committed JSON verification artifacts (3-seed surgery, 4-mod, LIBERO blackout, bAbI, Qwen)
 tests/                   # 68/68 cross-platform PyTorch unit & mathematical invariant tests
@@ -109,10 +110,12 @@ pytest -v tests/
 ## Citation
 
 ```bibtex
-@article{muskus2026spherewm,
-  title   = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
-  author  = {William Muskus},
-  year    = {2026},
-  url     = {https://github.com/William-muskus/sphere-wm}
+@misc{muskus2026spherewm,
+  title     = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
+  author    = {William Muskus},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25522653},
+  url       = {https://doi.org/10.5281/zenodo.25522653}
 }
 ```
