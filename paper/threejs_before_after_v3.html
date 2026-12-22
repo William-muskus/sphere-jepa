@@ -1657,15 +1657,15 @@ window.renderFrame = function(t) {
   drawBenchmarkPlate(t, 69.1, 79.8);
 
   // ACT 07 (80.1 - 85.8s): MONUMENTAL CLOSING LOCKUP
-  drawMono(t, 80.1, 85.8, 'CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 175, 'center', 'rgba(216,236,255,0.90)', 19);
+  drawMono(t, 80.1, 85.8, 'CURVED WORLD MODELS FOR ACTION-JEPAS', 960, 175, 'center', 'rgba(216,236,255,0.90)', 19);
   drawMaskedHeadline(t, 80.25, 85.8, [
     { text: 'SPHERE-WM', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
   ], 960, 502, 'center', 132);
   drawMaskedHeadline(t, 80.65, 85.8, [
-    { text: 'Latent space is ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.88)' },
-    { text: 'not flat.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
-  ], 960, 614, 'center', 74);
-  drawMono(t, 80.95, 85.8, 'M = Sˢ⁻¹(2) × Rᶠ  —  Riemannian planning and online surgery for Action-JEPAs', 960, 912, 'center', '#2FD68B', 19);
+    { text: 'Riemannian planning & ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.88)' },
+    { text: 'zero-gradient surgery.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], 960, 610, 'center', 64);
+  drawMono(t, 80.95, 85.8, 'M = Sˢ⁻¹(2) × Rᶠ  ·  Fisher-Rao Principal Bundle  ·  doi:10.5281/zenodo.25522652', 960, 912, 'center', '#2FD68B', 19);
   drawMono(t, 81.2, 85.8, 'github.com/William-muskus/sphere-wm', 960, 962, 'center', 'rgba(182,190,202,0.85)', 18);
 
   // Smooth cinema shutter dips across all 7 act boundaries
@@ -1723,15 +1723,15 @@ window.renderPosterFrame = function() {
 
   // Left column: Title lockup above sphere, equation + repo cleanly below sphere (zero overlap)
   const lx = 472;
-  drawMono(t, 0, 100, 'CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', lx, 144, 'center', 'rgba(216,236,255,0.90)', 16);
+  drawMono(t, 0, 100, 'CURVED WORLD MODELS FOR ACTION-JEPAS', lx, 144, 'center', 'rgba(216,236,255,0.90)', 16);
   drawMaskedHeadline(t, 0, 100, [
     { text: 'SPHERE-WM', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
   ], lx, 246, 'center', 94);
   drawMaskedHeadline(t, 0, 100, [
-    { text: 'Latent space is ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.90)' },
-    { text: 'not flat.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
-  ], lx, 326, 'center', 56);
-  drawMono(t, 0, 100, 'M = Sˢ⁻¹(2) × Rᶠ  ·  Riemannian planning & 0-grad surgery', lx, 916, 'center', '#2FD68B', 16);
+    { text: 'Riemannian planning & ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.90)' },
+    { text: 'zero-gradient surgery.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], lx, 320, 'center', 39);
+  drawMono(t, 0, 100, 'M = Sˢ⁻¹(2) × Rᶠ  ·  Fisher-Rao Principal Bundle', lx, 916, 'center', '#2FD68B', 16);
   drawMono(t, 0, 100, 'github.com/William-muskus/sphere-wm', lx, 954, 'center', 'rgba(182,190,202,0.85)', 16);
 
   // Right column: Full 7-suite multi-baseline vertical benchmark overview chart
