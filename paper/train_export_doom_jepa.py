@@ -576,7 +576,7 @@ def main() -> None:
     print(
         f"5. LIVE VERIFICATION ({time.perf_counter()-t0:.1f}s total):\n"
         f"   Baseline GoalMSE (Open)      : {sr_mse_open*100:5.1f}% (avg steps={st_mse:.1f})\n"
-        f"   Sphere-INTACT (Open Bunker)  : {sr_open*100:5.1f}% (avg steps={st_open:.1f})\n"
+        f"   Sphere-WM (Open Bunker)      : {sr_open*100:5.1f}% (avg steps={st_open:.1f})\n"
         f"   Slammed Blast Door (No Surg) : {sr_brick_nosurg*100:5.1f}%\n"
         f"   Slammed Blast Door (+FR-Surg): {sr_brick_surg*100:5.1f}% (avg edits={avg_ed:.1f}, avg steps={st_surg:.1f})",
         flush=True,
@@ -594,7 +594,7 @@ def main() -> None:
 
     payload = {
         "meta": {
-            "arch": "Sphere-INTACT BrowserDoomJEPA (Real Trained PyTorch Weights)",
+            "arch": "Sphere-WM BrowserDoomJEPA (Real Trained PyTorch Weights)",
             "retina_hw": [12, 32],
             "latent_dim": 24,
             "subspace_dim": k_dyn,

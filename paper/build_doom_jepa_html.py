@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the self-contained, 60-FPS live 3D MiniDoom Sphere-INTACT browser app.
+"""Generate the self-contained, 60-FPS live 3D MiniDoom Sphere-WM browser app.
 
 Embeds the REAL trained PyTorch weights from docs/doom-jepa/weights.json and emits:
-  1. docs/doom-jepa/index.html (for GitHub Pages: https://william-muskus.github.io/selfpred/doom-jepa/)
+  1. docs/doom-jepa/index.html (for GitHub Pages: https://william-muskus.github.io/sphere-wm/doom-jepa/)
   2. Optional artifact copy (--artifact-out) for immediate interactive preview.
 
 Every inference step runs the REAL trained Conv2d + CoordConv encoder,
@@ -26,7 +26,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Sphere-INTACT Live 3D MiniDoom JEPA — Real Weights in Browser</title>
+<title>Sphere-WM Live 3D MiniDoom JEPA — Real Weights in Browser</title>
 <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
 <style>
   :root {
@@ -134,7 +134,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div>
       <div class="flex flex-wrap items-center gap-2">
         <h1 class="text-lg sm:text-xl font-bold tracking-tight m-0">
-          Sphere-INTACT <span style="color:#38bdf8">Live 3D MiniDoom JEPA</span>
+          Sphere-WM <span style="color:#38bdf8">Live 3D MiniDoom JEPA</span>
         </h1>
         <span class="pill" style="color:#22c55e;border-color:rgba(34,197,94,0.35)">
           <span style="width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block"></span>
@@ -163,7 +163,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="card p-2.5 mb-3 flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-1.5">
       <span class="text-xs font-semibold mr-1" style="color:var(--text-muted)">CONTROLLER:</span>
-      <button class="btn btn-active" data-mode="sphere_surg" id="mode-sphere_surg">Sphere-INTACT (+FR-Surg)</button>
+      <button class="btn btn-active" data-mode="sphere_surg" id="mode-sphere_surg">Sphere-WM (+FR-Surg)</button>
       <button class="btn" data-mode="sphere_nosurg" id="mode-sphere_nosurg">Sphere (No Surgery)</button>
       <button class="btn" data-mode="goal_mse" id="mode-goal_mse">INTACT GoalMSE (Baseline)</button>
       <button class="btn" data-mode="manual" id="mode-manual">WASD Manual Doom</button>
@@ -1691,7 +1691,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     } else if (state.slammed) {
       stBadge.textContent = "BLAST DOOR SLAMMED!"; stBadge.style.color = "#f87171";
     } else {
-      stBadge.textContent = "SPHERE-INTACT GEODESIC"; stBadge.style.color = "#38bdf8";
+      stBadge.textContent = "SPHERE-WM GEODESIC"; stBadge.style.color = "#38bdf8";
     }
   }
 
@@ -1728,7 +1728,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     resetEpisode(false);
     state.armedMidRunSlam = true;
     state.paused = false;
-    pushLog("🎬 Showcase armed: letting Sphere-INTACT approach North Door, then slamming it mid-run!", "#f59e0b");
+    pushLog("🎬 Showcase armed: letting Sphere-WM approach North Door, then slamming it mid-run!", "#f59e0b");
   };
   document.getElementById("btn-reset").onclick = () => resetEpisode(true);
   document.getElementById("btn-reset-fw").onclick = () => resetGraph();
