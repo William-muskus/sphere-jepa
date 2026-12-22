@@ -960,12 +960,12 @@
         </div>
 
         <!-- CHART 0: OVERALL 6-SUITE COMPARISON -->
-        <div class="chart-box" aria-label="Sphere-JEPA vs reference baselines across six benchmark suites">
+        <div class="chart-box" aria-label="Sphere-JEPA vs published baselines and matched controls across six benchmark suites">
           <div class="chart-head">
             <span class="ch-title">01 · Overview — Success Rate Comparison Across All Suites (%)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
-              <span class="leg-item"><span class="leg-swatch base"></span>Reference Baseline</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>Published Baseline / Matched Control</span>
             </div>
           </div>
           <svg viewBox="0 0 880 356" role="img">
@@ -978,7 +978,7 @@
             </g>
             <g transform="translate(0, 18)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">stable-worldmodel (Std)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs LeWM 10-ep (9k ro)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs LeWM 10-ep (INTACT 96.7%)</text>
               <rect x="264" y="2" width="475.2" height="12" fill="var(--accent)" />
               <rect x="264" y="18" width="411.6" height="10" fill="var(--hair-strong)" />
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">99.0% (+13.3)</text>
@@ -986,7 +986,7 @@
             </g>
             <g transform="translate(0, 72)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs DINO-WM (DINOv2)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs DINO-WM (published)</text>
               <rect x="264" y="2" width="427.2" height="12" fill="var(--accent)" />
               <rect x="264" y="18" width="316.8" height="10" fill="var(--hair-strong)" />
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">89.0% (+23.0)</text>
@@ -994,7 +994,7 @@
             </g>
             <g transform="translate(0, 126)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO-10 3D (25M)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs OpenVLA (7B, 970k pre)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs OpenVLA 7B (published)</text>
               <rect x="264" y="2" width="336.0" height="12" fill="var(--accent)" />
               <rect x="264" y="18" width="257.8" height="10" fill="var(--hair-strong)" />
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">70.0% (+16.3)</text>
@@ -1002,7 +1002,7 @@
             </g>
             <g transform="translate(0, 180)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO 40% Cam Blackout</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Joint Policy (0 retrain)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Joint Policy (matched ctrl)</text>
               <rect x="264" y="2" width="172.8" height="12" fill="var(--accent)" />
               <rect x="264" y="18" width="67.2" height="10" fill="var(--hair-strong)" />
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">36.0% (2.57×)</text>
@@ -1010,15 +1010,15 @@
             </g>
             <g transform="translate(0, 234)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Modality Sensor Fusion</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat Concatenation</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Prob. Avg (matched ctrl)</text>
               <rect x="264" y="2" width="403.2" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="312.5" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">84.0% (+18.9)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">65.1%</text>
+              <rect x="264" y="18" width="322.1" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">84.0% (+16.9)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">67.1%</text>
             </g>
             <g transform="translate(0, 288)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">FAIR bAbI 1k (68K params)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat GRU (149K)</text>
+              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat GRU 149K (matched ctrl)</text>
               <rect x="264" y="2" width="473.3" height="12" fill="var(--accent)" />
               <rect x="264" y="18" width="148.3" height="10" fill="var(--hair-strong)" />
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">98.6% (+67.7)</text>
