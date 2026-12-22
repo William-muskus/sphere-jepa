@@ -28,7 +28,7 @@
 
 ## Headline Results (Paper 1 — `Sphere-JEPA`)
 
-| Benchmark Suite | Protocol & Parity | Strongest Contenders | **Sphere-JEPA (Ours)** | Key Gain |
+| Benchmark Suite | Protocol & Parity | Reference Baselines | **Sphere-JEPA (Ours)** | Key Gain |
 | :--- | :--- | :--- | :--- | :--- |
 | **`stable-worldmodel`** (4 tasks, $224^2$ pixels, $n=900$) | Unified 10-ep `cos10`, `overlap=0` | Meta LeWM 10-ep: `85.75%` (9k ro)<br>INTACT 1-ep GA: `96.65%` (384 ro) | **`99.00%`** FULL (384 ro)<br>**`97.75%`** Fast (4–8 ro) · **`92.56%`** All-9 | **`+13.25 pts`** vs. LeWM (`+2.35` vs. INTACT); Fast uses **`1,125–2,250×`** fewer rollouts |
 | **Frozen `INTACT e5` Drop-In** ($n=900$) | Zero backbone weight changes | Official GoalMSE: `79.62%` | **`82.00%`** (`M=1`) / **`86.00%`** (`+M4` Fast) | Paired McNemar **`48/10`** ($p = 4.5 \times 10^{-7}$) |
