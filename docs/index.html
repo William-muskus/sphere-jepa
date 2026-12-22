@@ -1242,15 +1242,17 @@
           <div class="chart-head">
             <span class="ch-title">02 · Independent Third-Party CleanJepa Grid9 Suite (L0–L5, n=300)</span>
             <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch" style="background:var(--hair-strong);opacity:0.26"></span>SADL (40.3%)</span>
               <span class="leg-item"><span class="leg-swatch dim"></span>LeWM (49.3%)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:var(--hair-strong);opacity:0.70"></span>INTACT CEM (54.0%)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>DINO-WM DINOv2 (66.0%)</span>
               <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast 4–8 ro (78.0%)</span>
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL 388 ro (89.0%)</span>
             </div>
           </div>
-          <svg id="svg-grid9" viewBox="0 0 880 264" role="img"></svg>
+          <svg id="svg-grid9" viewBox="0 0 980 268" role="img"></svg>
           <div class="chart-note">
-            Published baselines use fixed 1,000 rollouts/step; Sphere-JEPA FULL allocates 17–38 rollouts on L0/L1, 157 on L5 Wind, and 672 on 2-body L3 Push (388 average, 2.6× fewer rollouts than CleanJepa).
+            Published baselines from HappyFox001/CleanJepa (Table 3) use fixed 1,000 rollouts/step (SADL 40.3%, LeWM 49.3%, INTACT CEM 54.0%, frozen-DINOv2 DINO-WM 66.0%). Sphere-JEPA FULL allocates 17–38 rollouts on L0/L1, 157 on L5 Wind, and 672 on 2-body L3 Push (388 average, 2.6× fewer rollouts than CleanJepa).
           </div>
         </div>
 
@@ -1706,7 +1708,9 @@
           const by = yBot - bh;
           const attrs = { x: bx.toFixed(1), y: by.toFixed(1), width: barW, height: bh.toFixed(1), fill: ser.fill };
           if (ser.opacity) attrs.opacity = ser.opacity;
-          svg.appendChild(el("rect", attrs));
+          const rect = el("rect", attrs);
+          if (ser.name) rect.appendChild(el("title", {}, `${ser.name} (${grp.label}): ${val}%`));
+          svg.appendChild(rect);
           // Label our best Sphere-JEPA bar (FULL emerald, or Fast amber when Fast exceeds FULL)
           const fastVal = grp.vals[nS - 2];
           const fullVal = grp.vals[nS - 1];
@@ -1887,10 +1891,10 @@
       splitAfter: 4,
       splitLabels: ["STANDARD SUITE (4 TASKS + MACRO)", "LONG-HORIZON & CROSS-ROOM (5 PROTOCOLS + LH MACRO)"],
       series: [
-        { fill: "var(--hair-strong)", opacity: "0.45" },
-        { fill: "var(--hair-strong)" },
-        { fill: "var(--amber)" },
-        { fill: "var(--accent)" }
+        { name: "Meta LeWM (10-ep, 9k ro)", fill: "var(--hair-strong)", opacity: "0.45" },
+        { name: "INTACT-JEPA (1-ep, 384 ro)", fill: "var(--hair-strong)" },
+        { name: "Sphere-JEPA Fast (4–8 ro)", fill: "var(--amber)" },
+        { name: "Sphere-JEPA FULL (384 ro)", fill: "var(--accent)" }
       ],
       groups: [
         { label: "2R Std",    sub: "90 / 97.7",   vals: [90, 97.7, 99, 100] },
@@ -1907,24 +1911,29 @@
       ]
     });
 
-    // Chart 2: CleanJepa Grid9 L0-L5 + Macro (Table 3)
+    // Chart 02: CleanJepa Grid9 L0-L5 + Macro (Table 3: SADL, LeWM, INTACT CEM, DINO-WM, Fast, FULL)
     renderGroupedChart("svg-grid9", {
-      barW: 18,
-      gap: 4,
+      x1: 966,
+      yTop: 28,
+      yBot: 212,
+      barW: 14,
+      gap: 2.5,
       series: [
-        { fill: "var(--hair-strong)", opacity: "0.45" },
-        { fill: "var(--hair-strong)" },
-        { fill: "var(--amber)" },
-        { fill: "var(--accent)" }
+        { name: "SADL (1k ro)", fill: "var(--hair-strong)", opacity: "0.26" },
+        { name: "LeWM (1k ro)", fill: "var(--hair-strong)", opacity: "0.46" },
+        { name: "INTACT CEM (1k ro)", fill: "var(--hair-strong)", opacity: "0.70" },
+        { name: "DINO-WM DINOv2 (1k ro)", fill: "var(--hair-strong)" },
+        { name: "Sphere-JEPA Fast (4–8 ro)", fill: "var(--amber)" },
+        { name: "Sphere-JEPA FULL (388 avg ro)", fill: "var(--accent)" }
       ],
       groups: [
-        { label: "L0 Empty",    sub: "38 ro",   vals: [32, 88, 100, 100] },
-        { label: "L1 S-Maze",   sub: "17 ro",   vals: [64, 70, 100, 100] },
-        { label: "L2 Distract", sub: "780 ro",  vals: [34, 62, 88, 92] },
-        { label: "L3 Push",     sub: "672 ro",  vals: [24, 20, 12, 70] },
-        { label: "L4 Stoch",    sub: "50% slip",vals: [76, 76, 68, 72] },
-        { label: "L5 Wind",     sub: "157 ro",  vals: [66, 80, 100, 100] },
-        { label: "6-Lvl Macro", sub: "388 avg", vals: [49.3, 66.0, 78.0, 89.0] }
+        { label: "L0 Empty",    sub: "38 ro",    vals: [38, 32, 34, 88, 100, 100] },
+        { label: "L1 S-Maze",   sub: "17 ro",    vals: [48, 64, 72, 70, 100, 100] },
+        { label: "L2 Distract", sub: "780 ro",   vals: [24, 34, 24, 62, 88, 92] },
+        { label: "L3 Push",     sub: "672 ro",   vals: [18, 24, 56, 20, 12, 70] },
+        { label: "L4 Stoch",    sub: "50% slip", vals: [52, 76, 78, 76, 68, 72] },
+        { label: "L5 Wind",     sub: "157 ro",   vals: [62, 66, 60, 80, 100, 100] },
+        { label: "6-Lvl Macro", sub: "388 avg",  vals: [40.3, 49.3, 54.0, 66.0, 78.0, 89.0] }
       ]
     });
 
