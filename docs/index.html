@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sphere-JEPA — Latent Space Is Not Flat</title>
   <meta name="description" content="Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2305070c'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%233fcf9a' stroke-width='2'/%3E%3Cellipse cx='16' cy='16' rx='11' ry='4.5' fill='none' stroke='%233fcf9a' stroke-width='1.2' opacity='.65'/%3E%3Ccircle cx='21' cy='11' r='2.5' fill='%23e0922f'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800;900&family=Spectral:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -19,6 +20,7 @@
       --accent: #3fcf9a;       /* digress.blog machine learning emerald */
       --amber: #e0922f;        /* digress.blog dark accent amber */
       --surface: #0a0e17;
+      --surface-alt: #0f1522;
       --nav-bg: rgba(5, 7, 12, 0.88);
       --mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
       --sans: 'Archivo', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -34,6 +36,7 @@
       --accent: #0f766e;       /* archival deep emerald */
       --amber: #a33b1f;        /* digress.blog light terracotta */
       --surface: #e8e9e3;
+      --surface-alt: #dfe1da;
       --nav-bg: rgba(242, 243, 239, 0.90);
     }
 
@@ -68,10 +71,10 @@
       padding: 13px 24px;
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 16px;
       font-family: var(--mono);
       font-size: 11px;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.11em;
       text-transform: uppercase;
     }
     .nav-brand {
@@ -86,7 +89,7 @@
       margin-left: auto;
       display: flex;
       align-items: center;
-      gap: 20px;
+      gap: 16px;
     }
     .nav-links a {
       text-decoration: none;
@@ -115,7 +118,6 @@
       margin: 0 auto;
       padding: 0 24px;
     }
-    .measure { max-width: 68ch; }
 
     /* Hero Masthead — poster-grade Archivo + Spectral dek + accent rule */
     header.masthead {
@@ -178,7 +180,7 @@
     }
     .eq-inline {
       font-family: var(--mono);
-      font-size: 0.86em;
+      font-size: 0.85em;
       color: var(--accent);
     }
 
@@ -247,17 +249,37 @@
       letter-spacing: -0.025em;
       margin: 0 0 14px;
     }
+    h3 {
+      font-family: var(--sans);
+      font-weight: 800;
+      font-size: 19px;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      margin: 34px 0 12px;
+      color: var(--ink);
+    }
     .lead {
       font-size: 17px;
       color: var(--sub);
-      max-width: 66ch;
+      max-width: 68ch;
       margin: 0 0 28px;
+    }
+    .prose {
+      font-size: 16.5px;
+      line-height: 1.7;
+      color: var(--ink);
+      max-width: 70ch;
+      margin: 0 0 20px;
     }
 
     /* Sharp Media Frames (0 radius, 1px hairlines) */
     .media-frame {
       border: 1px solid var(--hair);
       background: #000;
+    }
+    .media-frame.paper-fig {
+      background: #ffffff;
+      padding: 14px 16px 10px;
     }
     .media-frame video,
     .media-frame img {
@@ -278,12 +300,111 @@
       letter-spacing: 0.05em;
       color: var(--sub);
     }
+    .media-frame.paper-fig .media-bar {
+      margin: 10px -16px -10px;
+    }
     .media-bar a {
       color: var(--accent);
       text-decoration: none;
       border-bottom: 1px solid transparent;
     }
     .media-bar a:hover { border-bottom-color: var(--accent); }
+
+    /* Method Section Grids (2x2 Failure Modes, 2-Col System 1/2, Propositions Ledger) */
+    .grid-2x2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      border-top: 1px solid var(--hair);
+      border-left: 1px solid var(--hair);
+      margin-bottom: 32px;
+    }
+    .grid-cell {
+      padding: 20px 22px;
+      border-right: 1px solid var(--hair);
+      border-bottom: 1px solid var(--hair);
+      background: var(--surface);
+    }
+    .cell-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--amber);
+      margin-bottom: 8px;
+    }
+    .cell-tag.emerald { color: var(--accent); }
+    .cell-title {
+      font-family: var(--sans);
+      font-weight: 800;
+      font-size: 16.5px;
+      line-height: 1.25;
+      margin: 0 0 8px;
+      color: var(--ink);
+    }
+    .cell-body {
+      font-size: 15px;
+      line-height: 1.62;
+      color: var(--sub);
+      margin: 0;
+    }
+    .cell-body strong { color: var(--ink); font-weight: 600; }
+
+    .sys-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+      margin: 24px 0 32px;
+    }
+    .sys-panel {
+      border: 1px solid var(--hair);
+      background: var(--surface);
+      padding: 22px 24px;
+    }
+    .sys-panel ul {
+      margin: 12px 0 0;
+      padding: 0 0 0 18px;
+      font-size: 15px;
+      line-height: 1.62;
+      color: var(--sub);
+    }
+    .sys-panel li { margin-bottom: 9px; }
+    .sys-panel li strong { color: var(--ink); font-weight: 600; }
+
+    .prop-ledger {
+      border-top: 1px solid var(--hair-strong);
+      border-bottom: 1px solid var(--hair-strong);
+      margin-top: 14px;
+    }
+    .prop-row {
+      display: grid;
+      grid-template-columns: 150px 250px 1fr;
+      gap: 16px;
+      padding: 15px 0;
+      border-bottom: 1px solid var(--hair);
+      align-items: baseline;
+    }
+    .prop-row:last-child { border-bottom: 0; }
+    .prop-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--amber);
+    }
+    .prop-eq {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      line-height: 1.45;
+    }
+    .prop-desc {
+      font-size: 15px;
+      line-height: 1.58;
+      color: var(--sub);
+    }
+    .prop-desc strong { color: var(--ink); font-weight: 600; }
 
     /* Interactive 3D MiniDoom Feature (Split Editorial Grid) */
     .doom-grid {
@@ -311,7 +432,7 @@
     .spec-list .v { color: var(--ink); font-weight: 700; text-align: right; }
     .spec-list .v.good { color: var(--accent); }
 
-    /* 4-Column Hairline KPI Ledger (Zero SaaS boxes!) */
+    /* 4-Column Hairline KPI Ledger */
     .kpi-ledger {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -351,40 +472,60 @@
       color: var(--sub);
     }
 
-    /* Hairline Benchmark Comparison Chart (Theme-Aware SVG) */
+    /* Hairline Benchmark Comparison Charts (Theme-Aware SVG) */
     .chart-box {
       border: 1px solid var(--hair);
       background: var(--surface);
       padding: 20px 22px 16px;
-      margin-bottom: 32px;
+      margin-bottom: 24px;
     }
+    .chart-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+      margin-bottom: 24px;
+    }
+    .chart-grid-2 .chart-box { margin-bottom: 0; }
     .chart-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
       flex-wrap: wrap;
-      gap: 10px 20px;
+      gap: 8px 18px;
       margin-bottom: 14px;
       font-family: var(--mono);
       font-size: 11px;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.07em;
       text-transform: uppercase;
       color: var(--sub);
     }
+    .chart-head .ch-title { color: var(--ink); font-weight: 700; }
     .chart-legend {
       display: flex;
-      gap: 18px;
+      flex-wrap: wrap;
+      gap: 14px;
       align-items: center;
+      font-size: 10.5px;
     }
-    .leg-item { display: inline-flex; align-items: center; gap: 7px; }
+    .leg-item { display: inline-flex; align-items: center; gap: 6px; }
     .leg-swatch { width: 10px; height: 10px; display: inline-block; }
     .leg-swatch.ours { background: var(--accent); }
+    .leg-swatch.amber { background: var(--amber); }
     .leg-swatch.base { background: var(--hair-strong); }
+    .leg-swatch.dim { background: var(--hair-strong); opacity: 0.45; }
+    .leg-line { width: 12px; height: 2px; display: inline-block; background: var(--amber); }
     .chart-box svg { width: 100%; height: auto; display: block; }
     .chart-box text { font-family: var(--mono); }
+    .chart-note {
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--sub);
+    }
 
     /* Editorial Hairline Benchmark Table */
-    .table-wrap { overflow-x: auto; }
+    .table-wrap { overflow-x: auto; margin-top: 8px; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -422,7 +563,7 @@
     }
     td strong { font-family: var(--sans); font-weight: 800; letter-spacing: -0.01em; }
 
-    /* Symmetrical 2x4 Closed-Loop Rollout Grid (Zero Orphan Gap!) */
+    /* Symmetrical 2x4 Closed-Loop Rollout Grid */
     .rollout-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -455,7 +596,72 @@
       color: var(--sub);
     }
 
-    /* Citation Block with Copy Button (Zero Clipping!) */
+    /* Limitations & Upcoming Paper 2 Editorial Callout */
+    .lim-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--hair);
+      border-left: 1px solid var(--hair);
+      margin-bottom: 28px;
+    }
+    .lim-cell {
+      padding: 20px 20px;
+      border-right: 1px solid var(--hair);
+      border-bottom: 1px solid var(--hair);
+      background: var(--surface);
+    }
+    .next-paper {
+      border: 1px solid var(--hair-strong);
+      border-left: 3px solid var(--accent);
+      background: var(--surface-alt);
+      padding: 24px 26px;
+    }
+    .next-paper-head {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .next-paper h3 {
+      margin: 0 0 12px;
+      font-size: 21px;
+    }
+    .next-paper p {
+      font-size: 15.5px;
+      line-height: 1.66;
+      color: var(--sub);
+      margin: 0 0 14px;
+      max-width: 74ch;
+    }
+    .next-paper p strong { color: var(--ink); font-weight: 600; }
+    .next-pillars {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--hair);
+    }
+    .pillar-k {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 6px;
+    }
+    .pillar-v {
+      font-size: 14px;
+      line-height: 1.56;
+      color: var(--sub);
+      margin: 0;
+    }
+
+    /* Citation Block with Copy Button */
     .bib-head {
       display: flex;
       justify-content: space-between;
@@ -507,11 +713,17 @@
     footer a { text-decoration: none; color: var(--sub); }
     footer a:hover { color: var(--accent); }
 
-    @media (max-width: 820px) {
-      .doom-grid { grid-template-columns: 1fr; }
+    @media (max-width: 860px) {
+      .doom-grid,
+      .grid-2x2,
+      .sys-grid,
+      .chart-grid-2,
+      .lim-grid,
+      .next-pillars,
+      .rollout-grid { grid-template-columns: 1fr; }
+      .prop-row { grid-template-columns: 1fr; gap: 6px; }
       .kpi-ledger { grid-template-columns: repeat(2, 1fr); }
       .kpi-cell { padding: 18px 12px !important; border-right: 0; border-bottom: 1px solid var(--hair); }
-      .rollout-grid { grid-template-columns: 1fr; }
       .nav-links a { display: none; }
     }
   </style>
@@ -524,9 +736,11 @@
       <span class="nav-cat">MACHINE LEARNING</span>
       <div class="nav-links">
         <a href="#film">film</a>
+        <a href="#method">method</a>
         <a href="#doom">3d doom</a>
         <a href="#results">results</a>
         <a href="#rollouts">rollouts</a>
+        <a href="#limitations">limitations</a>
         <a href="#bibtex">cite</a>
         <button class="theme-btn" id="theme-toggle" type="button">◐ light</button>
       </div>
@@ -550,7 +764,8 @@
       <div class="action-row">
         <a class="act-link primary" href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
         <a class="act-link amber" href="./doom-jepa/">▶ Play Live 3D MiniDoom (60 FPS) →</a>
-        <a class="act-link" href="#film">Explainer Film ↓</a>
+        <a class="act-link" href="#method">How It Works ↓</a>
+        <a class="act-link" href="#results">All Charts ↓</a>
         <a class="act-link" href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub Code ↗</a>
         <a class="act-link" href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility ↗</a>
       </div>
@@ -558,12 +773,13 @@
   </header>
 
   <main>
+    <!-- 01 FILM -->
     <section id="film">
       <div class="wrap">
         <div class="sec-head"><span class="num">01</span><span>VISUAL EXPLAINER · 1080P THREE.JS</span></div>
         <h2>Flat Euclidean JEPA vs. Curved Sphere-JEPA</h2>
         <p class="lead">
-          A 94-second side-by-side breakdown contrasting flat-latent JEPAs against Sphere-JEPA across the Principal Bundle equations, non-Euclidean walls, exogenous distractors, live &lt;0.15 ms Fisher-Rao edge surgery, full-suite benchmarks, and real closed-loop 2D &amp; 3D MuJoCo rollouts.
+          A 94-second visual walkthrough contrasting flat-latent JEPAs against Sphere-JEPA across the Principal Bundle equations, non-Euclidean walls, exogenous distractors, live &lt;0.15 ms Fisher-Rao edge surgery, full-suite benchmarks, and real closed-loop 2D &amp; 3D MuJoCo rollouts.
         </p>
         <div class="media-frame">
           <video controls playsinline preload="metadata" poster="./doom-jepa/film_poster.jpg">
@@ -577,9 +793,117 @@
       </div>
     </section>
 
+    <!-- 02 METHOD & GEOMETRY -->
+    <section id="method">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">02</span><span>METHOD &amp; GEOMETRY</span></div>
+        <h2>Why flat JEPAs fail — and how Sphere-JEPA works</h2>
+        <p class="lead">
+          Joint-Embedding Predictive Architectures (JEPAs) skip pixel decoding by predicting future latent embeddings conditioned on actions. That works well for one-step prediction, yet closed-loop planning exposes four failure modes that all trace back to putting every aspect of world state into a single flat vector <span class="eq-inline">z ∈ ℝᵈ</span>.
+        </p>
+
+        <div class="grid-2x2">
+          <div class="grid-cell">
+            <div class="cell-tag">Failure Mode 01</div>
+            <div class="cell-title">Unimodal contact averaging &amp; early collapse</div>
+            <p class="cell-body">
+              A single-mode Gaussian actor averages left/right detours or opposite pushing faces into physically invalid actions. Meanwhile, training a ViT encoder from scratch under strong isotropic regularization risks early effective-rank collapse before the predictor locks onto controllable dynamics.
+            </p>
+          </div>
+          <div class="grid-cell">
+            <div class="cell-tag">Failure Mode 02</div>
+            <div class="cell-title">Euclidean wall shortcuts &amp; phase aliasing</div>
+            <p class="cell-body">
+              Straight-line distance <span class="eq-inline">‖ẑ_T − z_goal‖²</span> points straight through walls in navigation, stalls when distinct stages of a 3D robotic task look visually similar (e.g., before vs. after turning on a stove), and cannot chain multi-hop relational facts in text.
+            </p>
+          </div>
+          <div class="grid-cell">
+            <div class="cell-tag">Failure Mode 03</div>
+            <div class="cell-title">Open-loop drift &amp; wide-CEM exploitation</div>
+            <p class="cell-body">
+              Multi-step latent rollouts drift off the encoder manifold over 5+ steps. On sharp-contact manipulation (Push-T, OGBench Cube), even a predictor with <strong>0.995</strong> held-out one-step cosine similarity can be exploited by wide CEM search, causing 384–1,024 rollouts to underperform a 4-rollout direct policy.
+            </p>
+          </div>
+          <div class="grid-cell">
+            <div class="cell-tag">Failure Mode 04</div>
+            <div class="cell-title">Distractor leakage, blackouts &amp; static maps</div>
+            <p class="cell-body">
+              Forward-only objectives encode drifting ambient lighting and moving distractors alongside controllable state. Flat concatenation breaks when a camera or sensor drops out mid-episode, and frozen world models score <strong>0%</strong> when a doorway or link closes at test time.
+            </p>
+          </div>
+        </div>
+
+        <h3>The single geometric fix: a Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span></h3>
+        <p class="prose">
+          Instead of forcing discrete topology and continuous kinematics into the same flat Euclidean inner product, <strong>Sphere-JEPA</strong> splits latent state into two coupled spaces. Discrete beliefs over topological locations, task phases, or relational entities live on a <strong>radius-2 Fisher-Rao sphere</strong> via the square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span> (<span class="eq-inline">‖u‖₂ = 2</span>), while continuous local geometry and control live on an attached <strong>tangent fiber</strong> <span class="eq-inline">ℝᶠ</span>.
+        </p>
+
+        <div class="media-frame paper-fig">
+          <img src="./figures/fig1_architecture.png" alt="Sphere-JEPA Architecture: System 1 Calibrated Causal JEPA, System 2 Principal Bundle S(2) x R^f, and Unified Self-Gated Verification" />
+          <div class="media-bar">
+            <span>Figure 1 from the manuscript · System 1 (19.3M–25M) + System 2 Principal Bundle (zero backbone drift) + Unsupervised Self-Gating</span>
+            <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">FULL EQUATIONS IN PDF ↗</a>
+          </div>
+        </div>
+
+        <div class="sys-grid">
+          <div class="sys-panel">
+            <div class="cell-tag emerald">System 1 · Fast Causal Control &amp; Calibration</div>
+            <div class="cell-title">Backbone, Multimodal Actor &amp; Rollout Refiner</div>
+            <ul>
+              <li><strong>Encoder + SADL:</strong> ViT-Tiny/14 (SWM/Grid9) or ResNet18 (3D MuJoCo) trained with isotropic <span class="eq-inline">SIGReg(1024)</span> plus a demand-supply spectral rank floor (<span class="eq-inline">SADL</span>) that prevents early scratch collapse.</li>
+              <li><strong>M=4 Multimodal Causal Actor:</strong> A 4-branch Gaussian Mixture actor conditioned on the previous action block (<span class="eq-inline">a_{t-1}</span>) and 8-frame exact clips — preserving distinct left/right contact modes instead of averaging them.</li>
+              <li><strong>Platonic Procrustes Refiner:</strong> A rank-16 orthogonal <span class="eq-inline">SO(k)</span> map fitted in closed form on held-out rollouts to snap drifted open-loop predictions back onto the encoder manifold (auto-gated ON only when held-out MSE ratio &lt; 0.85).</li>
+              <li><strong>Woodbury-Cayley SO(D) Language Gauge:</strong> On language-conditioned robotics (LIBERO-10), text instructions act as exact orthogonal rotations on the tangent fiber in <span class="eq-inline">O(BDr)</span> time, preserving latent norms.</li>
+            </ul>
+          </div>
+          <div class="sys-panel">
+            <div class="cell-tag emerald">System 2 · Principal Bundle Geometry (Zero Backbone Drift)</div>
+            <div class="cell-title">Fisher-Rao Sphere, Geodesics &amp; Online Surgery</div>
+            <ul>
+              <li><strong>Closed-Form LP2 Causal Subspace:</strong> A 0.05 s ridge-whitened projection strips residual exogenous distractors (drifting lighting, moving orbs) before building the sphere map — cutting light leakage <span class="eq-inline">R² = 0.959 → 0.019</span>.</li>
+              <li><strong>Radius-2 Sphere HMM &amp; Bellman Geodesics:</strong> Transitions <span class="eq-inline">T(a)</span> are parameterized directly on <span class="eq-inline">‖u‖₂ = 2</span> and solved via exact value iteration <span class="eq-inline">V*(s)</span>, proposing valid around-the-wall subgoals (<span class="eq-inline">z_wp</span>) or LIBERO task phases.</li>
+              <li><strong>Zero-Gradient Online Edge Surgery:</strong> When prediction surprise spikes at a newly blocked doorway or broken text relation, Sphere-JEPA zeroes the blocked transition amplitude on the sphere, re-normalizes to radius 2, and re-solves Bellman VI in <strong>0.006–1.39 ms with zero gradient steps</strong>.</li>
+              <li><strong>Unsupervised Self-Gating:</strong> Every System-2 module self-gates from held-out temporal correlation (<span class="eq-inline">geo_trust</span>) — turning waypoints ON in navigable worlds and switching to tight contact trust-region verification on sharp contact, with <strong>zero per-task tuning</strong>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3>What the paper formally proves (Propositions 1–5)</h3>
+        <div class="prop-ledger">
+          <div class="prop-row">
+            <div class="prop-id">Proposition 1</div>
+            <div class="prop-eq">uᵢ = 2√pᵢ, ‖u‖₂ = 2<br />r_s(z) = p(s|z) / p̄_s</div>
+            <div class="prop-desc"><strong>Fisher-Rao isometry &amp; collapse immunity:</strong> Tangent-projected Euclidean gradient flow on the radius-2 sphere equals exact Fisher-Rao natural gradient flow (and SGD up to O(η²) retraction); self-normalized density ratios render representation collapse provably zero-reward (0 bits).</div>
+          </div>
+          <div class="prop-row">
+            <div class="prop-id">Proposition 2</div>
+            <div class="prop-eq">A_t = A_direct(z_g) ∪ A_wp(z_wp)</div>
+            <div class="prop-desc"><strong>Dual-proposal monotonicity:</strong> Evaluating the union of System-1 direct goal proposals and System-2 Bellman waypoint proposals under the same calibrated verifier strictly dominates either proposal family alone under bounded rollout error.</div>
+          </div>
+          <div class="prop-row">
+            <div class="prop-id">Proposition 3</div>
+            <div class="prop-eq">Q(c) = (I − A(c))⁻¹(I + A(c)) ∈ SO(D)</div>
+            <div class="prop-desc"><strong>O(BDr) Woodbury-Cayley language gauge:</strong> Low-rank skew-symmetric text generators <span class="eq-inline">A(c) = U Vᵀ − V Uᵀ</span> apply exact orthogonal rotations on the tangent fiber in linear time without forming dense <span class="eq-inline">D×D</span> matrices.</div>
+          </div>
+          <div class="prop-row">
+            <div class="prop-id">Proposition 4</div>
+            <div class="prop-eq">log r_s(o) = Σ_m log r_s⁽ᵐ⁾(o⁽ᵐ⁾)</div>
+            <div class="prop-desc"><strong>Exact additive multimodal blackout fusion:</strong> Under conditional independence given sphere state <span class="eq-inline">s</span>, arbitrary sensors fuse by summing log-density ratios; any dark camera or silent stream has <span class="eq-inline">r_s⁽ᵐ⁾ ≡ 1</span> and contributes identically zero noise with zero retraining.</div>
+          </div>
+          <div class="prop-row">
+            <div class="prop-id">Proposition 5</div>
+            <div class="prop-eq">L_phys(f(B_t)) ≥ I(a_t; Y_{t+1} | Y_t)</div>
+            <div class="prop-desc"><strong>Causal subspace annihilation:</strong> Inverse-action physics loss disqualifies pure exogenous-background encoders with an irreducible mutual-information gap, and closed-form <span class="eq-inline">LP2</span> removes residual hybrid leakage into spare latent dimensions.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 LIVE 3D MINIDOOM -->
     <section id="doom">
       <div class="wrap">
-        <div class="sec-head"><span class="num">02</span><span>INTERACTIVE BROWSER DEMO</span></div>
+        <div class="sec-head"><span class="num">03</span><span>INTERACTIVE BROWSER DEMO</span></div>
         <h2>Real PyTorch Weights Playing 3D MiniDoom Live at 60 FPS</h2>
         <p class="lead">
           The browser runs the exported 73,758-parameter PyTorch weights directly in JavaScript at roughly 2 ms per step. Slam the North blast door mid-run to sever the blocked transition on the sphere with zero gradient updates and watch the Bellman planner reroute through the South Service Tunnel.
@@ -609,12 +933,13 @@
       </div>
     </section>
 
+    <!-- 04 BENCHMARK EVALUATION (ALL SUITE CHARTS + TABLE) -->
     <section id="results">
       <div class="wrap">
-        <div class="sec-head"><span class="num">03</span><span>BENCHMARK EVALUATION</span></div>
+        <div class="sec-head"><span class="num">04</span><span>BENCHMARK EVALUATION</span></div>
         <h2>Results across five benchmark suites</h2>
         <p class="lead">
-          Every ablation separates budget-matched controls from unthrottled ceilings, with zero train/eval episode overlap (<span class="eq-inline">overlap_eps = 0</span>) and exact two-sided McNemar paired sign tests.
+          Every evaluation separates budget-matched controls from unthrottled ceilings, with zero train/eval episode overlap (<span class="eq-inline">overlap_eps = 0</span>) and exact two-sided McNemar paired sign tests. Below are the per-suite charts across every benchmark in the paper, followed by the full numeric ledger.
         </p>
 
         <div class="kpi-ledger">
@@ -640,24 +965,23 @@
           </div>
         </div>
 
-        <div class="chart-box" aria-label="Sphere-JEPA vs strongest baseline across six benchmark suites">
+        <!-- CHART 0: OVERALL 6-SUITE HEAD-TO-HEAD -->
+        <div class="chart-box" aria-label="Sphere-JEPA vs strongest contender across six benchmark suites">
           <div class="chart-head">
-            <span>HEAD-TO-HEAD SUCCESS RATE (%)</span>
+            <span class="ch-title">01 · Overview — Head-to-Head Success Rate Across All Suites (%)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>Strongest Contender</span>
             </div>
           </div>
-          <svg viewBox="0 0 880 358" role="img">
-            <!-- Vertical 1px reference gridlines (0, 25, 50, 75, 100%) -->
+          <svg viewBox="0 0 880 356" role="img">
             <g stroke="var(--hair)" stroke-width="1">
-              <line x1="264" y1="8" x2="264" y2="330" />
-              <line x1="384" y1="8" x2="384" y2="330" stroke-dasharray="2 3" />
-              <line x1="504" y1="8" x2="504" y2="330" stroke-dasharray="2 3" />
-              <line x1="624" y1="8" x2="624" y2="330" stroke-dasharray="2 3" />
-              <line x1="744" y1="8" x2="744" y2="330" stroke-dasharray="2 3" />
+              <line x1="264" y1="8" x2="264" y2="328" />
+              <line x1="384" y1="8" x2="384" y2="328" stroke-dasharray="2 3" />
+              <line x1="504" y1="8" x2="504" y2="328" stroke-dasharray="2 3" />
+              <line x1="624" y1="8" x2="624" y2="328" stroke-dasharray="2 3" />
+              <line x1="744" y1="8" x2="744" y2="328" stroke-dasharray="2 3" />
             </g>
-            <!-- Row 1: stable-worldmodel (99.0% vs 85.75% LeWM) -->
             <g transform="translate(0, 18)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">stable-worldmodel (Std)</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs LeWM 10-ep (9k ro)</text>
@@ -666,7 +990,6 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">99.0% (+13.3)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">85.8%</text>
             </g>
-            <!-- Row 2: CleanJepa Grid9 (89.0% vs 66.0% DINO-WM) -->
             <g transform="translate(0, 72)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs DINO-WM (DINOv2)</text>
@@ -675,7 +998,6 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">89.0% (+23.0)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">66.0%</text>
             </g>
-            <!-- Row 3: LIBERO-10 3D (70.0% vs 53.7% OpenVLA 7B) -->
             <g transform="translate(0, 126)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO-10 3D (25M)</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs OpenVLA (7B, 970k pre)</text>
@@ -684,7 +1006,6 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">70.0% (+16.3)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">53.7%</text>
             </g>
-            <!-- Row 4: LIBERO-10 40% Camera Blackout (36.0% vs 14.0%) -->
             <g transform="translate(0, 180)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO 40% Cam Blackout</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs Joint Policy (0 retrain)</text>
@@ -693,7 +1014,6 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">36.0% (2.57×)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">14.0%</text>
             </g>
-            <!-- Row 5: 4-Modality Fusion Macro (84.0% vs 65.1% Flat Concat) -->
             <g transform="translate(0, 234)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Modality Sensor Fusion</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat Concatenation</text>
@@ -702,7 +1022,6 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">84.0% (+18.9)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">65.1%</text>
             </g>
-            <!-- Row 6: FAIR bAbI 1k Symbolic (98.6% vs 30.9% GRU) -->
             <g transform="translate(0, 288)">
               <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">FAIR bAbI 1k (68K params)</text>
               <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat GRU (149K)</text>
@@ -711,17 +1030,246 @@
               <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">98.6% (+67.7)</text>
               <text x="756" y="27" fill="var(--sub)" font-size="10">30.9%</text>
             </g>
-            <!-- X-axis tick labels -->
             <g fill="var(--sub)" font-size="10" text-anchor="middle">
-              <text x="264" y="348">0%</text>
-              <text x="384" y="348">25%</text>
-              <text x="504" y="348">50%</text>
-              <text x="624" y="348">75%</text>
-              <text x="744" y="348">100%</text>
+              <text x="264" y="346">0%</text>
+              <text x="384" y="346">25%</text>
+              <text x="504" y="346">50%</text>
+              <text x="624" y="346">75%</text>
+              <text x="744" y="346">100%</text>
             </g>
           </svg>
         </div>
 
+        <!-- CHART 1: STABLE-WORLDMODEL 9 PROTOCOLS (TABLE 1) -->
+        <div class="chart-box" aria-label="stable-worldmodel 9 protocols per-task breakdown">
+          <div class="chart-head">
+            <span class="ch-title">02 · Phase 1 stable-worldmodel (224² Pixels, 10-ep cos10, n=900)</span>
+            <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch base"></span>Direct (0 ro)</span>
+              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast (4–8 ro)</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL (384 ro)</span>
+              <span class="leg-item"><span class="leg-line"></span>LeWM 10-ep Ref (9k ro)</span>
+            </div>
+          </div>
+          <svg id="svg-swm" viewBox="0 0 880 264" role="img"></svg>
+          <div class="chart-note">
+            Every arm shares the identical 10-epoch checkpoint per task (overlap_eps = 0). Dashed amber markers show published 10-epoch Meta LeWM (9,000 rollouts/step) where reported (90 / 94 / 38 / 75 / 52 / 84%). Standard macro: 99.00% FULL &amp; 97.75% Fast vs 85.75% LeWM.
+          </div>
+        </div>
+
+        <!-- CHART 2: CLEANJEPA GRID9 L0-L5 (TABLE 3) -->
+        <div class="chart-box" aria-label="CleanJepa Grid9 L0 through L5 per-level breakdown">
+          <div class="chart-head">
+            <span class="ch-title">03 · Independent Third-Party CleanJepa Grid9 Suite (L0–L5, n=300)</span>
+            <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch dim"></span>LeWM (49.3%)</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>DINO-WM DINOv2 (66.0%)</span>
+              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast 4–8 ro (78.0%)</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL 388 ro (89.0%)</span>
+            </div>
+          </div>
+          <svg id="svg-grid9" viewBox="0 0 880 264" role="img"></svg>
+          <div class="chart-note">
+            Published baselines use fixed 1,000 rollouts/step; Sphere-JEPA FULL allocates 17–38 rollouts on L0/L1, 157 on L5 Wind, and 672 on 2-body L3 Push (388 average, 2.6× fewer rollouts than CleanJepa).
+          </div>
+        </div>
+
+        <!-- CHARTS 3 & 4 SIDE-BY-SIDE: LIBERO-10 3D + ROLLOUT PARETO (TABLES 4, 5, 7, 9) -->
+        <div class="chart-grid-2">
+          <div class="chart-box" aria-label="3D MuJoCo LIBERO-10 controlled, scaling, and camera blackout results">
+            <div class="chart-head">
+              <span class="ch-title">04 · 3D MuJoCo LIBERO-10 (Zero Pretraining)</span>
+              <div class="chart-legend">
+                <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
+                <span class="leg-item"><span class="leg-swatch base"></span>Baseline</span>
+              </div>
+            </div>
+            <svg viewBox="0 0 430 248" role="img">
+              <g stroke="var(--hair)" stroke-width="1">
+                <line x1="150" y1="10" x2="150" y2="216" />
+                <line x1="255" y1="10" x2="255" y2="216" stroke-dasharray="2 3" />
+                <line x1="360" y1="10" x2="360" y2="216" stroke-dasharray="2 3" />
+              </g>
+              <g transform="translate(0, 18)">
+                <text x="0" y="11" fill="var(--ink)" font-size="10.5" font-weight="700">20-Shot Controlled</text>
+                <text x="0" y="25" fill="var(--sub)" font-size="9.5">vs Same-Budget V0</text>
+                <rect x="150" y="1" width="126.0" height="11" fill="var(--accent)" />
+                <rect x="150" y="15" width="117.6" height="9" fill="var(--hair-strong)" />
+                <text x="368" y="11" fill="var(--accent)" font-size="10.5" font-weight="700">60.0%</text>
+                <text x="368" y="24" fill="var(--sub)" font-size="9.5">56.0%</text>
+              </g>
+              <g transform="translate(0, 68)">
+                <text x="0" y="11" fill="var(--ink)" font-size="10.5" font-weight="700">Hardest Tasks 8–9</text>
+                <text x="0" y="25" fill="var(--sub)" font-size="9.5">20-shot (+45 pts)</text>
+                <rect x="150" y="1" width="147.0" height="11" fill="var(--accent)" />
+                <rect x="150" y="15" width="52.5" height="9" fill="var(--hair-strong)" />
+                <text x="368" y="11" fill="var(--accent)" font-size="10.5" font-weight="700">70.0%</text>
+                <text x="368" y="24" fill="var(--sub)" font-size="9.5">25.0%</text>
+              </g>
+              <g transform="translate(0, 118)">
+                <text x="0" y="11" fill="var(--ink)" font-size="10.5" font-weight="700">40-Demo 25M (10m)</text>
+                <text x="0" y="25" fill="var(--sub)" font-size="9.5">vs 7B OpenVLA / Octo</text>
+                <rect x="150" y="1" width="147.0" height="11" fill="var(--accent)" />
+                <rect x="150" y="15" width="112.8" height="9" fill="var(--hair-strong)" />
+                <text x="368" y="11" fill="var(--accent)" font-size="10.5" font-weight="700">70.0%</text>
+                <text x="368" y="24" fill="var(--sub)" font-size="9.5">53.7%</text>
+              </g>
+              <g transform="translate(0, 168)">
+                <text x="0" y="11" fill="var(--ink)" font-size="10.5" font-weight="700">40% Cam Blackout</text>
+                <text x="0" y="25" fill="var(--sub)" font-size="9.5">0 retrain (p=0.019)</text>
+                <rect x="150" y="1" width="75.6" height="11" fill="var(--accent)" />
+                <rect x="150" y="15" width="29.4" height="9" fill="var(--hair-strong)" />
+                <text x="368" y="11" fill="var(--accent)" font-size="10.5" font-weight="700">36.0%</text>
+                <text x="368" y="24" fill="var(--sub)" font-size="9.5">14.0%</text>
+              </g>
+              <g fill="var(--sub)" font-size="9.5" text-anchor="middle">
+                <text x="150" y="234">0%</text>
+                <text x="255" y="234">50%</text>
+                <text x="360" y="234">100%</text>
+              </g>
+            </svg>
+            <div class="chart-note">
+              25M parameters trained in 10.3 min with zero robot pretraining (70/90 = 77.8% across 9 tasks; Task 8 = 0%).
+            </div>
+          </div>
+
+          <div class="chart-box" aria-label="Zero-retrain Rollout Pareto and Contact Trust-Region Sensitivity">
+            <div class="chart-head">
+              <span class="ch-title">05 · Rollout Pareto &amp; Trust-Region (Table 9)</span>
+              <div class="chart-legend">
+                <span class="leg-item"><span class="leg-swatch ours"></span>Push-T LH</span>
+                <span class="leg-item"><span class="leg-swatch amber"></span>Cube LH</span>
+              </div>
+            </div>
+            <svg viewBox="0 0 430 248" role="img">
+              <!-- Y-axis: 55% (y=198) to 80% (y=38), 6.4px per % -->
+              <g stroke="var(--hair)" stroke-width="1">
+                <line x1="48" y1="38" x2="404" y2="38" stroke-dasharray="2 3" />
+                <line x1="48" y1="70" x2="404" y2="70" stroke-dasharray="2 3" />
+                <line x1="48" y1="102" x2="404" y2="102" stroke-dasharray="2 3" />
+                <line x1="48" y1="134" x2="404" y2="134" stroke-dasharray="2 3" />
+                <line x1="48" y1="166" x2="404" y2="166" stroke-dasharray="2 3" />
+                <line x1="48" y1="198" x2="404" y2="198" />
+                <line x1="48" y1="38" x2="48" y2="198" />
+              </g>
+              <g fill="var(--sub)" font-size="9.5" text-anchor="end">
+                <text x="41" y="42">80%</text>
+                <text x="41" y="74">75%</text>
+                <text x="41" y="106">70%</text>
+                <text x="41" y="138">65%</text>
+                <text x="41" y="170">60%</text>
+                <text x="41" y="202">55%</text>
+              </g>
+              <!-- X positions: 4->74, 64->178, 384->282, 1024->386 -->
+              <!-- Push-T default TR: (74, 82.8) [73%], (178, 76.4) [74%], (282, 134) [65%], (386, 134) [65%] -->
+              <polyline fill="none" stroke="var(--accent)" stroke-width="2.2" points="74,82.8 178,76.4 282,134 386,134" />
+              <circle cx="74" cy="82.8" r="4" fill="var(--accent)" />
+              <circle cx="178" cy="76.4" r="4" fill="var(--accent)" />
+              <circle cx="282" cy="134" r="4" fill="var(--accent)" />
+              <circle cx="386" cy="134" r="4" fill="var(--accent)" />
+              <!-- Push-T Tight TR restoration at 384 ro: 74% -> y=76.4 -->
+              <line x1="282" y1="130" x2="282" y2="82" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="3 2" />
+              <circle cx="282" cy="76.4" r="5.5" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2" />
+              <text x="292" y="69" fill="var(--accent)" font-size="9.5" font-weight="700">Tight TR 74% (+9)</text>
+
+              <!-- Cube default TR: (74, 95.6) [71%], (178, 95.6) [71%], (282, 114.8) [68%], (386, 134) [65%] -->
+              <polyline fill="none" stroke="var(--amber)" stroke-width="2.2" points="74,95.6 178,95.6 282,114.8 386,134" />
+              <circle cx="74" cy="95.6" r="4" fill="var(--amber)" />
+              <circle cx="178" cy="95.6" r="4" fill="var(--amber)" />
+              <circle cx="282" cy="114.8" r="4" fill="var(--amber)" />
+              <circle cx="386" cy="134" r="4" fill="var(--amber)" />
+              <!-- Cube Tight TR at 384 ro: 70% -> y=102 -->
+              <circle cx="282" cy="102" r="5" fill="var(--bg)" stroke="var(--amber)" stroke-width="2" />
+              <text x="292" y="105" fill="var(--amber)" font-size="9.5" font-weight="700">Tight TR 70%</text>
+
+              <!-- Value annotations on start & end -->
+              <text x="74" y="72" fill="var(--accent)" font-size="9.5" text-anchor="middle" font-weight="700">73%</text>
+              <text x="178" y="66" fill="var(--accent)" font-size="9.5" text-anchor="middle" font-weight="700">74%</text>
+              <text x="74" y="112" fill="var(--amber)" font-size="9.5" text-anchor="middle">71%</text>
+              <text x="386" y="150" fill="var(--sub)" font-size="9.5" text-anchor="middle">65%</text>
+
+              <g fill="var(--sub)" font-size="9.5" text-anchor="middle">
+                <text x="74" y="218">4 ro</text>
+                <text x="178" y="218">64 ro</text>
+                <text x="282" y="218">384 ro</text>
+                <text x="386" y="218">1,024 ro</text>
+              </g>
+              <text x="226" y="238" fill="var(--sub)" font-size="9" text-anchor="middle">IMAGINED ROLLOUTS / STEP (FROZEN 10-EP COS10)</text>
+            </svg>
+            <div class="chart-note">
+              Inverse Rollout Paradox: loose CEM degrades contact tasks from 4–64 → 1,024 ro; tightening the trust region restores +9 pts at 384 ro.
+            </div>
+          </div>
+        </div>
+
+        <!-- CHART 5: MECHANISTIC SURGERY, 4-MODALITY & BABI (TABLES 6, 7, 8) -->
+        <div class="chart-box" aria-label="Mechanistic surgery, distractor rejection, 4-modality fusion, and FAIR bAbI 1k">
+          <div class="chart-head">
+            <span class="ch-title">06 · Distractor Rejection, Zero-Gradient Surgery, 4-Modality &amp; Symbolic bAbI (Tables 6–8)</span>
+            <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>Strongest Non-Geometry Baseline</span>
+            </div>
+          </div>
+          <svg viewBox="0 0 880 296" role="img">
+            <g stroke="var(--hair)" stroke-width="1">
+              <line x1="274" y1="8" x2="274" y2="268" />
+              <line x1="391" y1="8" x2="391" y2="268" stroke-dasharray="2 3" />
+              <line x1="509" y1="8" x2="509" y2="268" stroke-dasharray="2 3" />
+              <line x1="626" y1="8" x2="626" y2="268" stroke-dasharray="2 3" />
+              <line x1="744" y1="8" x2="744" y2="268" stroke-dasharray="2 3" />
+            </g>
+            <g transform="translate(0, 16)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">Distractor Immunity (1 − R²_light)</text>
+              <text x="0" y="27" fill="var(--sub)" font-size="10">3-seed 64² · LP2 vs INTACT</text>
+              <rect x="274" y="2" width="461.1" height="12" fill="var(--accent)" />
+              <rect x="274" y="18" width="19.3" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11" font-weight="700">98.1% (R²=0.019)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">4.1% (R²=0.959)</text>
+            </g>
+            <g transform="translate(0, 68)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">64² Bricked-Doorway Surgery (T2)</text>
+              <text x="0" y="27" fill="var(--sub)" font-size="10">1.39 ms, 0 grads · n=96 (p=3e-8)</text>
+              <rect x="274" y="2" width="127.4" height="12" fill="var(--accent)" />
+              <rect x="274" y="18" width="2" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11" font-weight="700">27.1% (up to 40.6)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">0.0% (all baselines)</text>
+            </g>
+            <g transform="translate(0, 120)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Modality Sensor Fusion Macro</text>
+              <text x="0" y="27" fill="var(--sub)" font-size="10">RGB+Proprio+Touch+Audio (n=900)</text>
+              <rect x="274" y="2" width="394.8" height="12" fill="var(--accent)" />
+              <rect x="274" y="18" width="306.0" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11" font-weight="700">84.0% (+18.9)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">65.1% Flat Concat</text>
+            </g>
+            <g transform="translate(0, 172)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Mod Blind-Tactile Dark Surgery</text>
+              <text x="0" y="27" fill="var(--sub)" font-size="10">0.14 ms · camera completely dark</text>
+              <rect x="274" y="2" width="337.0" height="12" fill="var(--accent)" />
+              <rect x="274" y="18" width="2" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11" font-weight="700">71.7% (p=2.9e-39)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">0.0% Flat Concat</text>
+            </g>
+            <g transform="translate(0, 224)">
+              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">FAIR bAbI 1k Symbolic (T1/T2/T19)</text>
+              <text x="0" y="27" fill="var(--sub)" font-size="10">~68K params · +0.0063 ms surgery</text>
+              <rect x="274" y="2" width="463.4" height="12" fill="var(--accent)" />
+              <rect x="274" y="18" width="145.4" height="10" fill="var(--hair-strong)" />
+              <text x="756" y="12" fill="var(--accent)" font-size="11" font-weight="700">98.6% (+67.7)</text>
+              <text x="756" y="27" fill="var(--sub)" font-size="10">30.9% GRU / 25.4% Tf</text>
+            </g>
+            <g fill="var(--sub)" font-size="10" text-anchor="middle">
+              <text x="274" y="286">0%</text>
+              <text x="391" y="286">25%</text>
+              <text x="509" y="286">50%</text>
+              <text x="626" y="286">75%</text>
+              <text x="744" y="286">100%</text>
+            </g>
+          </svg>
+        </div>
+
+        <h3>Complete numeric summary</h3>
         <div class="table-wrap">
           <table>
             <thead>
@@ -796,20 +1344,79 @@
       </div>
     </section>
 
+    <!-- 05 REAL CLOSED-LOOP ROLLOUTS -->
     <section id="rollouts">
       <div class="wrap">
-        <div class="sec-head"><span class="num">04</span><span>CLOSED-LOOP SIMULATIONS</span></div>
-        <h2>Real Closed-Loop Rollouts (2D Pixels &amp; 3D MuJoCo)</h2>
+        <div class="sec-head"><span class="num">05</span><span>UNTOUCHED SIMULATOR PIXELS</span></div>
+        <h2>Real Closed-Loop Rollouts</h2>
         <p class="lead">
-          Rendered directly from our final trained checkpoints via <span class="eq-inline">lewm_crown/record_eval_videos.py</span> (<span class="eq-inline">overlap_eps = 0</span>) across all four <span class="eq-inline">stable-worldmodel</span> tasks (Two-Room, Push-T, 3D OGBench Cube, 3D DMControl Reacher) and four multi-stage 3D Franka <span class="eq-inline">LIBERO-10</span> tasks.
+          Eight strictly held-out closed-loop rollouts (<span class="eq-inline">overlap_eps = 0</span>) recorded directly from our final PyTorch checkpoints at native playback speed — pairing 2D/3D <span class="eq-inline">stable-worldmodel</span> episodes against their target goals and dual-camera 3D Franka <span class="eq-inline">LIBERO-10</span> trajectories.
         </p>
         <div class="rollout-grid" id="rollout-grid"></div>
       </div>
     </section>
 
+    <!-- 06 LIMITATIONS & UPCOMING PAPER 2 -->
+    <section id="limitations">
+      <div class="wrap">
+        <div class="sec-head"><span class="num">06</span><span>LIMITATIONS &amp; NEXT WORK</span></div>
+        <h2>Limitations</h2>
+        <p class="lead">
+          A single monolithic Principal Bundle <span class="eq-inline">Sˢ⁻¹(2) × ℝᶠ</span> solves single-body navigation, distractor rejection, sensor blackouts, and relational reasoning, yet leaves three structural boundaries open in v1.
+        </p>
+
+        <div class="lim-grid">
+          <div class="lim-cell">
+            <div class="cell-tag">Limitation 01</div>
+            <div class="cell-title">Multi-object &amp; count aliasing</div>
+            <p class="cell-body">
+              A single global sphere + 1D phase memory cannot simultaneously track two independent bodies or count repeated identical objects. This shows up directly on <strong>LIBERO-10 Task 8</strong> (placing <em>two identical moka pots</em> on the stove: <strong>0%</strong> vs 77.8% across the other 9 tasks), <strong>Grid9 L3 Push</strong> (70%), and long-horizon <strong>Push-T / Cube</strong> wrap-around (73% / 71%).
+            </p>
+          </div>
+          <div class="lim-cell">
+            <div class="cell-tag">Limitation 02</div>
+            <div class="cell-title">Wide-CEM contact exploitation</div>
+            <p class="cell-body">
+              On non-smooth contact manipulation, wide Gaussian CEM search (384–1,024 rollouts) exploits residual predictor errors off the contact manifold (Table 9: 74% → 65% on Push-T LH unless constrained by a tight contact trust region or 4–64 direct rollouts).
+            </p>
+          </div>
+          <div class="lim-cell">
+            <div class="cell-tag">Limitation 03</div>
+            <div class="cell-title">Open-loop 152k-vocab LLM decoding</div>
+            <p class="cell-body">
+              In our 60 s CPU probe on <strong>Qwen2.5-0.5B</strong> (WikiText-2 &amp; GSM8K), a single finite discrete sphere compresses structured spatial, physical, and relational states well, but cannot factorize unconstrained 152k-vocabulary open-ended token continuations.
+            </p>
+          </div>
+        </div>
+
+        <div class="next-paper">
+          <div class="next-paper-head">FOLLOW-UP PAPER · COMING IN THE NEXT FEW DAYS — SPHERE-JEPA 2</div>
+          <h3>We already have the geometric solution: Object-Factored Principal Bundles</h3>
+          <p>
+            All three contact and multi-object ceilings share the same root cause: squeezing an entire multi-body scene into <em>one</em> global sphere and shooting unstructured Gaussian CEM noise through it. Our upcoming follow-up paper (<strong>Sphere-JEPA 2</strong>) lifts the architecture from a single bundle to a <strong>product of unsupervised object-factored bundles</strong> with coupled multi-body planning and epistemic flow proposals:
+          </p>
+          <div class="next-pillars">
+            <div>
+              <div class="pillar-k">1. Product Bundle ℳ_K = ∏ (Sˢ⁻¹(2) × ℝᶠ)</div>
+              <p class="pillar-v">Unsupervised spatial slot decomposition assigns each independently moving object its own radius-2 Fisher-Rao sphere and continuous fiber — cleanly separating agent, target block, and multiple identical objects (e.g. twin moka pots).</p>
+            </div>
+            <div>
+              <div class="pillar-k">2. Coupled 2-Body Bellman Graphs</div>
+              <p class="pillar-v">Sparse coupled transition graphs over interacting slot pairs <span class="eq-inline">(s_a, s_b)</span> plan exact wrap-around and pushing paths directly on the manifold — already pushing <strong>Grid9 L3 Push from 70% → 100%</strong> in our follow-up validation.</p>
+            </div>
+            <div>
+              <div class="pillar-k">3. Epistemic Flow-Matching Proposals</div>
+              <p class="pillar-v">Replaces blind Gaussian CEM shooting with conditional flow-matching trajectories gated by ensemble epistemic uncertainty, keeping contact plans strictly on the physical manifold with zero wide-search exploitation.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 CITATION -->
     <section id="bibtex">
       <div class="wrap">
-        <div class="sec-head"><span class="num">05</span><span>CITATION</span></div>
+        <div class="sec-head"><span class="num">07</span><span>CITATION</span></div>
         <div class="bib-head">
           <h2 style="margin:0;">BibTeX</h2>
           <button class="copy-btn" id="copy-bib" type="button">Copy BibTeX</button>
@@ -825,19 +1432,22 @@
   </main>
 
   <footer>
-    <div class="wrap foot-inner">
-      <span>SPHERE-JEPA · © 2026 WILLIAM MUSKUS, NEON 4, OPUS 5.5</span>
-      <div class="foot-right">
-        <a href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GITHUB</a>
-        <a href="./doom-jepa/">3D MINIDOOM</a>
-        <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">PAPER PDF</a>
-        <a href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">REPRODUCIBILITY</a>
+    <div class="wrap">
+      <div class="foot-inner">
+        <span>SPHERE-JEPA · 2026</span>
+        <span>WILLIAM MUSKUS · NEON 4 · OPUS 5.5</span>
+        <div class="foot-right">
+          <a href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF</a>
+          <a href="./doom-jepa/">3D MiniDoom</a>
+          <a href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility</a>
+        </div>
       </div>
     </div>
   </footer>
 
   <script>
-    // Theme toggle matching digress.blog (dark obsidian default <-> archival paper light)
+    // Dark / Light theme toggle (persisted in localStorage)
     const htmlEl = document.documentElement;
     const themeBtn = document.getElementById("theme-toggle");
     function setTheme(t) {
@@ -851,6 +1461,134 @@
     } catch (_) {}
     themeBtn.addEventListener("click", () => {
       setTheme(htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+
+    // Helper: clean hairline grouped vertical bar SVG renderer (theme-aware via CSS vars)
+    function renderGroupedChart(svgId, cfg) {
+      const svg = document.getElementById(svgId);
+      if (!svg) return;
+      const NS = "http://www.w3.org/2000/svg";
+      const el = (tag, attrs, text) => {
+        const n = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+        if (text !== undefined) n.textContent = text;
+        return n;
+      };
+      const x0 = 46, x1 = 866, yTop = 28, yBot = 208, h = yBot - yTop;
+      const gGrid = el("g", { stroke: "var(--hair)", "stroke-width": 1 });
+      [0, 25, 50, 75, 100].forEach(pct => {
+        const y = yBot - (pct / 100) * h;
+        const lineAttrs = { x1: x0, y1: y, x2: x1, y2: y };
+        if (pct > 0) lineAttrs["stroke-dasharray"] = "2 3";
+        gGrid.appendChild(el("line", lineAttrs));
+        svg.appendChild(el("text", { x: x0 - 8, y: y + 3.5, fill: "var(--sub)", "font-size": 10, "text-anchor": "end" }, `${pct}%`));
+      });
+      gGrid.appendChild(el("line", { x1: x0, y1: yTop, x2: x0, y2: yBot }));
+      svg.appendChild(gGrid);
+
+      const nG = cfg.groups.length;
+      const gW = (x1 - x0) / nG;
+      const nS = cfg.series.length;
+      const barW = cfg.barW || 18;
+      const gap = cfg.gap || 4;
+      const clusterW = nS * barW + (nS - 1) * gap;
+
+      cfg.groups.forEach((grp, gi) => {
+        const cx = x0 + gi * gW + gW / 2;
+        const bxStart = cx - clusterW / 2;
+        cfg.series.forEach((ser, si) => {
+          const val = grp.vals[si];
+          const bh = (val / 100) * h;
+          const bx = bxStart + si * (barW + gap);
+          const by = yBot - bh;
+          const attrs = { x: bx.toFixed(1), y: by.toFixed(1), width: barW, height: bh.toFixed(1), fill: ser.fill };
+          if (ser.opacity) attrs.opacity = ser.opacity;
+          svg.appendChild(el("rect", attrs));
+          if (si === nS - 1) {
+            svg.appendChild(el("text", {
+              x: (bx + barW / 2).toFixed(1),
+              y: Math.max(15, by - 5).toFixed(1),
+              fill: "var(--accent)",
+              "font-size": 10,
+              "font-weight": 700,
+              "text-anchor": "middle"
+            }, val === 100 ? "100" : String(val)));
+          }
+        });
+        // Optional published reference tick (e.g. Meta LeWM 10-ep)
+        if (grp.ref !== undefined && grp.ref !== null) {
+          const ry = yBot - (grp.ref / 100) * h;
+          svg.appendChild(el("line", {
+            x1: (bxStart - 3).toFixed(1),
+            y1: ry.toFixed(1),
+            x2: (bxStart + clusterW + 3).toFixed(1),
+            y2: ry.toFixed(1),
+            stroke: "var(--amber)",
+            "stroke-width": 2,
+            "stroke-dasharray": "4 2"
+          }));
+        }
+        svg.appendChild(el("text", {
+          x: cx.toFixed(1),
+          y: yBot + 18,
+          fill: "var(--ink)",
+          "font-size": 10.5,
+          "font-weight": 700,
+          "text-anchor": "middle"
+        }, grp.label));
+        if (grp.sub) {
+          svg.appendChild(el("text", {
+            x: cx.toFixed(1),
+            y: yBot + 33,
+            fill: "var(--sub)",
+            "font-size": 9.5,
+            "text-anchor": "middle"
+          }, grp.sub));
+        }
+      });
+    }
+
+    // Chart 1: stable-worldmodel 9 protocols (Table 1, 10-ep cos10)
+    renderGroupedChart("svg-swm", {
+      barW: 17,
+      gap: 4,
+      series: [
+        { fill: "var(--hair-strong)" },
+        { fill: "var(--amber)" },
+        { fill: "var(--accent)" }
+      ],
+      groups: [
+        { label: "2R Std",    sub: "LeWM 90",  vals: [99, 99, 100], ref: 90 },
+        { label: "2R LH",     sub: "no ref",   vals: [97, 99, 100], ref: null },
+        { label: "2R Cross",  sub: "no ref",   vals: [95, 97, 99],  ref: null },
+        { label: "PushT Std", sub: "LeWM 94",  vals: [93, 98, 99],  ref: 94 },
+        { label: "PushT LH",  sub: "LeWM 38",  vals: [77, 72, 69],  ref: 38 },
+        { label: "Cube Std",  sub: "LeWM 75",  vals: [100, 100, 100], ref: 75 },
+        { label: "Cube LH",   sub: "LeWM 52",  vals: [70, 71, 69],  ref: 52 },
+        { label: "Reach Std", sub: "LeWM 84",  vals: [81, 94, 97],  ref: 84 },
+        { label: "Reach LH",  sub: "no ref",   vals: [91, 98, 100], ref: null }
+      ]
+    });
+
+    // Chart 2: CleanJepa Grid9 L0-L5 + Macro (Table 3)
+    renderGroupedChart("svg-grid9", {
+      barW: 18,
+      gap: 4,
+      series: [
+        { fill: "var(--hair-strong)", opacity: "0.45" },
+        { fill: "var(--hair-strong)" },
+        { fill: "var(--amber)" },
+        { fill: "var(--accent)" }
+      ],
+      groups: [
+        { label: "L0 Empty",    sub: "38 ro",   vals: [32, 88, 100, 100] },
+        { label: "L1 S-Maze",   sub: "17 ro",   vals: [64, 70, 100, 100] },
+        { label: "L2 Distract", sub: "780 ro",  vals: [34, 62, 88, 92] },
+        { label: "L3 Push",     sub: "672 ro",  vals: [24, 20, 12, 70] },
+        { label: "L4 Stoch",    sub: "50% slip",vals: [76, 76, 68, 72] },
+        { label: "L5 Wind",     sub: "157 ro",  vals: [66, 80, 100, 100] },
+        { label: "6-Lvl Macro", sub: "388 avg", vals: [49.3, 66.0, 78.0, 89.0] }
+      ]
     });
 
     // Symmetrical 2x4 autoplay closed-loop rollout gallery
@@ -893,13 +1631,11 @@
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        try { ok = document.execCommand("copy"); } catch (__) {}
-        ta.remove();
+        try { ok = document.execCommand("copy"); } catch (_) {}
+        document.body.removeChild(ta);
       }
-      if (ok) {
-        copyBtn.textContent = "Copied ✓";
-        setTimeout(() => { copyBtn.textContent = "Copy BibTeX"; }, 1800);
-      }
+      copyBtn.textContent = ok ? "Copied ✓" : "Select & Copy";
+      setTimeout(() => { copyBtn.textContent = "Copy BibTeX"; }, 1800);
     });
   </script>
 </body>
