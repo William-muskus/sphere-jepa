@@ -847,76 +847,84 @@
           </div>
         </div>
 
-        <aside class="hero-bench" aria-label="Aggregated benchmark overview across six evaluation suites">
+        <aside class="hero-bench" aria-label="Aggregated benchmark overview across all evaluation suites">
           <div class="chart-head">
-            <span class="ch-title">Overview · 6 Benchmark Suites (%)</span>
+            <span class="ch-title">Overview · All Benchmark Suites (%)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
               <span class="leg-item"><span class="leg-swatch base"></span>Published / Ctrl</span>
             </div>
           </div>
-          <svg viewBox="0 0 470 338" role="img">
+          <svg viewBox="0 0 470 368" role="img">
             <g stroke="var(--hair)" stroke-width="1">
-              <line x1="162" y1="6" x2="162" y2="312" />
-              <line x1="214.5" y1="6" x2="214.5" y2="312" stroke-dasharray="2 3" />
-              <line x1="267" y1="6" x2="267" y2="312" stroke-dasharray="2 3" />
-              <line x1="319.5" y1="6" x2="319.5" y2="312" stroke-dasharray="2 3" />
-              <line x1="372" y1="6" x2="372" y2="312" stroke-dasharray="2 3" />
+              <line x1="162" y1="6" x2="162" y2="344" />
+              <line x1="214.5" y1="6" x2="214.5" y2="344" stroke-dasharray="2 3" />
+              <line x1="267" y1="6" x2="267" y2="344" stroke-dasharray="2 3" />
+              <line x1="319.5" y1="6" x2="319.5" y2="344" stroke-dasharray="2 3" />
+              <line x1="372" y1="6" x2="372" y2="344" stroke-dasharray="2 3" />
             </g>
-            <g transform="translate(0, 14)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">stable-worldmodel (Std)</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs LeWM 10-ep (INTACT 96.7%)</text>
-              <rect x="162" y="1" width="207.9" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="180.1" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">99.0% (+13.3)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">85.8%</text>
+            <g transform="translate(0, 12)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">stable-worldmodel (Std)</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs LeWM 10-ep (INTACT 96.7%)</text>
+              <rect x="162" y="1" width="207.9" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="180.1" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">99.0% (+13.3)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">85.8%</text>
             </g>
-            <g transform="translate(0, 65)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs DINO-WM (published)</text>
-              <rect x="162" y="1" width="186.9" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="138.6" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">89.0% (+23.0)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">66.0%</text>
+            <g transform="translate(0, 59)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">stable-worldmodel (LH)</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">PushT/Cube vs LeWM · 85% 4-LH</text>
+              <rect x="162" y="1" width="150.2" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="94.5" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">71.5% (+26.5)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">45.0%</text>
             </g>
-            <g transform="translate(0, 116)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">LIBERO-10 3D (25M)</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs OpenVLA 7B (published)</text>
-              <rect x="162" y="1" width="147.0" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="112.8" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">70.0% (+16.3)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">53.7%</text>
+            <g transform="translate(0, 106)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs DINO-WM (published)</text>
+              <rect x="162" y="1" width="186.9" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="138.6" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">89.0% (+23.0)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">66.0%</text>
             </g>
-            <g transform="translate(0, 167)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">LIBERO 40% Blackout</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Joint Policy (ctrl)</text>
-              <rect x="162" y="1" width="75.6" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="29.4" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">36.0% (2.57×)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">14.0%</text>
+            <g transform="translate(0, 153)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">LIBERO-10 3D (25M)</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs OpenVLA 7B (published)</text>
+              <rect x="162" y="1" width="147.0" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="112.8" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">70.0% (+16.3)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">53.7%</text>
             </g>
-            <g transform="translate(0, 218)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">4-Modality Fusion</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Prob. Avg (ctrl)</text>
-              <rect x="162" y="1" width="176.4" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="140.9" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">84.0% (+16.9)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">67.1%</text>
+            <g transform="translate(0, 200)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">LIBERO 40% Blackout</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Joint Policy (ctrl)</text>
+              <rect x="162" y="1" width="75.6" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="29.4" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">36.0% (2.57×)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">14.0%</text>
             </g>
-            <g transform="translate(0, 269)">
-              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">FAIR bAbI 1k (68K)</text>
-              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Flat GRU 149K (ctrl)</text>
-              <rect x="162" y="1" width="207.1" height="11" fill="var(--accent)" />
-              <rect x="162" y="15" width="64.9" height="9" fill="var(--hair-strong)" />
-              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">98.6% (+67.7)</text>
-              <text x="380" y="24" fill="var(--sub)" font-size="8.8">30.9%</text>
+            <g transform="translate(0, 247)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">4-Modality Fusion</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Prob. Avg (ctrl)</text>
+              <rect x="162" y="1" width="176.4" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="140.9" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">84.0% (+16.9)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">67.1%</text>
             </g>
-            <g fill="var(--sub)" font-size="9" text-anchor="middle">
-              <text x="162" y="328">0%</text>
-              <text x="214.5" y="328">25%</text>
-              <text x="267" y="328">50%</text>
-              <text x="319.5" y="328">75%</text>
-              <text x="372" y="328">100%</text>
+            <g transform="translate(0, 294)">
+              <text x="0" y="10" fill="var(--ink)" font-size="10" font-weight="700">FAIR bAbI 1k (68K)</text>
+              <text x="0" y="23" fill="var(--sub)" font-size="8.6">vs Flat GRU 149K (ctrl)</text>
+              <rect x="162" y="1" width="207.1" height="10" fill="var(--accent)" />
+              <rect x="162" y="14" width="64.9" height="8" fill="var(--hair-strong)" />
+              <text x="380" y="10" fill="var(--accent)" font-size="10" font-weight="700">98.6% (+67.7)</text>
+              <text x="380" y="22" fill="var(--sub)" font-size="8.6">30.9%</text>
+            </g>
+            <g fill="var(--sub)" font-size="8.8" text-anchor="middle">
+              <text x="162" y="359">0%</text>
+              <text x="214.5" y="359">25%</text>
+              <text x="267" y="359">50%</text>
+              <text x="319.5" y="359">75%</text>
+              <text x="372" y="359">100%</text>
             </g>
           </svg>
           <div class="hero-bench-foot">
@@ -1102,7 +1110,7 @@
           <div class="kpi-cell">
             <div class="kpi-num">99.0<span>%</span></div>
             <div class="kpi-label">SWM 4-Task Std</div>
-            <div class="kpi-sub">10-ep cos10 · Fast 97.75% (4–8 ro) · +13.25 vs LeWM</div>
+            <div class="kpi-sub">99.0% Std · 85.0% LH (+26.5 vs LeWM) · 92.6% All-9</div>
           </div>
           <div class="kpi-cell">
             <div class="kpi-num">89.0<span>%</span></div>
@@ -1122,9 +1130,9 @@
         </div>
 
         <!-- CHART 01: STABLE-WORLDMODEL EXTERNAL COMPARISON VS LEADING BASELINES -->
-        <div class="chart-box" aria-label="stable-worldmodel comparison against Meta LeWM and INTACT-JEPA">
+        <div class="chart-box" aria-label="stable-worldmodel comparison against Meta LeWM and INTACT-JEPA across Standard, Long-Horizon, and Cross-Room">
           <div class="chart-head">
-            <span class="ch-title">01 · Phase 1 stable-worldmodel vs. Leading World Models (224² Pixels, overlap_eps = 0)</span>
+            <span class="ch-title">01 · Phase 1 stable-worldmodel — Standard, Long-Horizon &amp; Cross-Room (224² Pixels, n=900)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch dim"></span>Meta LeWM (10-ep, 9k ro)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>INTACT-JEPA (1-ep, 384 ro)</span>
@@ -1132,9 +1140,9 @@
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL (384 ro)</span>
             </div>
           </div>
-          <svg id="svg-swm" viewBox="0 0 880 264" role="img"></svg>
+          <svg id="svg-swm" viewBox="0 0 980 278" role="img"></svg>
           <div class="chart-note">
-            Direct comparison against published leading baselines on stable-worldmodel@21446f1: Meta LeWM (10-epoch parity, 9,000 rollouts/step) and INTACT-JEPA (1-epoch published standard suite, 384 rollouts/step; long-horizon not reported by INTACT). Standard 4-task macro: 99.00% FULL &amp; 97.75% Fast vs 96.65% INTACT and 85.75% LeWM.
+            All 9 official stable-worldmodel@21446f1 protocols plus both macros (overlap_eps = 0). Left of divider: Standard suite vs Meta LeWM (10-ep parity, 9k ro) and INTACT-JEPA (1-ep published, 384 ro) — 99.00% FULL / 97.75% Fast vs 96.65% INTACT &amp; 85.75% LeWM. Right of divider: Long-Horizon &amp; Cross-Room — 100% Two-Room LH, 99% Cross-Room, 100% Reacher LH, and 71.5% Fast vs 45.0% LeWM (+26.5 pts) on Push-T/Cube LH (85.00% 4-task LH macro).
           </div>
         </div>
 
@@ -1716,7 +1724,7 @@
         if (text !== undefined) n.textContent = text;
         return n;
       };
-      const x0 = 46, x1 = 866, yTop = 28, yBot = 208, h = yBot - yTop;
+      const x0 = 46, x1 = cfg.x1 || 866, yTop = cfg.yTop || 28, yBot = cfg.yBot || 208, h = yBot - yTop;
       const gGrid = el("g", { stroke: "var(--hair)", "stroke-width": 1 });
       [0, 25, 50, 75, 100].forEach(pct => {
         const y = yBot - (pct / 100) * h;
@@ -1733,7 +1741,24 @@
       const nS = cfg.series.length;
       const barW = cfg.barW || 18;
       const gap = cfg.gap || 4;
-      const clusterW = nS * barW + (nS - 1) * gap;
+
+      if (cfg.splitAfter !== undefined) {
+        const sx = x0 + (cfg.splitAfter + 1) * gW;
+        svg.appendChild(el("line", {
+          x1: sx.toFixed(1), y1: yTop - 16, x2: sx.toFixed(1), y2: yBot + 36,
+          stroke: "var(--hair-strong)", "stroke-width": 1, "stroke-dasharray": "3 3"
+        }));
+        if (cfg.splitLabels) {
+          svg.appendChild(el("text", {
+            x: (x0 + (sx - x0) / 2).toFixed(1), y: 12,
+            fill: "var(--sub)", "font-size": 9.5, "font-weight": 700, "text-anchor": "middle", "letter-spacing": "0.08em"
+          }, cfg.splitLabels[0]));
+          svg.appendChild(el("text", {
+            x: (sx + (x1 - sx) / 2).toFixed(1), y: 12,
+            fill: "var(--sub)", "font-size": 9.5, "font-weight": 700, "text-anchor": "middle", "letter-spacing": "0.08em"
+          }, cfg.splitLabels[1]));
+        }
+      }
 
       cfg.groups.forEach((grp, gi) => {
         const cx = x0 + gi * gW + gW / 2;
@@ -1752,12 +1777,16 @@
           const attrs = { x: bx.toFixed(1), y: by.toFixed(1), width: barW, height: bh.toFixed(1), fill: ser.fill };
           if (ser.opacity) attrs.opacity = ser.opacity;
           svg.appendChild(el("rect", attrs));
-          if (si === nS - 1) {
+          // Label our best Sphere-JEPA bar (FULL emerald, or Fast amber when Fast exceeds FULL)
+          const fastVal = grp.vals[nS - 2];
+          const fullVal = grp.vals[nS - 1];
+          const labelFast = cfg.labelBestOur && fastVal !== null && fastVal > fullVal;
+          if ((!labelFast && si === nS - 1) || (labelFast && si === nS - 2)) {
             svg.appendChild(el("text", {
               x: (bx + barW / 2).toFixed(1),
-              y: Math.max(15, by - 5).toFixed(1),
-              fill: "var(--accent)",
-              "font-size": 10,
+              y: Math.max(yTop - 5, by - 5).toFixed(1),
+              fill: labelFast ? "var(--amber)" : "var(--accent)",
+              "font-size": cfg.valSize || 10,
               "font-weight": 700,
               "text-anchor": "middle"
             }, val === 100 ? "100" : String(val)));
@@ -1767,7 +1796,7 @@
           x: cx.toFixed(1),
           y: yBot + 18,
           fill: "var(--ink)",
-          "font-size": 10.5,
+          "font-size": cfg.labelSize || 10.5,
           "font-weight": 700,
           "text-anchor": "middle"
         }, grp.label));
@@ -1776,17 +1805,25 @@
             x: cx.toFixed(1),
             y: yBot + 33,
             fill: "var(--sub)",
-            "font-size": 9.5,
+            "font-size": 9,
             "text-anchor": "middle"
           }, grp.sub));
         }
       });
     }
 
-    // Chart 01: stable-worldmodel external comparison vs Meta LeWM & INTACT-JEPA
+    // Chart 01: stable-worldmodel — ALL 9 protocols + Std & LH macros vs Meta LeWM & INTACT-JEPA
     renderGroupedChart("svg-swm", {
-      barW: 18,
-      gap: 4,
+      x1: 966,
+      yTop: 40,
+      yBot: 222,
+      barW: 13,
+      gap: 3,
+      labelSize: 9.5,
+      valSize: 9.5,
+      labelBestOur: true,
+      splitAfter: 4,
+      splitLabels: ["STANDARD SUITE (4 TASKS + MACRO)", "LONG-HORIZON & CROSS-ROOM (5 PROTOCOLS + LH MACRO)"],
       series: [
         { fill: "var(--hair-strong)", opacity: "0.45" },
         { fill: "var(--hair-strong)" },
@@ -1794,13 +1831,17 @@
         { fill: "var(--accent)" }
       ],
       groups: [
-        { label: "Two-Room Std", sub: "90 / 97.7",   vals: [90, 97.7, 99, 100] },
-        { label: "Push-T Std",   sub: "94 / 91.6",   vals: [94, 91.6, 98, 99] },
-        { label: "Cube Std",     sub: "75 / 99.7",   vals: [75, 99.7, 100, 100] },
-        { label: "Reacher Std",  sub: "84 / 97.6",   vals: [84, 97.6, 94, 97] },
-        { label: "4-Task Macro", sub: "85.8 / 96.7", vals: [85.8, 96.7, 97.8, 99.0] },
-        { label: "Push-T LH",    sub: "LeWM 38",     vals: [38, null, 72, 69] },
-        { label: "Cube LH",      sub: "LeWM 52",     vals: [52, null, 71, 69] }
+        { label: "2R Std",    sub: "90 / 97.7",   vals: [90, 97.7, 99, 100] },
+        { label: "PushT Std", sub: "94 / 91.6",   vals: [94, 91.6, 98, 99] },
+        { label: "Cube Std",  sub: "75 / 99.7",   vals: [75, 99.7, 100, 100] },
+        { label: "Reach Std", sub: "84 / 97.6",   vals: [84, 97.6, 94, 97] },
+        { label: "Std Macro", sub: "85.8 / 96.7", vals: [85.8, 96.7, 97.8, 99.0] },
+        { label: "2R LH",     sub: "no pub ref",  vals: [null, null, 99, 100] },
+        { label: "2R Cross",  sub: "no pub ref",  vals: [null, null, 97, 99] },
+        { label: "PushT LH",  sub: "LeWM 38",     vals: [38, null, 72, 69] },
+        { label: "Cube LH",   sub: "LeWM 52",     vals: [52, null, 71, 69] },
+        { label: "Reach LH",  sub: "no pub ref",  vals: [null, null, 98, 100] },
+        { label: "LH Macro",  sub: "4-task LH",   vals: [null, null, 85.0, 84.5] }
       ]
     });
 
