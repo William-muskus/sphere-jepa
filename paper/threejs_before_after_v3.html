@@ -1,0 +1,1508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sphere-JEPA — Self-Sufficient Before / After 3D Research Film</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: #040406;
+  }
+  #stage { position: relative; width: 1920px; height: 1080px; background: #040406; }
+  #gl  { position: absolute; inset: 0; width: 1920px; height: 1080px; display: block; }
+  #hud { position: absolute; inset: 0; width: 1920px; height: 1080px; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/three/build/three.module.js",
+    "three/addons/": "/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1280" height="720"></canvas>
+  <canvas id="hud" width="1920" height="1080"></canvas>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+await document.fonts.ready;
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+// ===========================================================================
+// 1. THREE.JS CINEMA RENDERER + MUSEUM-GRADE UNREAL BLOOM
+// ===========================================================================
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true,
+});
+renderer.setSize(1280, 720, false);
+renderer.setPixelRatio(1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.setClearColor(0x040406, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x040406);
+scene.fog = new THREE.FogExp2(0x040406, 0.022);
+
+// Telephoto cinema lens (fov=34) minimizes perspective distortion on Left/Right split stages!
+const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.1, 140);
+camera.position.set(0, 0.35, 11.4);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.42, 0.55, 0.62);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Crisp studio three-point lighting
+const keyLight = new THREE.DirectionalLight(0xf6f8ff, 2.3);
+keyLight.position.set(-5, 8, 7);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0xc2dcff, 1.45);
+rimLight.position.set(7, -3, -5);
+scene.add(rimLight);
+const ambLight = new THREE.AmbientLight(0x161a24, 0.95);
+scene.add(ambLight);
+
+// ===========================================================================
+// 2. EASING & DETERMINISTIC HELPERS
+// ===========================================================================
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ss = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const expoOut = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+};
+const cubicInOut = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+const rng = (i) => { const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453; return s - Math.floor(s); };
+
+// Subtle ambient floating star-dust in deep obsidian void
+const DUST_N = 260;
+const dustPos = new Float32Array(DUST_N * 3);
+for (let i = 0; i < DUST_N; i++) {
+  dustPos[i * 3]     = (rng(i * 3 + 1) - 0.5) * 18.0;
+  dustPos[i * 3 + 1] = (rng(i * 3 + 2) - 0.5) * 11.0;
+  dustPos[i * 3 + 2] = -3.0 - rng(i * 3 + 3) * 10.0;
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dustCloud = new THREE.Points(
+  dustGeo,
+  new THREE.PointsMaterial({ color: 0xcbd5e1, size: 0.032, transparent: true, opacity: 0.28, depthWrite: false })
+);
+scene.add(dustCloud);
+
+// Shared Fresnel Radius-2 Fisher-Rao Sphere builder (reusable across stages!)
+function createFisherRaoSphere(radius = 1.48) {
+  const grp = new THREE.Group();
+  const shaderMat = new THREE.ShaderMaterial({
+    transparent: true,
+    uniforms: {
+      u_time: { value: 0 },
+      u_surgery: { value: 0 },
+      u_alpha: { value: 1 },
+      u_dim: { value: 1 },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float u_time;
+      uniform float u_surgery;
+      uniform float u_alpha;
+      uniform float u_dim;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
+      void main() {
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 N = normalize(vNormal);
+        float ndv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndv, 2.55);
+
+        float r = length(vLocalPos) + 1e-4;
+        vec3 p = vLocalPos / r;
+        float theta = acos(clamp(p.y, -1.0, 1.0));
+        float phi = atan(p.z, p.x);
+
+        float latLine = smoothstep(0.955, 0.995, abs(cos(theta * 6.0)));
+        float lonLine = smoothstep(0.965, 0.996, abs(cos((phi + u_time * 0.14) * 9.0)));
+        float grid = max(latLine, lonLine) * 0.42;
+
+        float wave = 0.5 + 0.5 * sin(theta * 5.0 - u_time * 1.45 + phi * 2.0);
+        vec3 baseCool = vec3(0.06, 0.11, 0.20);
+        vec3 rimCool  = vec3(0.84, 0.93, 1.00);
+        vec3 baseWarm = vec3(0.20, 0.12, 0.04);
+        vec3 rimWarm  = vec3(0.98, 0.76, 0.32);
+
+        vec3 baseCol = mix(baseCool, baseWarm, u_surgery);
+        vec3 rimCol  = mix(rimCool, rimWarm, u_surgery);
+
+        vec3 col = baseCol * (0.45 + 0.45 * ndv) + rimCol * (fresnel * 1.32 + grid * 0.55 + wave * 0.09);
+        col *= u_dim;
+        float alpha = clamp((0.30 + fresnel * 0.72 + grid * 0.30) * u_alpha, 0.0, 0.96);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 52, 52), shaderMat);
+  grp.add(mesh);
+
+  const cageMat = new THREE.MeshBasicMaterial({
+    color: 0xcbd5e1, wireframe: true, transparent: true, opacity: 0.16, depthWrite: false,
+  });
+  const cage = new THREE.Mesh(new THREE.IcosahedronGeometry(radius * 1.018, 2), cageMat);
+  grp.add(cage);
+
+  return { group: grp, mesh, shaderMat, cage, cageMat };
+}
+
+// Helper to build an elevated curved geodesic TubeGeometry between two angles on sphere of radius R
+function makeSurfaceArc(R, ptsAngles, tubeRadius, colorHex, opacity = 0.95) {
+  const pts = ptsAngles.map(([lat, lon, lift]) => {
+    const rr = R + lift;
+    return new THREE.Vector3(
+      Math.cos(lat) * Math.sin(lon) * rr,
+      Math.sin(lat) * rr,
+      Math.cos(lat) * Math.cos(lon) * rr
+    );
+  });
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, 48, tubeRadius, 8, false);
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity });
+  const mesh = new THREE.Mesh(geo, mat);
+  return { mesh, geo, mat, totalIdx: geo.index.count, endPt: pts[pts.length - 1], startPt: pts[0] };
+}
+
+// ===========================================================================
+// STAGE 0 (0 - 8s & 66 - 72s): HERO OPENING MORPH MANIFOLD + CLOSING SPHERE
+// ===========================================================================
+const heroGroup = new THREE.Group();
+scene.add(heroGroup);
+
+const GRID_N = 22;
+const flatPts = [], sphPts = [], morphUvs = [];
+for (let iy = 0; iy <= GRID_N; iy++) {
+  for (let ix = 0; ix <= GRID_N; ix++) {
+    const u = ix / GRID_N, v = iy / GRID_N;
+    flatPts.push(new THREE.Vector3((u - 0.5) * 9.0, -1.65, (v - 0.5) * 6.8));
+    const lon = (u - 0.5) * Math.PI * 2.0;
+    const lat = (v - 0.5) * Math.PI * 0.92;
+    const R = 1.92;
+    sphPts.push(new THREE.Vector3(Math.cos(lat) * Math.sin(lon) * R, Math.sin(lat) * R, Math.cos(lat) * Math.cos(lon) * R));
+    morphUvs.push([u, v]);
+  }
+}
+const morphEdgePairs = [];
+const stride = GRID_N + 1;
+for (let iy = 0; iy <= GRID_N; iy++) for (let ix = 0; ix < GRID_N; ix++) morphEdgePairs.push(iy * stride + ix, iy * stride + ix + 1);
+for (let ix = 0; ix <= GRID_N; ix++) for (let iy = 0; iy < GRID_N; iy++) morphEdgePairs.push(iy * stride + ix, (iy + 1) * stride + ix);
+const morphLinePos = new Float32Array(morphEdgePairs.length * 3);
+const morphLineGeo = new THREE.BufferGeometry();
+morphLineGeo.setAttribute('position', new THREE.BufferAttribute(morphLinePos, 3));
+const morphLineMat = new THREE.LineBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: 0.24, depthWrite: false });
+heroGroup.add(new THREE.LineSegments(morphLineGeo, morphLineMat));
+
+const heroSphere = createFisherRaoSphere(1.88);
+heroGroup.add(heroSphere.group);
+
+function updateHeroMorph(mProg, t, opacity) {
+  morphLineMat.opacity = 0.25 * opacity * (1 - 0.55 * mProg);
+  const rot = -t * 0.16;
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  const cur = new Array(flatPts.length);
+  for (let i = 0; i < flatPts.length; i++) {
+    const [u, v] = morphUvs[i];
+    const d = Math.hypot(u - 0.5, v - 0.5);
+    const mi = clamp(mProg * 1.4 - d * 0.4, 0, 1);
+    const s = mi * mi * (3 - 2 * mi);
+    const fp = flatPts[i], sp = sphPts[i];
+    const rx = cr * sp.x - sr * sp.z, rz = sr * sp.x + cr * sp.z;
+    cur[i] = [lerp(fp.x, rx, s), lerp(fp.y, sp.y, s) + Math.sin(s * Math.PI) * 0.35, lerp(fp.z, rz, s)];
+  }
+  for (let k = 0; k < morphEdgePairs.length; k++) {
+    const p = cur[morphEdgePairs[k]];
+    morphLinePos[k * 3] = p[0]; morphLinePos[k * 3 + 1] = p[1]; morphLinePos[k * 3 + 2] = p[2];
+  }
+  morphLineGeo.attributes.position.needsUpdate = true;
+}
+
+// ===========================================================================
+// ACT 01 (8 - 23s): TRUE 3D PRINCIPAL FIBER BUNDLE M = S^{S-1}(2) x R^f
+// Base radius-2 Fisher-Rao sphere + geodesic curve + gliding tangent fiber plane R^f
+// + strictly orthonormal SO(D) gauge triad + M=4 multimodal tangent velocity arcs
+// ===========================================================================
+const bundleGroup = new THREE.Group();
+bundleGroup.position.set(3.22, -0.14, -0.1);
+scene.add(bundleGroup);
+
+const bundleSphere = createFisherRaoSphere(1.56);
+bundleGroup.add(bundleSphere.group);
+
+// Geodesic curve gamma(u) on positive orthant of S^{S-1}(2)
+const bundleGeoCurvePts = [];
+for (let i = 0; i <= 40; i++) {
+  const u = i / 40;
+  const lat = lerp(-0.55, 0.58, u) + 0.14 * Math.sin(u * Math.PI);
+  const lon = lerp(-0.78, 0.72, u);
+  const R = 1.60;
+  bundleGeoCurvePts.push(new THREE.Vector3(
+    Math.cos(lat) * Math.sin(lon) * R,
+    Math.sin(lat) * R,
+    Math.cos(lat) * Math.cos(lon) * R
+  ));
+}
+const bundleGeoCurve = new THREE.CatmullRomCurve3(bundleGeoCurvePts);
+const bundleGeoMesh = new THREE.Mesh(
+  new THREE.TubeGeometry(bundleGeoCurve, 56, 0.024, 10, false),
+  new THREE.MeshBasicMaterial({ color: 0x2fd68b, transparent: true, opacity: 0.92 })
+);
+bundleGroup.add(bundleGeoMesh);
+
+// Discrete topological landmarks s in {1..S} tiling the base sphere
+const lmGeo = new THREE.SphereGeometry(0.052, 16, 16);
+const lmMat = new THREE.MeshBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: 0.85 });
+const lmAngles = [
+  [-0.55, -0.78], [-0.22, -0.40], [0.12, 0.0], [0.40, 0.36], [0.58, 0.72],
+  [-0.65, 0.30], [0.52, -0.52], [-0.15, 0.78], [0.18, -0.82],
+];
+lmAngles.forEach(([la, lo]) => {
+  const m = new THREE.Mesh(lmGeo, lmMat);
+  const rr = 1.60;
+  m.position.set(Math.cos(la) * Math.sin(lo) * rr, Math.sin(la) * rr, Math.cos(la) * Math.cos(lo) * rr);
+  bundleGroup.add(m);
+});
+
+// Moving base belief b_t + attached local Tangent Fiber Plane T_b S x R^f + SO(D) Gauge Triad!
+const fiberPivot = new THREE.Group();
+bundleGroup.add(fiberPivot);
+
+const baseDot = new THREE.Mesh(
+  new THREE.SphereGeometry(0.088, 20, 20),
+  new THREE.MeshBasicMaterial({ color: 0x2fd68b })
+);
+fiberPivot.add(baseDot);
+
+// Translucent tangent fiber plane strictly orthogonal to sphere normal (+Z in fiberPivot local frame)
+const fiberPlaneMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.56, 1.56),
+  new THREE.MeshBasicMaterial({
+    color: 0xd8ecff, transparent: true, opacity: 0.11, side: THREE.DoubleSide, depthWrite: false,
+  })
+);
+fiberPivot.add(fiberPlaneMesh);
+
+const fiberGridPts = [];
+const fHalf = 0.78;
+for (let g = -3; g <= 3; g++) {
+  const v = (g / 3) * fHalf;
+  fiberGridPts.push(new THREE.Vector3(-fHalf, v, 0.002), new THREE.Vector3(fHalf, v, 0.002));
+  fiberGridPts.push(new THREE.Vector3(v, -fHalf, 0.002), new THREE.Vector3(v, fHalf, 0.002));
+}
+const fiberGridGeo = new THREE.BufferGeometry().setFromPoints(fiberGridPts);
+fiberPivot.add(new THREE.LineSegments(
+  fiberGridGeo,
+  new THREE.LineBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: 0.34 })
+));
+
+// Orthonormal SO(D) gauge triad rotating rigidly inside the tangent plane (angle- & norm-preserving!)
+const gaugeFrame = new THREE.Group();
+fiberPivot.add(gaugeFrame);
+function makeAxisArrow(dirVec, colHex, len = 0.62) {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.015, len, 10),
+    new THREE.MeshBasicMaterial({ color: colHex })
+  );
+  shaft.position.y = len * 0.5;
+  const tip = new THREE.Mesh(
+    new THREE.ConeGeometry(0.044, 0.13, 12),
+    new THREE.MeshBasicMaterial({ color: colHex })
+  );
+  tip.position.y = len + 0.05;
+  g.add(shaft, tip);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec.clone().normalize());
+  g.quaternion.copy(q);
+  return g;
+}
+gaugeFrame.add(makeAxisArrow(new THREE.Vector3(1, 0, 0), 0x2fd68b, 0.60)); // tangent e1
+gaugeFrame.add(makeAxisArrow(new THREE.Vector3(0, 1, 0), 0xd8ecff, 0.60)); // tangent e2
+gaugeFrame.add(makeAxisArrow(new THREE.Vector3(0, 0, 1), 0xe8b044, 0.44)); // normal / gauge axis
+
+// M=4 multimodal action displacement arcs fanned on the tangent fiber plane
+const fiberM4Cols = [0x2fd68b, 0xd8ecff, 0xd8ecff, 0xe8b044];
+[-0.48, -0.16, 0.18, 0.52].forEach((ang, idx) => {
+  const c = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(0, 0, 0.01),
+    new THREE.Vector3(Math.cos(ang) * 0.42, Math.sin(ang) * 0.42, 0.04),
+    new THREE.Vector3(Math.cos(ang) * 0.72, Math.sin(ang) * 0.72, 0.01)
+  );
+  const m = new THREE.Mesh(
+    new THREE.TubeGeometry(c, 20, idx === 0 ? 0.018 : 0.011, 6, false),
+    new THREE.MeshBasicMaterial({ color: fiberM4Cols[idx], transparent: true, opacity: idx === 0 ? 0.95 : 0.52 })
+  );
+  fiberPivot.add(m);
+});
+
+// ===========================================================================
+// SCENE 1 (Act 02, 23 - 34.5s): SIMULTANEOUS SPLIT — FLAT WALL (LEFT) vs FISHER-RAO SPHERE (RIGHT)
+// ===========================================================================
+const s1Left = new THREE.Group();
+s1Left.position.set(-2.42, -0.35, 0);
+s1Left.rotation.set(0.46, 0.36, 0);
+scene.add(s1Left);
+
+// Flat Euclidean Grid Floor
+const s1Grid = new THREE.GridHelper(3.4, 14, 0x3b475c, 0x1c222e);
+s1Grid.position.y = -0.65;
+s1Left.add(s1Grid);
+
+// Monolithic Obsidian Wall with North & South doorways
+const s1WallMat = new THREE.MeshStandardMaterial({ color: 0x0c0e14, metalness: 0.78, roughness: 0.25, transparent: true, opacity: 0.96 });
+const s1EdgeMat = new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.62 });
+[
+  { z: 0.0, len: 1.25, h: 1.15 },
+  { z: 1.38, len: 0.55, h: 1.15 },
+  { z: -1.38, len: 0.55, h: 1.15 },
+].forEach(sl => {
+  const g = new THREE.BoxGeometry(0.11, sl.h, sl.len);
+  const m = new THREE.Mesh(g, s1WallMat);
+  m.position.set(0, -0.65 + sl.h / 2, sl.z);
+  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), s1EdgeMat));
+  s1Left.add(m);
+});
+const s1Start = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 20), new THREE.MeshBasicMaterial({ color: 0xd8ecff }));
+s1Start.position.set(-1.35, -0.48, 0.05);
+s1Left.add(s1Start);
+const s1Goal = new THREE.Mesh(new THREE.SphereGeometry(0.12, 20, 20), new THREE.MeshBasicMaterial({ color: 0x2fd68b }));
+s1Goal.position.set(1.35, -0.48, 0.05);
+s1Left.add(s1Goal);
+
+// 22 Vermilion Straight-Line Ballistic Arcs smashing straight into the wall!
+const s1RedTubes = [];
+const s1RedMain = new THREE.MeshBasicMaterial({ color: 0xff3b2f, transparent: true, opacity: 0.96 });
+const s1RedSub  = new THREE.MeshBasicMaterial({ color: 0xff3b2f, transparent: true, opacity: 0.36 });
+for (let k = 0; k < 22; k++) {
+  const spread = ((k / 21) - 0.5) * 0.92;
+  const hArc = 0.14 + Math.abs(Math.sin(k * 1.6)) * 0.58;
+  const pts = [];
+  for (let s = 0; s <= 20; s++) {
+    const u = s / 20;
+    pts.push(new THREE.Vector3(lerp(-1.35, -0.06, u), -0.48 + Math.sin(u * Math.PI) * hArc, 0.05 + spread * Math.sin(u * Math.PI)));
+  }
+  const geo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, k === 11 ? 0.022 : 0.007, 6, false);
+  const mesh = new THREE.Mesh(geo, k === 11 ? s1RedMain : s1RedSub);
+  s1Left.add(mesh);
+  s1RedTubes.push({ geo, totalIdx: geo.index.count });
+}
+// Wall impact sparks
+const S1_SPARK_N = 120;
+const s1SparkPos = new Float32Array(S1_SPARK_N * 3);
+const s1SparkGeo = new THREE.BufferGeometry();
+s1SparkGeo.setAttribute('position', new THREE.BufferAttribute(s1SparkPos, 3));
+const s1SparkMat = new THREE.PointsMaterial({ color: 0xff6248, size: 0.055, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false });
+s1Left.add(new THREE.Points(s1SparkGeo, s1SparkMat));
+
+// SCENE 1 RIGHT: RADIUS-2 FISHER-RAO SPHERE WITH GEODESIC HIGHWAY CURVING AROUND WALL!
+const s1Right = new THREE.Group();
+s1Right.position.set(2.42, -0.22, 0);
+scene.add(s1Right);
+
+const s1Sphere = createFisherRaoSphere(1.36);
+s1Right.add(s1Sphere.group);
+
+// Small dark barrier band across front equator of sphere, with luminous geodesic curving cleanly OVER it!
+const s1SphBarrier = new THREE.Mesh(
+  new THREE.BoxGeometry(0.08, 0.72, 0.22),
+  new THREE.MeshStandardMaterial({ color: 0x11131a, metalness: 0.85, roughness: 0.2 })
+);
+s1SphBarrier.position.set(0, 0.0, 1.38);
+s1SphBarrier.add(new THREE.LineSegments(new THREE.EdgesGeometry(s1SphBarrier.geometry), new THREE.LineBasicMaterial({ color: 0xff453a, transparent: true, opacity: 0.75 })));
+s1Right.add(s1SphBarrier);
+
+const s1GeoArc = makeSurfaceArc(1.36, [
+  [0.02, -0.92, 0.05],
+  [0.52, -0.45, 0.14],
+  [0.74,  0.00, 0.20],
+  [0.52,  0.45, 0.14],
+  [0.02,  0.92, 0.05],
+], 0.032, 0x2fd68b, 0.98);
+s1Right.add(s1GeoArc.mesh);
+
+const s1GeoArcSub = makeSurfaceArc(1.36, [
+  [0.02, -0.92, 0.05],
+  [-0.50, -0.45, 0.12],
+  [-0.72,  0.00, 0.17],
+  [-0.50,  0.45, 0.12],
+  [0.02,  0.92, 0.05],
+], 0.016, 0xd8ecff, 0.50);
+s1Right.add(s1GeoArcSub.mesh);
+
+const s1RS = new THREE.Mesh(new THREE.SphereGeometry(0.095, 18, 18), new THREE.MeshBasicMaterial({ color: 0xd8ecff }));
+s1RS.position.copy(s1GeoArc.startPt);
+s1Right.add(s1RS);
+const s1RG = new THREE.Mesh(new THREE.SphereGeometry(0.115, 18, 18), new THREE.MeshBasicMaterial({ color: 0x2fd68b }));
+s1RG.position.copy(s1GeoArc.endPt);
+s1Right.add(s1RG);
+const s1Pulse = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+s1Right.add(s1Pulse);
+
+// ===========================================================================
+// SCENE 2 (20 - 31.5s): SPLIT — HIJACKED NOISY LATENT (LEFT) vs CAUSAL PRISM LP2 (RIGHT)
+// ===========================================================================
+const s2Left = new THREE.Group();
+s2Left.position.set(-2.42, -0.22, 0);
+scene.add(s2Left);
+
+const s2BadCore = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.72, 2),
+  new THREE.MeshBasicMaterial({ color: 0xff3da6, wireframe: true, transparent: true, opacity: 0.72 })
+);
+s2Left.add(s2BadCore);
+const s2DistractorOrb = new THREE.Mesh(
+  new THREE.SphereGeometry(0.24, 24, 24),
+  new THREE.MeshBasicMaterial({ color: 0xff35a8 })
+);
+s2Left.add(s2DistractorOrb);
+const S2L_N = 280;
+const s2LPos = new Float32Array(S2L_N * 3);
+const s2LCol = new Float32Array(S2L_N * 3);
+for (let i = 0; i < S2L_N; i++) {
+  const isM = i < 235;
+  s2LCol[i * 3] = isM ? 1.0 : 0.85; s2LCol[i * 3 + 1] = isM ? 0.20 : 0.93; s2LCol[i * 3 + 2] = isM ? 0.68 : 1.0;
+}
+const s2LGeo = new THREE.BufferGeometry();
+s2LGeo.setAttribute('position', new THREE.BufferAttribute(s2LPos, 3));
+s2LGeo.setAttribute('color', new THREE.BufferAttribute(s2LCol, 3));
+s2Left.add(new THREE.Points(s2LGeo, new THREE.PointsMaterial({ size: 0.068, vertexColors: true, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false })));
+
+// SCENE 2 RIGHT: ROTATING GLASS PRISM (LP2) REJECTING 98.1% CLUTTER -> CLEAN SPHERE!
+const s2Right = new THREE.Group();
+s2Right.position.set(2.42, -0.22, 0);
+scene.add(s2Right);
+
+const s2PrismGeo = new THREE.BoxGeometry(0.11, 2.35, 1.75);
+const s2Prism = new THREE.Mesh(
+  s2PrismGeo,
+  new THREE.MeshPhysicalMaterial({ color: 0xd8ecff, metalness: 0.1, roughness: 0.06, transparent: true, opacity: 0.24 })
+);
+s2Prism.position.set(-0.22, 0, 0);
+s2Prism.add(new THREE.LineSegments(new THREE.EdgesGeometry(s2PrismGeo), new THREE.LineBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: 0.90 })));
+s2Right.add(s2Prism);
+
+const s2CleanSphere = createFisherRaoSphere(0.76);
+s2CleanSphere.group.position.set(1.12, 0, 0);
+s2Right.add(s2CleanSphere.group);
+
+const S2R_N = 320;
+const s2RPos = new Float32Array(S2R_N * 3);
+const s2RCol = new Float32Array(S2R_N * 3);
+const s2RMeta = [];
+for (let i = 0; i < S2R_N; i++) {
+  const isNoise = i % 5 !== 0;
+  s2RMeta.push({
+    isNoise,
+    phase: rng(i * 17 + 1),
+    y0: (rng(i * 19 + 2) - 0.5) * 1.75,
+    z0: (rng(i * 23 + 3) - 0.5) * 1.15,
+    dy: (rng(i * 31 + 4) - 0.72) * 2.1,
+    dz: (rng(i * 37 + 5) - 0.5) * 1.6,
+  });
+  if (isNoise) { s2RCol[i * 3] = 1.0; s2RCol[i * 3 + 1] = 0.20; s2RCol[i * 3 + 2] = 0.66; }
+  else         { s2RCol[i * 3] = 0.88; s2RCol[i * 3 + 1] = 0.96; s2RCol[i * 3 + 2] = 1.0; }
+}
+const s2RGeo = new THREE.BufferGeometry();
+s2RGeo.setAttribute('position', new THREE.BufferAttribute(s2RPos, 3));
+s2RGeo.setAttribute('color', new THREE.BufferAttribute(s2RCol, 3));
+s2Right.add(new THREE.Points(s2RGeo, new THREE.PointsMaterial({ size: 0.068, vertexColors: true, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false })));
+
+// ===========================================================================
+// SCENE 3 (31.5 - 43.0s): SPLIT — 9,000 RANDOM CEM RAYS (LEFT) vs 4 SCULPTED ARCS (RIGHT)
+// ===========================================================================
+const s3Left = new THREE.Group();
+s3Left.position.set(-2.42, -0.35, 0);
+s3Left.rotation.set(0.42, 0.22, 0);
+scene.add(s3Left);
+
+const s3Grid = new THREE.GridHelper(3.4, 14, 0x3b475c, 0x1c222e);
+s3Grid.position.y = -0.65;
+s3Left.add(s3Grid);
+
+// Central obstacle pillar that unimodal CEM mean collides into!
+const s3Obs = new THREE.Mesh(
+  new THREE.BoxGeometry(0.48, 0.92, 0.68),
+  new THREE.MeshStandardMaterial({ color: 0x10131a, metalness: 0.8, roughness: 0.22 })
+);
+s3Obs.position.set(0.0, -0.19, 0.0);
+s3Obs.add(new THREE.LineSegments(new THREE.EdgesGeometry(s3Obs.geometry), new THREE.LineBasicMaterial({ color: 0xff453a, transparent: true, opacity: 0.8 })));
+s3Left.add(s3Obs);
+
+// 46 chaotic noisy CEM rays spraying everywhere
+const s3CemLines = [];
+for (let k = 0; k < 46; k++) {
+  const pts = [];
+  const zSpread = (rng(k * 7 + 1) - 0.5) * 2.5;
+  const ySpread = (rng(k * 13 + 2)) * 0.95;
+  const xEnd = lerp(-0.15, 1.35, rng(k * 17 + 3));
+  for (let s = 0; s <= 16; s++) {
+    const u = s / 16;
+    pts.push(new THREE.Vector3(
+      lerp(-1.42, xEnd, u),
+      -0.46 + Math.sin(u * Math.PI) * ySpread + (rng(k * 31 + s) - 0.5) * 0.14 * u,
+      zSpread * Math.pow(u, 0.85) + Math.sin(u * 9 + k) * 0.14
+    ));
+  }
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = new THREE.LineBasicMaterial({ color: k % 4 === 0 ? 0xff453a : 0x64748b, transparent: true, opacity: k % 4 === 0 ? 0.68 : 0.34 });
+  const ln = new THREE.Line(geo, mat);
+  s3Left.add(ln);
+  s3CemLines.push(ln);
+}
+// Unimodal averaged mean beam slamming into obstacle!
+const s3MeanTube = new THREE.Mesh(
+  new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-1.42, -0.45, 0), new THREE.Vector3(-0.7, -0.25, 0), new THREE.Vector3(-0.24, -0.35, 0)]), 20, 0.032, 8, false),
+  new THREE.MeshBasicMaterial({ color: 0xff3b2f })
+);
+s3Left.add(s3MeanTube);
+
+// SCENE 3 RIGHT: LUMINOUS SPHERE + 4 VIVID CAMERA-FACING MULTIMODAL ARCS (M=4) -> SPINNING WAYPOINT!
+const s3Right = new THREE.Group();
+s3Right.position.set(2.42, -0.56, 0);
+scene.add(s3Right);
+
+const s3Sphere = createFisherRaoSphere(1.12);
+s3Right.add(s3Sphere.group);
+
+// 4 Sculpted Camera-Facing Tubes soaring cleanly across the FRONT hemisphere!
+const m4Configs = [
+  { latPeak:  0.84, lift: 0.34, col: 0x2fd68b, win: true,  rad: 0.036 }, // Winning emerald geodesic!
+  { latPeak:  0.30, lift: 0.25, col: 0xd8ecff, win: false, rad: 0.016 },
+  { latPeak: -0.26, lift: 0.24, col: 0xd8ecff, win: false, rad: 0.016 },
+  { latPeak: -0.74, lift: 0.32, col: 0xe8b044, win: false, rad: 0.016 },
+];
+const s3M4Tubes = m4Configs.map(cfg => {
+  const arc = makeSurfaceArc(1.12, [
+    [-0.12, -0.95, 0.07],
+    [cfg.latPeak * 0.72, -0.42, cfg.lift * 0.85],
+    [cfg.latPeak,         0.08, cfg.lift],
+    [cfg.latPeak * 0.65,  0.56, cfg.lift * 0.75],
+    [ 0.14,  0.96, 0.07],
+  ], cfg.rad, cfg.col, 0.95);
+  s3Right.add(arc.mesh);
+  return { ...arc, win: cfg.win };
+});
+// Spinning emerald Geodesic Waypoint Torus at the exact peak of the winning arc!
+const s3WpTorus = new THREE.Mesh(
+  new THREE.TorusGeometry(0.16, 0.026, 12, 36),
+  new THREE.MeshBasicMaterial({ color: 0x2fd68b })
+);
+s3WpTorus.position.set(0.08, 1.09, 0.96);
+s3Right.add(s3WpTorus);
+const s3WpCore = new THREE.Mesh(new THREE.SphereGeometry(0.068, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+s3WpCore.position.copy(s3WpTorus.position);
+s3Right.add(s3WpCore);
+
+// ===========================================================================
+// SCENE 4 (43 - 55s): SPLIT — BLAST DOOR TRAPS FROZEN MODEL (LEFT) vs 0.01ms SURGERY (RIGHT)
+// ===========================================================================
+const s4Left = new THREE.Group();
+s4Left.position.set(-2.42, -0.34, 0);
+s4Left.rotation.y = 0.22;
+scene.add(s4Left);
+
+// Architectural titanium tunnel portal frame with crisp illuminated edges
+const s4FrameMat = new THREE.MeshStandardMaterial({ color: 0x1d2332, metalness: 0.72, roughness: 0.28 });
+const s4FrameEdge = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.62 });
+[
+  { geo: new THREE.BoxGeometry(0.26, 2.25, 0.48), pos: [-1.14, 0, 0] },
+  { geo: new THREE.BoxGeometry(0.26, 2.25, 0.48), pos: [ 1.14, 0, 0] },
+  { geo: new THREE.BoxGeometry(2.54, 0.24, 0.48), pos: [ 0.00, 1.12, 0] },
+].forEach(p => {
+  const m = new THREE.Mesh(p.geo, s4FrameMat);
+  m.position.set(...p.pos);
+  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(p.geo), s4FrameEdge));
+  s4Left.add(m);
+});
+const s4Floor = new THREE.GridHelper(2.8, 10, 0x475569, 0x1e2534); s4Floor.position.set(0, -1.10, 0.5); s4Left.add(s4Floor);
+
+// Armored Steel Blast Door slamming down!
+const s4Door = new THREE.Group();
+const s4DoorSlab = new THREE.Mesh(
+  new THREE.BoxGeometry(2.02, 2.08, 0.18),
+  new THREE.MeshStandardMaterial({ color: 0x222938, metalness: 0.80, roughness: 0.24 })
+);
+s4DoorSlab.add(new THREE.LineSegments(new THREE.EdgesGeometry(s4DoorSlab.geometry), new THREE.LineBasicMaterial({ color: 0xff5449, transparent: true, opacity: 0.92 })));
+s4Door.add(s4DoorSlab);
+for (let bi = -1; bi <= 1; bi++) {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.075, 0.21), new THREE.MeshBasicMaterial({ color: 0xff3b2f }));
+  bar.position.y = bi * 0.42;
+  s4Door.add(bar);
+}
+s4Left.add(s4Door);
+
+// Frozen neural trajectory hitting the closed door
+const s4HitBeam = new THREE.Mesh(
+  new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0, -0.78, 1.65), new THREE.Vector3(0, -0.40, 0.85), new THREE.Vector3(0, -0.15, 0.14)]), 20, 0.036, 8, false),
+  new THREE.MeshBasicMaterial({ color: 0xff3b2f })
+);
+s4Left.add(s4HitBeam);
+const S4_SPK_N = 90;
+const s4SpkPos = new Float32Array(S4_SPK_N * 3);
+const s4SpkGeo = new THREE.BufferGeometry();
+s4SpkGeo.setAttribute('position', new THREE.BufferAttribute(s4SpkPos, 3));
+const s4SpkMat = new THREE.PointsMaterial({ color: 0xff5a4f, size: 0.06, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+s4Left.add(new THREE.Points(s4SpkGeo, s4SpkMat));
+
+// SCENE 4 RIGHT: 0.01ms ZERO-GRADIENT FISHER-RAO SURGERY + 120 SHARDS + OCHRE-GOLD DETOUR!
+const s4Right = new THREE.Group();
+s4Right.position.set(2.42, -0.42, 0);
+scene.add(s4Right);
+
+const s4Sphere = createFisherRaoSphere(1.24);
+s4Right.add(s4Sphere.group);
+
+const s4NorthArc = makeSurfaceArc(1.24, [
+  [0.0, -0.95, 0.05], [0.58, -0.45, 0.11], [0.80, 0.0, 0.14], [0.58, 0.45, 0.11], [0.0, 0.95, 0.05],
+], 0.030, 0xd8ecff, 0.95);
+s4Right.add(s4NorthArc.mesh);
+
+const s4SouthArc = makeSurfaceArc(1.24, [
+  [0.0, -0.95, 0.05], [-0.58, -0.45, 0.11], [-0.80, 0.0, 0.15], [-0.58, 0.45, 0.11], [0.0, 0.95, 0.05],
+], 0.034, 0xe8b044, 0.98);
+s4Right.add(s4SouthArc.mesh);
+
+// 120 3D Vermilion Shards exploding from the severed North edge!
+const SHARD_N = 120;
+const shardGeo = new THREE.OctahedronGeometry(0.055, 0);
+const shardMat = new THREE.MeshBasicMaterial({ color: 0xff453a, transparent: true, opacity: 0.96 });
+const s4Shards = new THREE.InstancedMesh(shardGeo, shardMat, SHARD_N);
+const shardVel = [];
+const dummy = new THREE.Object3D();
+for (let i = 0; i < SHARD_N; i++) {
+  shardVel.push(new THREE.Vector3((rng(i * 11) - 0.5) * 2.2, (rng(i * 13) - 0.2) * 2.1, (rng(i * 17) - 0.3) * 1.9));
+}
+s4Right.add(s4Shards);
+
+const s4ShockMat = new THREE.MeshBasicMaterial({ color: 0xe8b044, transparent: true, opacity: 0.0 });
+const s4ShockTorus = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.022, 10, 48), s4ShockMat);
+s4ShockTorus.position.set(0, 1.05, 1.02);
+s4Right.add(s4ShockTorus);
+
+// ===========================================================================
+// 3. EDITORIAL TYPOGRAPHY & SPLIT-SCREEN HUD ENGINE (ZERO SHADOWBLUR!)
+// ===========================================================================
+function drawMono(t, t0, t1, text, x, y, align = 'center', col = 'rgba(176,184,198,0.88)', size = 19) {
+  const aIn = expoOut(t0, t0 + 0.55, t);
+  const aOut = 1 - ss(t1 - 0.45, t1, t);
+  const a = aIn * aOut;
+  if (a <= 0.005) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.font = `500 ${size}px "IBM Plex Mono", monospace`;
+  ctx.fillStyle = col;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y + (1 - aIn) * 10);
+  ctx.restore();
+}
+
+function drawMaskedHeadline(t, t0, t1, runs, x, y, align = 'center', sizePx = 56) {
+  const aOut = 1 - ss(t1 - 0.45, t1, t);
+  if (t < t0 || aOut <= 0.005) return;
+  ctx.save();
+  ctx.textBaseline = 'alphabetic';
+  let totalW = 0;
+  const charItems = [];
+  let charIdx = 0;
+  for (const run of runs) {
+    ctx.font = `${run.style} ${sizePx}px ${run.font}`;
+    for (const ch of run.text) {
+      const w = ctx.measureText(ch).width;
+      charItems.push({ ch, w, style: run.style, font: run.font, col: run.col, idx: charIdx++ });
+      totalW += w;
+    }
+  }
+  let curX = align === 'center' ? x - totalW / 2 : (align === 'right' ? x - totalW : x);
+  const clipTop = y - sizePx * 1.08;
+  const clipH = sizePx * 1.38;
+  ctx.beginPath();
+  ctx.rect(curX - 30, clipTop, totalW + 60, clipH);
+  ctx.clip();
+
+  for (const item of charItems) {
+    const p = expoOut(t0 + item.idx * 0.016, t0 + item.idx * 0.016 + 0.52, t);
+    if (p <= 0.004) { curX += item.w; continue; }
+    const dy = (1 - p) * (sizePx * 0.92);
+    ctx.globalAlpha = clamp(p * 1.15, 0, 1) * aOut;
+    ctx.font = `${item.style} ${sizePx}px ${item.font}`;
+    ctx.fillStyle = item.col;
+    ctx.textAlign = 'left';
+    ctx.fillText(item.ch, curX, y + dy);
+    curX += item.w;
+  }
+  ctx.restore();
+}
+
+function drawBodyLines(t, t0, t1, lines, x, y, lineH = 30, size = 21, align = 'left', col = 'rgba(208,214,224,0.88)') {
+  const aIn = expoOut(t0, t0 + 0.65, t);
+  const aOut = 1 - ss(t1 - 0.45, t1, t);
+  const a = aIn * aOut;
+  if (a <= 0.005) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.font = `400 ${size}px "Space Grotesk", sans-serif`;
+  ctx.fillStyle = col;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  lines.forEach((ln, i) => {
+    ctx.fillText(ln, x, y + i * lineH + (1 - aIn) * 8);
+  });
+  ctx.restore();
+}
+
+function drawSplitChrome(t, t0, t1, cfg) {
+  const aIn = expoOut(t0, t0 + 0.45, t);
+  const aOut = 1 - ss(t1 - 0.45, t1, t);
+  const a = aIn * aOut;
+  if (a <= 0.005) return;
+
+  // Razor-sharp 1px vertical Swiss divider down exact center x = 960
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.strokeStyle = 'rgba(245, 244, 239, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(960, 134); ctx.lineTo(960, 995);
+  ctx.stroke();
+
+  // Subtle horizontal header rule + bottom proof rule
+  ctx.strokeStyle = 'rgba(245, 244, 239, 0.10)';
+  ctx.beginPath();
+  ctx.moveTo(84, 134); ctx.lineTo(1836, 134);
+  ctx.moveTo(84, 916); ctx.lineTo(1836, 916);
+  ctx.stroke();
+  ctx.restore();
+
+  // Top center bottleneck banner
+  drawMono(t, t0 + 0.05, t1, cfg.banner, 960, 96, 'center', 'rgba(245,244,239,0.92)', 20);
+
+  // LEFT (BEFORE) column
+  drawMono(t, t0 + 0.10, t1, cfg.leftTag, 96, 170, 'left', 'rgba(255, 92, 82, 0.94)', 17);
+  drawMaskedHeadline(t, t0 + 0.18, t1, cfg.leftTitle, 96, 232, 'left', 54);
+  drawBodyLines(t, t0 + 0.48, t1, cfg.leftHow, 96, 272, 29, 21, 'left', 'rgba(196,204,216,0.86)');
+  drawMono(t, t0 + 0.72, t1, cfg.leftMetric, 96, 956, 'left', 'rgba(255, 108, 98, 0.94)', 20);
+
+  // RIGHT (AFTER) column
+  drawMono(t, t0 + 0.14, t1, cfg.rightTag, 1012, 170, 'left', cfg.rightAccent, 17);
+  drawMaskedHeadline(t, t0 + 0.24, t1, cfg.rightTitle, 1012, 232, 'left', 54);
+  drawBodyLines(t, t0 + 0.54, t1, cfg.rightHow, 1012, 272, 29, 21, 'left', 'rgba(222,232,244,0.92)');
+  drawMono(t, t0 + 0.78, t1, cfg.rightMetric, 1012, 956, 'left', cfg.rightAccent, 20);
+}
+
+// ===========================================================================
+// 4. FULL-SUITE HEAD-TO-HEAD BENCHMARK PLATE (ACT 06: 69.1 - 79.8s · ALL 6 SUITES)
+// ===========================================================================
+const BENCH_GROUPS = [
+  // LEFT COLUMN (rows 0, 1, 2)
+  {
+    col: 0, row: 0,
+    label: 'STABLE-WORLDMODEL · 4-TASK OFFICIAL (10-EP COS10 · n=900)',
+    bars: [
+      { name: 'Sphere FULL (384 ro · 10-ep)', val: 99.0,  col: '#2FD68B', txt: '99.0% Std · 92.6% All-9', bold: true },
+      { name: 'Sphere Fast (4–8 ro · 10-ep)', val: 97.75, col: '#D8ECFF', txt: '97.8% Std · 85.0% Long',  bold: true },
+      { name: 'INTACT GA (384 ro)',           val: 96.65, col: '#64748B', txt: '96.7% Std (1-ep ref)',    bold: false },
+      { name: 'Meta LeWM (10-ep · 9k ro)',    val: 85.75, col: '#475569', txt: '85.8% Std (2,250× ro)',   bold: false },
+    ],
+  },
+  {
+    col: 0, row: 1,
+    label: 'CLEANJEPA GRID9 · 6-LEVEL DIAGNOSTIC (L0–L5 · n=300)',
+    bars: [
+      { name: 'Sphere FULL (Anytime · 388 ro)', val: 89.0, col: '#2FD68B', txt: '89.0% (100% L0/1/5 · 70% L3)', bold: true },
+      { name: 'Sphere Fast (Ours · 4–8 ro)',    val: 78.0, col: '#D8ECFF', txt: '78.0% (100% L0/1/5 · 20ms)',   bold: true },
+      { name: 'DINO-WM (frozen DINOv2)',        val: 66.0, col: '#64748B', txt: '66.0% (−23 pts vs FULL)',      bold: false },
+      { name: 'INTACT (CEM) / LeWM',            val: 54.0, col: '#475569', txt: '54.0% / 49.3% (1,000 ro)',     bold: false },
+    ],
+  },
+  {
+    col: 0, row: 2,
+    label: 'LIBERO-10 · 3D LANGUAGE ROBOTICS (25M · 10.3m · 0 PRE)',
+    bars: [
+      { name: 'Sphere Fast (25M · 4 ro)',    val: 70.0, col: '#E8B044', txt: '70.0% (77.8% on 9 tasks)', bold: true },
+      { name: 'Sphere FULL (20-shot)',    val: 60.0, col: '#D8ECFF', txt: '60.0% (vs V0 56% · +45)',  bold: true },
+      { name: 'OpenVLA (7B · 970k pre)',     val: 53.7, col: '#64748B', txt: '53.7% (280× larger)',      bold: false },
+      { name: 'Octo-Base (93M pre)',         val: 51.1, col: '#475569', txt: '51.1%',                    bold: false },
+    ],
+  },
+  // RIGHT COLUMN (rows 0, 1, 2)
+  {
+    col: 1, row: 0,
+    label: 'OFFICIAL FAIR bAbI 1k · TOKEN SPHERE (3,000 TEST Qs)',
+    bars: [
+      { name: 'Sphere-JEPA (~68K)',          val: 98.6,  col: '#2FD68B', txt: '98.6% (100 / 97.9 / 97.9)', bold: true },
+      { name: 'Flat GRU (~150K)',            val: 30.93, col: '#64748B', txt: '30.9% (2.2× larger)',       bold: false },
+      { name: 'Flat Transformer (~163K)',    val: 25.37, col: '#475569', txt: '25.4% (2.4× larger)',       bold: false },
+      { name: 'Counterfactual Text Surg',    val: 100.0, col: '#E8B044', txt: '0.006 ms · 0 grad steps',   bold: true },
+    ],
+  },
+  {
+    col: 1, row: 1,
+    label: '4-MODALITY FUSION & LIBERO-10 40% CAM BLACKOUT',
+    bars: [
+      { name: 'Additive FR Fusion (Ours)',   val: 84.0, col: '#2FD68B', txt: '84.0% (4-mod macro)',     bold: true },
+      { name: 'Dark Blind-Tactile Surg',     val: 71.7, col: '#E8B044', txt: '71.7% (0.14 ms · 0 grad)', bold: true },
+      { name: 'Prob. Avg / Flat Concat',     val: 67.1, col: '#FF3B2F', txt: '67.1% / 65.1% (0% dark)', bold: false },
+      { name: 'LIBERO 40% Cam Blackout',     val: 36.0, col: '#D8ECFF', txt: '36% vs 14% (2.57×, p=.019)', bold: true },
+    ],
+  },
+  {
+    col: 1, row: 2,
+    label: 'ONLINE SURGERY (0-GRAD) · 3D BIDIR3D & BIMANUAL',
+    bars: [
+      { name: '3D MiniDoom Door Surgery',    val: 100.0, col: '#2FD68B', txt: '100% vs 0% (0.05 ms)', bold: true },
+      { name: '64² Distractor Door Surg',    val: 27.1,  col: '#D8ECFF', txt: '27.1% vs 0% (1.39 ms · 3-sd)', bold: true },
+      { name: 'bidir3d Antonym Gauge',       val: 51.6,  col: '#D8ECFF', txt: '51.6% (parity · 0% ctrl)',    bold: true },
+      { name: '14-DoF Bimanual (Ours)',      val: 10.0,  col: '#E8B044', txt: '10.0% vs 7.5% V0 (yank)',     bold: true },
+    ],
+  },
+];
+
+function drawBenchmarkPlate(t, t0, t1) {
+  const aOut = 1 - ss(t1 - 0.55, t1, t);
+  if (t < t0 || aOut <= 0.005) return;
+
+  // Soft dark obsidian scrim so the 3D sphere breathes gently behind crisp 2-col typography
+  ctx.save();
+  ctx.fillStyle = `rgba(5, 7, 11, ${0.68 * aOut})`;
+  ctx.fillRect(0, 0, 1920, 1080);
+  ctx.restore();
+
+  drawMono(t, t0, t1, '06 / BENCHMARK EVALUATION', 92, 86, 'left', 'rgba(216,236,255,0.92)', 18);
+  drawMaskedHeadline(t, t0 + 0.12, t1, [
+    { text: 'Results across ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+    { text: 'six benchmark suites.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], 92, 154, 'left', 66);
+
+  // Crisp top-right regime legend
+  const legA = expoOut(t0 + 0.25, t0 + 0.70, t) * aOut;
+  if (legA > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = legA;
+    ctx.font = '500 15px "IBM Plex Mono", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const items = [
+      { col: '#2FD68B', txt: 'SPHERE-JEPA (OURS)' },
+      { col: '#D8ECFF', txt: 'DUAL REGIME (FAST / FULL)' },
+      { col: '#E8B044', txt: 'SURGERY / 3D' },
+      { col: '#64748B', txt: 'BASELINES' },
+    ];
+    let lx = 1096;
+    items.forEach((it) => {
+      ctx.fillStyle = it.col;
+      ctx.fillRect(lx, 145, 11, 11);
+      ctx.fillStyle = 'rgba(222, 232, 244, 0.90)';
+      ctx.fillText(it.txt, lx + 17, 151);
+      lx += ctx.measureText(it.txt).width + 38;
+    });
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.globalAlpha = aOut;
+  const colXs = [92, 984];
+  const colW = 844;
+  const rowYs = [212, 488, 764];
+  const cardH = 250;
+  const nameW = 282;
+  const barXOff = 290;
+  const barMaxW = 280;
+
+  BENCH_GROUPS.forEach((g, gi) => {
+    const gStart = t0 + 0.28 + gi * 0.18;
+    const ga = expoOut(gStart, gStart + 0.42, t);
+    if (ga <= 0.005) return;
+
+    const cx = colXs[g.col];
+    const cy = rowYs[g.row];
+
+    ctx.save();
+    ctx.globalAlpha = ga * aOut;
+
+    // Subtle glass card plate
+    ctx.fillStyle = 'rgba(13, 17, 26, 0.78)';
+    ctx.strokeStyle = 'rgba(216, 236, 255, 0.13)';
+    ctx.lineWidth = 1;
+    ctx.fillRect(cx, cy, colW, cardH);
+    ctx.strokeRect(cx + 0.5, cy + 0.5, colW - 1, cardH - 1);
+
+    // Card header label + divider
+    ctx.font = '600 14px "IBM Plex Mono", monospace';
+    ctx.fillStyle = 'rgba(216, 236, 255, 0.90)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(g.label, cx + 20, cy + 28);
+
+    ctx.strokeStyle = 'rgba(245, 244, 239, 0.12)';
+    ctx.beginPath();
+    ctx.moveTo(cx + 20, cy + 48);
+    ctx.lineTo(cx + colW - 20, cy + 48);
+    ctx.stroke();
+
+    let by = cy + 78;
+    g.bars.forEach((b, bi) => {
+      const bp = expoOut(gStart + 0.08 + bi * 0.06, gStart + 0.78 + bi * 0.06, t);
+
+      // Method label (left)
+      ctx.font = b.bold ? '600 18px "Space Grotesk", sans-serif' : '400 17px "Space Grotesk", sans-serif';
+      ctx.fillStyle = b.bold ? '#F5F4EF' : 'rgba(176, 184, 196, 0.84)';
+      ctx.textAlign = 'left';
+      ctx.fillText(b.name, cx + 20, by);
+
+      // Bar track + animated fill (middle)
+      const bx = cx + barXOff;
+      ctx.fillStyle = 'rgba(245, 244, 239, 0.07)';
+      ctx.fillRect(bx, by - 7, barMaxW, 14);
+      const bw = Math.max(4, (b.val / 100.0) * barMaxW * bp);
+      ctx.fillStyle = b.col;
+      ctx.fillRect(bx, by - 7, bw, 14);
+
+      // Right-aligned value callout (guaranteed zero overflow even at 100%!)
+      ctx.font = b.bold ? '600 16px "IBM Plex Mono", monospace' : '400 15px "IBM Plex Mono", monospace';
+      ctx.fillStyle = b.bold ? b.col : 'rgba(195, 202, 214, 0.86)';
+      ctx.textAlign = 'right';
+      ctx.fillText(b.txt, cx + colW - 20, by);
+
+      by += 44;
+    });
+
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ===========================================================================
+// 4B. ACT 01: ONE EQUATION -> SIX EXACT MATHEMATICAL CONSEQUENCES (8 - 23s)
+// ===========================================================================
+const BUNDLE_CONSEQUENCES = [
+  {
+    num: '01', name: 'Curved Geodesics', col: '#2FD68B',
+    eq:  'uᵢ = 2√pᵢ ∈ S(2)   ⇒   V*(s; g)',
+    why: 'Euclidean flow equals Fisher-Rao natural flow; Bellman shortest paths curve cleanly around walls.',
+  },
+  {
+    num: '02', name: 'Clean Multi-Sensor Belief', col: '#D8ECFF',
+    eq:  'LP2   +   log r(o) = Σₘ log rₛ⁽ᵐ⁾',
+    why: 'Closed-form LP2 strips distractors; self-normalized ratios fuse senses with 0 blackout noise & 0 collapse.',
+  },
+  {
+    num: '03', name: 'Tangent-Fiber Action Arcs', col: '#2FD68B',
+    eq:  'z_wp  →  M=4 arcs  +  SO(D) Procrustes',
+    why: 'Bellman waypoints guide 4–8 multimodal fiber arcs in one pass, replacing 9,000 blind CEM rays.',
+  },
+  {
+    num: '04', name: 'Zero-Gradient Surgery', col: '#E8B044',
+    eq:  'u_cut ← proj_S(2)( u · (1 − 0.98 m) )',
+    why: 'Surprise zeroes blocked amplitudes on ‖u‖₂ = 2, flipping Bellman detours in <0.15 ms with 0 grad steps.',
+  },
+];
+
+function drawPrincipalBundlePlate(t, t0, t1) {
+  const aOut = 1 - ss(t1 - 0.55, t1, t);
+  if (t < t0 || aOut <= 0.005) return;
+
+  drawMono(t, t0, t1, '01  /  THE UNIFYING GEOMETRY  ·  PRINCIPAL FIBER BUNDLE', 96, 94, 'left', 'rgba(216,236,255,0.92)', 18);
+  drawMaskedHeadline(t, t0 + 0.10, t1, [
+    { text: 'M = S', style: '600', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
+    { text: 'ˢ⁻¹', style: '600', font: '"Space Grotesk", sans-serif', col: '#2FD68B' },
+    { text: '(2) × R', style: '600', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
+    { text: 'ᶠ', style: 'italic 600', font: '"EB Garamond", serif', col: '#D8ECFF' },
+    { text: '   —  ', style: '400', font: '"EB Garamond", serif', col: 'rgba(180,192,210,0.65)' },
+    { text: 'Four mechanisms, one bundle.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], 96, 168, 'left', 62);
+  drawBodyLines(t, t0 + 0.35, t1, [
+    'Discrete topology lives on the radius-2 Fisher-Rao sphere S(2); continuous kinematics live on the tangent fiber Rᶠ.',
+  ], 96, 212, 26, 20, 'left', 'rgba(198,208,224,0.88)');
+
+  ctx.save();
+  ctx.globalAlpha = aOut;
+  let y = 310;
+  BUNDLE_CONSEQUENCES.forEach((c, idx) => {
+    const c0 = t0 + 0.45 + idx * 0.22;
+    const p = expoOut(c0, c0 + 0.48, t);
+    if (p <= 0.005) return;
+    ctx.save();
+    ctx.globalAlpha = p * aOut;
+    const dy = (1 - p) * 12;
+
+    // Hairline architectural divider above each consequence
+    ctx.strokeStyle = 'rgba(245, 244, 239, 0.11)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(96, y - 24 + dy); ctx.lineTo(1168, y - 24 + dy); ctx.stroke();
+
+    // Accent bar on left
+    ctx.fillStyle = c.col;
+    ctx.fillRect(96, y - 12 + dy, 4, 78);
+
+    // Row 1: Number + Title + Exact Equation (inline, crisp contrast)
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 16px "IBM Plex Mono", monospace';
+    ctx.fillStyle = c.col;
+    ctx.fillText(c.num, 114, y + 4 + dy);
+
+    ctx.font = '600 24px "Space Grotesk", sans-serif';
+    ctx.fillStyle = '#F5F4EF';
+    ctx.fillText(c.name, 154, y + 4 + dy);
+
+    ctx.font = '500 18px "IBM Plex Mono", monospace';
+    ctx.fillStyle = c.col;
+    ctx.fillText(c.eq, 508, y + 4 + dy);
+
+    // Row 2: Exact mathematical WHY
+    ctx.font = '400 20px "Space Grotesk", sans-serif';
+    ctx.fillStyle = 'rgba(206, 216, 230, 0.90)';
+    ctx.fillText(c.why, 154, y + 46 + dy);
+
+    ctx.restore();
+    y += 156;
+  });
+  ctx.restore();
+
+  // Right-side 3D Bundle anatomical legend (below the 3D Principal Bundle!)
+  drawMono(t, t0 + 0.80, t1, 'BASE MANIFOLD:  Sˢ⁻¹(2)   (‖u‖₂ = 2,  u = 2√p)', 1525, 892, 'center', '#2FD68B', 16);
+  drawMono(t, t0 + 0.95, t1, 'TANGENT FIBER:  Rᶠ  +  ORTHOGONAL GAUGE R(b_t) ∈ SO(D)', 1525, 926, 'center', '#D8ECFF', 16);
+  drawMono(t, t0 + 1.10, t1, 'M=4 MULTIMODAL ACTION ARCS  +  BELLMAN GEODESIC γ(t)', 1525, 960, 'center', '#E8B044', 15);
+}
+
+// ===========================================================================
+// 5. MASTER 86-SECOND DETERMINISTIC TIMELINE: window.renderFrame(t)
+// ===========================================================================
+window.renderFrame = function(t) {
+  const inS0 = (1 - ss(7.4, 8.0, t));                                  // Act 00: Opening (0 - 8s)
+  const inB1 = ss(7.8, 8.4, t) * (1 - ss(22.4, 23.0, t));             // Act 01: Principal Bundle + 6 Consequences (8 - 23s)
+  const inS1 = ss(22.8, 23.4, t) * (1 - ss(33.9, 34.5, t));           // Act 02: Flat Chord vs Geodesic (23 - 34.5s)
+  const inS2 = ss(34.3, 34.9, t) * (1 - ss(45.4, 46.0, t));           // Act 03: Clutter/Dropout vs LP2 + Additive Bayes (34.5 - 46s)
+  const inS3 = ss(45.8, 46.4, t) * (1 - ss(56.9, 57.5, t));           // Act 04: 9,000 CEM vs Waypoint + M=4 + Procrustes (46 - 57.5s)
+  const inS4 = ss(57.3, 57.9, t) * (1 - ss(68.4, 69.0, t));           // Act 05: Frozen vs <0.15ms Surgery (57.5 - 69s)
+  const inS5 = ss(68.8, 69.4, t) * (1 - ss(79.4, 80.0, t));           // Act 06: Benchmarks (69 - 80s)
+  const inS6 = ss(79.8, 80.4, t);                                      // Act 07: Closing (80 - 86s)
+
+  // --- Camera: crisp telephoto cinema parallax ---
+  camera.fov = 34;
+  if (inS0 > 0.5) {
+    camera.position.set(Math.sin(t * 0.25) * 0.5, 0.55, lerp(11.6, 10.6, ss(0, 8, t)));
+    camera.lookAt(0, -0.1, 0);
+  } else if (inB1 > 0.5 || inS5 > 0.5) {
+    camera.position.set(0, 0.14, 11.2);
+    camera.lookAt(0, 0, 0);
+  } else if (inS6 > 0.5) {
+    camera.position.set(0, 0.15, lerp(11.0, 9.8, ss(80, 86, t)));
+    camera.lookAt(0, 0, 0);
+  } else {
+    camera.position.set(Math.sin(t * 0.28) * 0.12, 0.28 + Math.cos(t * 0.22) * 0.06, 11.4);
+    camera.lookAt(0, -0.22, 0);
+  }
+  camera.updateProjectionMatrix();
+  dustCloud.rotation.y = t * 0.015;
+
+  // --- ACT 00 / 06 / 07: Hero Sphere ---
+  heroGroup.visible = (inS0 > 0.01 || inS5 > 0.01 || inS6 > 0.01);
+  if (heroGroup.visible) {
+    const mProg = inS0 > 0.5 ? cubicInOut(1.5, 6.2, t) : 1.0;
+    updateHeroMorph(mProg, t, inS0 > 0.5 ? inS0 : 0.0);
+    heroSphere.group.visible = inS0 > 0.5 ? mProg > 0.35 : true;
+    heroSphere.group.rotation.y = -t * 0.18;
+    heroSphere.shaderMat.uniforms.u_time.value = t;
+    heroSphere.shaderMat.uniforms.u_surgery.value = 0.0;
+    const hAlpha = inS0 > 0.5 ? ss(0.35, 0.95, mProg) * inS0 : (inS5 > 0.5 ? inS5 : inS6);
+    heroSphere.shaderMat.uniforms.u_alpha.value = hAlpha;
+    heroSphere.shaderMat.uniforms.u_dim.value = inS0 > 0.5 ? 0.55 : (inS5 > 0.5 ? 0.82 : 0.36);
+    heroSphere.cageMat.opacity = (inS6 > 0.5 ? 0.11 : 0.18) * hAlpha;
+    if (inS5 > 0.5) {
+      heroGroup.position.set(3.25, -0.08, -0.2);
+      heroGroup.scale.setScalar(0.86);
+    } else if (inS0 > 0.5) {
+      heroGroup.position.set(0, -1.05, 0);
+      heroGroup.scale.setScalar(0.82);
+    } else {
+      heroGroup.position.set(0, 0.0, 0);
+      heroGroup.scale.setScalar(0.95);
+    }
+  }
+
+  // --- ACT 01 (8 - 23s): TRUE 3D PRINCIPAL FIBER BUNDLE M = S^{S-1}(2) x R^f ---
+  bundleGroup.visible = inB1 > 0.01;
+  if (inB1 > 0.01) {
+    bundleGroup.rotation.y = -0.20 + Math.sin((t - 8.0) * 0.24) * 0.28;
+    bundleGroup.rotation.x = 0.12 + Math.cos((t - 8.0) * 0.19) * 0.07;
+    bundleSphere.shaderMat.uniforms.u_time.value = t;
+    bundleSphere.shaderMat.uniforms.u_alpha.value = inB1;
+    bundleSphere.shaderMat.uniforms.u_dim.value = 0.86;
+    bundleSphere.cageMat.opacity = 0.16 * inB1;
+
+    // Glide tangent fiber plane R^f smoothly along base geodesic gamma(u) on S^{S-1}(2)
+    const uGlide = 0.14 + 0.72 * (0.5 - 0.5 * Math.cos(((t - 8.2) / 14.0) * Math.PI * 2.0));
+    const pt = bundleGeoCurve.getPoint(uGlide);
+    const nrm = pt.clone().normalize();
+    fiberPivot.position.copy(pt);
+    // Align local +Z strictly along outward surface normal -> XY plane is exact tangent space T_b S!
+    fiberPivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nrm);
+    // Rigid orthogonal SO(D) gauge rotation R(b_t) inside the tangent plane (preserves 90 deg angles!)
+    gaugeFrame.rotation.z = (t - 8.0) * 0.42;
+  }
+
+  // --- ACT 02 (23 - 34.5s): SPLIT FLAT WALL (LEFT) vs RADIUS-2 SPHERE (RIGHT) ---
+  s1Left.visible = inS1 > 0.01;
+  s1Right.visible = inS1 > 0.01;
+  if (inS1 > 0.01) {
+    const beamP = expoOut(23.6, 25.5, t);
+    s1RedTubes.forEach(rt => rt.geo.setDrawRange(0, Math.floor(rt.totalIdx * beamP)));
+    for (let i = 0; i < S1_SPARK_N; i++) {
+      const ph = (t * 1.6 + rng(i * 19)) % 1.0;
+      const a = rng(i * 7) * Math.PI * 2;
+      const spd = 0.35 + rng(i * 13) * 1.15;
+      s1SparkPos[i * 3]     = -0.06 - Math.abs(Math.cos(a)) * ph * spd;
+      s1SparkPos[i * 3 + 1] = -0.18 + Math.sin(a) * ph * spd - ph * ph * 0.7;
+      s1SparkPos[i * 3 + 2] = 0.05 + (rng(i * 29) - 0.5) * ph * 1.1;
+    }
+    s1SparkGeo.attributes.position.needsUpdate = true;
+    s1SparkMat.opacity = 0.92 * inS1 * ss(23.9, 24.7, t);
+
+    s1Sphere.group.rotation.y = -t * 0.22;
+    s1Sphere.shaderMat.uniforms.u_time.value = t;
+    s1Sphere.shaderMat.uniforms.u_alpha.value = inS1;
+    const geoP = expoOut(24.0, 26.2, t);
+    s1GeoArc.geo.setDrawRange(0, Math.floor(s1GeoArc.totalIdx * geoP));
+    s1GeoArcSub.geo.setDrawRange(0, Math.floor(s1GeoArcSub.totalIdx * geoP));
+    const uPulse = Math.max(0, (t - 24.3) * 0.34) % 1.0;
+    const pLat = Math.sin(uPulse * Math.PI) * 0.74;
+    const pLon = lerp(-0.92, 0.92, uPulse);
+    const pR = 1.36 + 0.05 + Math.sin(uPulse * Math.PI) * 0.15;
+    s1Pulse.position.set(Math.cos(pLat) * Math.sin(pLon) * pR, Math.sin(pLat) * pR, Math.cos(pLat) * Math.cos(pLon) * pR);
+    s1Pulse.visible = geoP > 0.8;
+  }
+
+  // --- ACT 03 (34.5 - 46s): SPLIT CLUTTER/DROPOUT (LEFT) vs CAUSAL LP2 + ADDITIVE BAYES (RIGHT) ---
+  s2Left.visible = inS2 > 0.01;
+  s2Right.visible = inS2 > 0.01;
+  if (inS2 > 0.01) {
+    const strobe = 0.5 + 0.5 * Math.sin(t * 20.0);
+    s2DistractorOrb.position.set(Math.cos(t * 2.8) * 1.25, Math.sin(t * 3.4) * 0.72, Math.sin(t * 2.8) * 0.85);
+    s2DistractorOrb.scale.setScalar(0.85 + 0.35 * strobe);
+    s2BadCore.rotation.set(t * 1.4, t * 2.1, Math.sin(t * 9) * 0.3);
+    s2BadCore.position.set(Math.sin(t * 17) * 0.09, Math.cos(t * 19) * 0.09, 0);
+    for (let i = 0; i < S2L_N; i++) {
+      const ang = t * (0.9 + rng(i * 5) * 1.6) + rng(i * 11) * 6.28;
+      const rad = 0.55 + rng(i * 17) * 1.15 + Math.sin(t * 5 + i) * 0.18;
+      s2LPos[i * 3]     = Math.cos(ang) * rad;
+      s2LPos[i * 3 + 1] = Math.sin(ang * 1.3 + i) * rad * 0.75;
+      s2LPos[i * 3 + 2] = Math.sin(ang) * rad * 0.7;
+    }
+    s2LGeo.attributes.position.needsUpdate = true;
+
+    s2Prism.rotation.y = Math.sin(t * 0.7) * 0.22;
+    s2CleanSphere.group.rotation.y = -t * 0.28;
+    s2CleanSphere.shaderMat.uniforms.u_time.value = t;
+    s2CleanSphere.shaderMat.uniforms.u_alpha.value = inS2;
+    for (let i = 0; i < S2R_N; i++) {
+      const m = s2RMeta[i];
+      const p = (m.phase + t * 0.38) % 1.0;
+      if (m.isNoise) {
+        const hit = clamp(p * 1.9, 0, 1);
+        const after = Math.max(0, p - 0.52) * 2.2;
+        s2RPos[i * 3]     = lerp(-1.85, -0.24, hit) - after * 0.35;
+        s2RPos[i * 3 + 1] = m.y0 + m.dy * after;
+        s2RPos[i * 3 + 2] = m.z0 + m.dz * after;
+      } else {
+        s2RPos[i * 3]     = lerp(-1.85, 1.05, p);
+        s2RPos[i * 3 + 1] = lerp(m.y0, m.y0 * 0.14, ss(0.45, 1.0, p));
+        s2RPos[i * 3 + 2] = lerp(m.z0, m.z0 * 0.14, ss(0.45, 1.0, p));
+      }
+    }
+    s2RGeo.attributes.position.needsUpdate = true;
+  }
+
+  // --- ACT 04 (46 - 57.5s): SPLIT 9,000 CEM CLOUD (LEFT) vs WAYPOINT + M=4 ARCS (RIGHT) ---
+  s3Left.visible = inS3 > 0.01;
+  s3Right.visible = inS3 > 0.01;
+  if (inS3 > 0.01) {
+    s3Left.rotation.y = 0.22 + Math.sin(t * 0.45) * 0.14;
+    s3Sphere.group.rotation.y = -t * 0.22;
+    s3Sphere.shaderMat.uniforms.u_time.value = t;
+    s3Sphere.shaderMat.uniforms.u_alpha.value = inS3;
+    const drawP = expoOut(46.6, 48.9, t);
+    const lockP = ss(48.7, 50.3, t);
+    s3M4Tubes.forEach(mt => {
+      mt.geo.setDrawRange(0, Math.floor(mt.totalIdx * drawP));
+      mt.mat.opacity = inS3 * (mt.win ? 1.0 : (0.76 - 0.44 * lockP));
+    });
+    s3WpTorus.rotation.z = t * 2.6;
+    s3WpTorus.rotation.x = Math.sin(t * 1.4) * 0.35;
+    s3WpTorus.scale.setScalar(1.0 + 0.18 * Math.sin(t * 6.0));
+  }
+
+  // --- ACT 05 (57.5 - 69s): SPLIT BLAST DOOR SLAM (LEFT) vs <0.15ms SURGERY (RIGHT) ---
+  s4Left.visible = inS4 > 0.01;
+  s4Right.visible = inS4 > 0.01;
+  if (inS4 > 0.01) {
+    const slam = expoOut(58.7, 59.08, t);
+    s4Door.position.y = lerp(2.25, 0.0, slam);
+    for (let i = 0; i < S4_SPK_N; i++) {
+      const ph = (t * 1.9 + rng(i * 17)) % 1.0;
+      const a = rng(i * 9) * Math.PI * 2;
+      const spd = 0.28 + rng(i * 13) * 0.9;
+      s4SpkPos[i * 3]     = Math.cos(a) * ph * spd;
+      s4SpkPos[i * 3 + 1] = -0.15 + Math.sin(a) * ph * spd - ph * ph * 0.6;
+      s4SpkPos[i * 3 + 2] = 0.16 + ph * 0.7;
+    }
+    s4SpkGeo.attributes.position.needsUpdate = true;
+    s4SpkMat.opacity = 0.92 * inS4 * ss(58.95, 59.25, t);
+
+    // Right: Closed-form Fisher-Rao surgery detonation at t = 59.7s!
+    const surg = cubicInOut(59.7, 61.9, t);
+    s4Sphere.group.rotation.y = -t * 0.18;
+    s4Sphere.shaderMat.uniforms.u_time.value = t;
+    s4Sphere.shaderMat.uniforms.u_surgery.value = surg;
+    s4Sphere.shaderMat.uniforms.u_alpha.value = inS4;
+    s4Sphere.cageMat.color.setHex(surg > 0.35 ? 0xe8b044 : 0xcbd5e1);
+
+    const nAlive = 1 - ss(59.7, 60.05, t);
+    s4NorthArc.mesh.visible = nAlive > 0.01;
+    s4NorthArc.mat.opacity = 0.95 * nAlive * inS4;
+    s4NorthArc.mat.color.setHex(t > 58.8 ? 0xff3b2f : 0xd8ecff);
+
+    const sGlow = 0.18 + 0.82 * ss(59.85, 61.3, t);
+    s4SouthArc.mat.opacity = sGlow * inS4;
+    s4SouthArc.geo.setDrawRange(0, Math.floor(s4SouthArc.totalIdx * lerp(0.35, 1.0, ss(59.8, 61.3, t))));
+
+    const dtS = t - 59.7;
+    s4Shards.visible = dtS > 0.0 && dtS < 4.5;
+    if (s4Shards.visible) {
+      const u = clamp(dtS / 3.4, 0, 1);
+      const ease = 1 - Math.pow(1 - u, 3);
+      for (let i = 0; i < SHARD_N; i++) {
+        const v = shardVel[i];
+        dummy.position.set(v.x * ease * 1.15, 1.02 + v.y * ease * 1.1, 1.0 + v.z * ease * 1.1);
+        dummy.rotation.set(t * 3.5 + i, t * 2.8 + i * 0.7, t * 4.2);
+        dummy.scale.setScalar(Math.max(0.01, (1 - u) * 1.15));
+        dummy.updateMatrix();
+        s4Shards.setMatrixAt(i, dummy.matrix);
+      }
+      s4Shards.instanceMatrix.needsUpdate = true;
+    }
+    if (dtS > 0.0 && dtS < 2.6) {
+      const u = clamp(dtS / 2.2, 0, 1);
+      s4ShockTorus.scale.setScalar(1.0 + u * 6.5);
+      s4ShockMat.opacity = (1 - u) * 0.90;
+    } else {
+      s4ShockMat.opacity = 0.0;
+    }
+  }
+
+  // Render real Three.js + UnrealBloomPass!
+  if (!window.__skipWebGL) composer.render();
+
+  // =========================================================================
+  // 6. CRISP 1920x1080 SCIENTIFICALLY EXACT EDITORIAL HUD
+  // =========================================================================
+  ctx.clearRect(0, 0, 1920, 1080);
+
+  if (t > 0.5 && t < 85.4) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(245, 244, 239, 0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(72, 48); ctx.lineTo(1848, 48);
+    ctx.moveTo(72, 1032); ctx.lineTo(1848, 1032);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(245, 244, 239, 0.58)';
+    ctx.fillRect(72, 1031, 1776 * clamp(t / 86.0, 0, 1), 2);
+    ctx.restore();
+  }
+
+  // ACT 00 (0.3 - 7.8s): Opening
+  drawMono(t, 0.3, 7.8, '00  /  CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 228, 'center', 'rgba(216,236,255,0.88)', 19);
+  drawMaskedHeadline(t, 0.45, 7.8, [
+    { text: 'World models predict in ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+    { text: 'latent space.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], 960, 344, 'center', 118);
+  drawBodyLines(t, 1.05, 7.8, [
+    'Joint-Embedding Predictive Architectures (JEPAs) imagine future states without generating pixels.',
+    'Treating latent space as a flat vector hits four walls. One curved bundle resolves all four.',
+  ], 960, 442, 40, 27, 'center', 'rgba(210, 218, 228, 0.90)');
+
+  // ACT 01 (8.1 - 22.8s · 12s calm settle!): ONE EQUATION -> SIX EXACT CONSEQUENCES
+  drawPrincipalBundlePlate(t, 8.1, 22.8);
+
+  // ACT 02 (23.1 - 34.3s): BEFORE vs AFTER — FLAT CHORD vs FISHER-RAO GEODESIC
+  drawSplitChrome(t, 23.1, 34.3, {
+    banner: '02  /  PILLAR 1 OF 4  ·  CURVED GEODESICS ON S(2)',
+    leftTag: 'BEFORE  ·  FLAT EUCLIDEAN JEPA',
+    leftTitle: [
+      { text: 'Straight chords ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'hit the wall.', style: 'italic 400', font: '"EB Garamond", serif', col: '#FF453A' },
+    ],
+    leftHow: [
+      'Flat L2 distance ‖ẑ − z_g‖₂ cuts straight through impassable walls,',
+      'trapping direct and shooting planners in deceptive local minima.',
+    ],
+    leftMetric: 'TWO-ROOM CROSS-ROOM (GA MSE): 95.0% (e5: 52%)  ·  LOCAL MINIMA',
+    rightTag: 'AFTER  ·  RADIUS-2 FISHER-RAO SPHERE S(2)',
+    rightAccent: '#2FD68B',
+    rightTitle: [
+      { text: 'Curved geodesics ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'route around it.', style: 'italic 400', font: '"EB Garamond", serif', col: '#2FD68B' },
+    ],
+    rightHow: [
+      'On u = 2√p ∈ S(2), Euclidean flow equals Fisher-Rao natural',
+      'gradient flow and Bellman values V*(s; g) curve cleanly through doorways.',
+    ],
+    rightMetric: 'TWO-ROOM CROSS-ROOM: 99.0% (+4 PTS · e5: +19)  ·  STD & LH: 100.0%',
+  });
+
+  // ACT 03 (34.6 - 45.8s): BEFORE vs AFTER — CLUTTER & DROPOUT vs LP2 + ADDITIVE BAYES
+  drawSplitChrome(t, 34.6, 45.8, {
+    banner: '03  /  PILLAR 2 OF 4  ·  CLEAN MULTI-SENSOR BELIEF (LP2 + Σ log r⁽ᵐ⁾)',
+    leftTag: 'BEFORE  ·  FLAT ENCODER & VECTOR CONCAT',
+    leftTitle: [
+      { text: 'Clutter & silence ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'corrupt latents.', style: 'italic 400', font: '"EB Garamond", serif', col: '#FF45A8' },
+    ],
+    leftHow: [
+      'Unfiltered latents encode drifting lights (R²=0.998) & moving orbs;',
+      'flat multimodal concat collapses to 61.7% when sensors go silent.',
+    ],
+    leftMetric: 'LIGHT R² = 0.998 · ORB R² = 0.497  |  SILENT CONCAT: 61.7%',
+    rightTag: 'AFTER  ·  LP2 SUBSPACE + Σ log r⁽ᵐ⁾',
+    rightAccent: '#D8ECFF',
+    rightTitle: [
+      { text: 'Zero-noise fusion ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'across senses.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+    ],
+    rightHow: [
+      'LP2 strips distractors to noise floor; self-normalized Σ log r⁽ᵐ⁾',
+      'emits 0 noise for occluded sensors & suppresses text stopwords.',
+    ],
+    rightMetric: 'LIGHT R² = 0.019 · POS R² = 0.976  |  4-MOD: 84.0% · bAbI: 98.6%',
+  });
+
+  // ACT 04 (46.1 - 57.3s): BEFORE vs AFTER — 9,000 CEM RAYS vs WAYPOINT + M=4 + PROCRUSTES
+  drawSplitChrome(t, 46.1, 57.3, {
+    banner: '04  /  PILLAR 3 OF 4  ·  TANGENT-FIBER ACTION ARCS (M=4 + SO(D) PROCRUSTES)',
+    leftTag: 'BEFORE  ·  FLAT CEM & UNIMODAL ACTOR',
+    leftTitle: [
+      { text: '9,000 blind rays ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'per action.', style: 'italic 400', font: '"EB Garamond", serif', col: '#FF453A' },
+    ],
+    leftHow: [
+      'Flat CEM shoots 9,000 random trajectories/step; unimodal actors',
+      'average opposite branches and wide CEM exploits contact drift.',
+    ],
+    leftMetric: 'META LeWM: 9,000 ROLLOUTS / STEP  ·  85.8% 4-TASK STD',
+    rightTag: 'AFTER  ·  WAYPOINT + M=4 + SO(D) PROCRUSTES',
+    rightAccent: '#2FD68B',
+    rightTitle: [
+      { text: '4–8 fiber arcs ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'to a waypoint.', style: 'italic 400', font: '"EB Garamond", serif', col: '#2FD68B' },
+    ],
+    rightHow: [
+      'Bellman waypoints guide M=4 fiber arcs in one pass, de-drifted by',
+      'rank-16 SO(D) Procrustes (8.08× less MSE) & geo_trust gating.',
+    ],
+    rightMetric: 'OURS: 4–8 ROLLOUTS (2,250× FEWER)  ·  97.8% FAST / 99.0% FULL',
+  });
+
+  // ACT 05 (57.6 - 68.8s): BEFORE vs AFTER — FROZEN WEIGHTS vs <0.15ms ZERO-GRADIENT SURGERY
+  drawSplitChrome(t, 57.6, 68.8, {
+    banner: '05  /  PILLAR 4 OF 4  ·  ZERO-GRADIENT FISHER-RAO EDGE SURGERY (<0.15 MS)',
+    leftTag: 'BEFORE  ·  FROZEN NEURAL WORLD MODEL',
+    leftTitle: [
+      { text: 'Bricked doorway ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'traps the policy.', style: 'italic 400', font: '"EB Garamond", serif', col: '#FF453A' },
+    ],
+    leftHow: [
+      'When a hallway closes at test time, static weights keep driving',
+      'into the blocked door across every baseline until gradient retraining.',
+    ],
+    leftMetric: 'BRICKED DOORWAY: 0.0% (0/96 ACROSS 3 SEEDS)  ·  TRAPPED',
+    rightTag: 'AFTER  ·  CLOSED-FORM SURGERY ON S(2)',
+    rightAccent: '#E8B044',
+    rightTitle: [
+      { text: 'Sever one edge ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
+      { text: 'in <0.15 ms.', style: 'italic 400', font: '"EB Garamond", serif', col: '#E8B044' },
+    ],
+    rightHow: [
+      'Surprise zeroes refuted amplitudes u_cut ← proj_S(2)(u(1−0.98m)),',
+      'flipping Bellman detours live in pixels, darkness, and text (0 grads).',
+    ],
+    rightMetric: 'EDIT: 0.006–0.14 ms · DARK TACTILE: 71.7% · PIXELS p=3.0e-8',
+  });
+
+  // ACT 06 (69.1 - 79.8s · 9s settle!): HEAD-TO-HEAD BENCHMARKS
+  drawBenchmarkPlate(t, 69.1, 79.8);
+
+  // ACT 07 (80.1 - 85.8s): MONUMENTAL CLOSING LOCKUP
+  drawMono(t, 80.1, 85.8, 'CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 175, 'center', 'rgba(216,236,255,0.90)', 19);
+  drawMaskedHeadline(t, 80.25, 85.8, [
+    { text: 'SPHERE-JEPA', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
+  ], 960, 502, 'center', 132);
+  drawMaskedHeadline(t, 80.65, 85.8, [
+    { text: 'Latent space is ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.88)' },
+    { text: 'not flat.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], 960, 614, 'center', 74);
+  drawMono(t, 80.95, 85.8, 'M = Sˢ⁻¹(2) × Rᶠ  —  Riemannian planning and online surgery for Action-JEPAs', 960, 912, 'center', '#2FD68B', 19);
+  drawMono(t, 81.2, 85.8, 'github.com/William-muskus/sphere-jepa', 960, 962, 'center', 'rgba(182,190,202,0.85)', 18);
+
+  // Smooth cinema shutter dips across all 7 act boundaries
+  const seamDip = Math.max(
+    Math.exp(-Math.pow((t - 7.95) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 22.95) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 34.45) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 45.95) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 57.45) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 68.95) * 4.5, 2)),
+    Math.exp(-Math.pow((t - 79.95) * 4.5, 2))
+  );
+  const fadeBlk = Math.max(1 - ss(0.0, 0.55, t), ss(85.1, 86.0, t), seamDip);
+  if (fadeBlk > 0.002) {
+    ctx.save();
+    ctx.fillStyle = `rgba(4,4,6,${fadeBlk})`;
+    ctx.fillRect(0, 0, 1920, 1080);
+    ctx.restore();
+  }
+};
+
+window.__threeReady = true;
+window.renderFrame(0.0);
+</script>
+</body>
+</html>
