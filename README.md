@@ -3,7 +3,7 @@
 **Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery**
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(24%20pp)-1B365D?style=for-the-badge)](paper/main.pdf)
-[![Zenodo DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25522653-2D6A4F?style=for-the-badge)](https://doi.org/10.5281/zenodo.25522653)
+[![Zenodo DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25522652-2D6A4F?style=for-the-badge)](https://doi.org/10.5281/zenodo.25522652)
 [![Project Page](https://img.shields.io/badge/Project%20Page-Live%20Rollouts%20%26%2094s%20Film-0E7C7B?style=for-the-badge)](https://william-muskus.github.io/sphere-wm/)
 [![Live 3D MiniDoom Demo](https://img.shields.io/badge/Play%20Live%203D%20Demo-60%20FPS%20in%20Browser-C0392B?style=for-the-badge)](https://william-muskus.github.io/sphere-wm/doom-jepa/)
 
@@ -115,7 +115,7 @@ pytest -v tests/
   author    = {William Muskus},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25522653},
-  url       = {https://doi.org/10.5281/zenodo.25522653}
+  doi       = {10.5281/zenodo.25522652},
+  url       = {https://doi.org/10.5281/zenodo.25522652}
 }
 ```
