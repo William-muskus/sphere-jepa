@@ -1,4 +1,4 @@
-\begin{thebibliography}{29}
+\begin{thebibliography}{30}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
@@ -116,6 +116,15 @@ Lucas Maes, Quentin Le~Lidec, Damien Scieur, Yann LeCun, and Randall
 \newblock {LeWorldModel}: Stable end-to-end joint-embedding predictive
   architecture from pixels.
 \newblock \emph{arXiv preprint arXiv:2603.19312}, 2026.
+
+\bibitem[Nicollier et~al.(2026)Nicollier, Dunitz, Pic, Mus{\'e},
+  Meinhardt-Llopis, and Facciolo]{nicollier2026spherejepa}
+L{\'e}o Nicollier, Max Dunitz, Marc Pic, Pablo Mus{\'e}, Enric
+  Meinhardt-Llopis, and Gabriele Facciolo.
+\newblock {SPHERE-JEPA}: Spherical prediction with homogeneous embeddings.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2026.
+\newblock arXiv:2605.26900.
 
 \bibitem[{Octo Model Team} et~al.(2024){Octo Model Team}, Ghosh, Walke,
   Pertsch, Black, Mees, Dasari, Hejna, Kreiman, Xu, Luo, Tan, Chen, Sanketi,

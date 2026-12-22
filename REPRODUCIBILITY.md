@@ -1,4 +1,4 @@
-# Reproducibility Guide — `Sphere-JEPA`
+# Reproducibility Guide — `Sphere-WM`
 
 This guide maps **every table, figure, theorem invariant, and interactive companion** in [`paper/main.pdf`](paper/main.pdf) to its exact reproduction command, 1-click Colab notebook, pinned upstream dependency, hardware budget, and committed raw JSON artifact.
 
@@ -7,8 +7,8 @@ This guide maps **every table, figure, theorem invariant, and interactive compan
 ## 1. Environment Setup & Unit/Invariant Tests
 
 ```bash
-git clone https://github.com/William-muskus/sphere-jepa.git
-cd sphere-jepa
+git clone https://github.com/William-muskus/sphere-wm.git
+cd sphere-wm
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 

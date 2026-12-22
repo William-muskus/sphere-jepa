@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sphere-JEPA — Latent Space Is Not Flat</title>
+  <title>Sphere-WM — Latent Space Is Not Flat</title>
   <meta name="description" content="Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2305070c'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%233fcf9a' stroke-width='2'/%3E%3Cellipse cx='16' cy='16' rx='11' ry='4.5' fill='none' stroke='%233fcf9a' stroke-width='1.2' opacity='.65'/%3E%3Ccircle cx='21' cy='11' r='2.5' fill='%23e0922f'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -807,7 +807,7 @@
 <body>
   <nav id="top-nav">
     <div class="nav-inner">
-      <a class="nav-brand" href="#">SPHERE-JEPA</a>
+      <a class="nav-brand" href="#">SPHERE-WM</a>
       <span class="nav-sep">/</span>
       <span class="nav-cat">MACHINE LEARNING</span>
       <div class="nav-links">
@@ -836,14 +836,14 @@
           <div class="accent-rule"></div>
           <p class="abstract-lead">
             Flat Euclidean latent vectors force discrete topology, multimodal contact branches, sensory likelihoods, continuous kinematics, and language operators to collide inside a single inner product.
-            <strong>Sphere-JEPA</strong> lifts world state onto a curved Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span> under the Fisher-Rao square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span>: natural-gradient flow becomes Euclidean flow, collapse yields zero reward, multimodal fusion adds log-density ratios, global planning becomes exact Bellman geodesics, and online obstacle surgery takes microseconds with zero gradient steps.
+            <strong>Sphere-WM</strong> lifts world state onto a curved Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span> under the Fisher-Rao square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span>: natural-gradient flow becomes Euclidean flow, collapse yields zero reward, multimodal fusion adds log-density ratios, global planning becomes exact Bellman geodesics, and online obstacle surgery takes microseconds with zero gradient steps.
           </p>
           <div class="action-row">
-            <a class="act-link primary" href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
+            <a class="act-link primary" href="https://github.com/William-muskus/sphere-wm/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
             <a class="act-link amber" href="./doom-jepa/">▶ Play Live 3D MiniDoom →</a>
             <a class="act-link" href="#method">Method ↓</a>
             <a class="act-link" href="#results">Benchmarks ↓</a>
-            <a class="act-link" href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub Code ↗</a>
+            <a class="act-link" href="https://github.com/William-muskus/sphere-wm" target="_blank" rel="noopener">GitHub Code ↗</a>
           </div>
         </div>
 
@@ -853,7 +853,7 @@
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch dim"></span>Other Baselines</span>
               <span class="leg-item"><span class="leg-swatch base"></span>Best Baseline</span>
-              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-WM</span>
             </div>
           </div>
           <svg id="svg-hero" viewBox="0 0 540 318" role="img"></svg>
@@ -871,9 +871,9 @@
     <section id="film">
       <div class="wrap">
         <div class="sec-head"><span class="num">01</span><span>VISUAL EXPLAINER · 1080P THREE.JS</span></div>
-        <h2>Flat Euclidean JEPA vs. Curved Sphere-JEPA</h2>
+        <h2>Flat Euclidean JEPA vs. Curved Sphere-WM</h2>
         <p class="lead">
-          A 94-second visual walkthrough contrasting flat-latent JEPAs against Sphere-JEPA across the Principal Bundle equations, non-Euclidean walls, exogenous distractors, live &lt;0.15 ms Fisher-Rao edge surgery, full-suite benchmarks, and real closed-loop 2D &amp; 3D MuJoCo rollouts.
+          A 94-second visual walkthrough contrasting flat-latent JEPAs against Sphere-WM across the Principal Bundle equations, non-Euclidean walls, exogenous distractors, live &lt;0.15 ms Fisher-Rao edge surgery, full-suite benchmarks, and real closed-loop 2D &amp; 3D MuJoCo rollouts.
         </p>
         <div class="media-frame">
           <video controls playsinline preload="metadata" poster="./doom-jepa/film_poster.jpg">
@@ -891,7 +891,7 @@
     <section id="method">
       <div class="wrap">
         <div class="sec-head"><span class="num">02</span><span>METHOD &amp; GEOMETRY</span></div>
-        <h2>Why flat JEPAs fail — and how Sphere-JEPA works</h2>
+        <h2>Why flat JEPAs fail — and how Sphere-WM works</h2>
         <p class="lead">
           Joint-Embedding Predictive Architectures (JEPAs) skip pixel decoding by predicting future latent embeddings conditioned on actions. That works well for one-step prediction, yet closed-loop planning exposes four failure modes that all trace back to putting every aspect of world state into a single flat vector <span class="eq-inline">z ∈ ℝᵈ</span>.
         </p>
@@ -929,14 +929,14 @@
 
         <h3>The single geometric fix: a Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span></h3>
         <p class="prose">
-          Instead of forcing discrete topology and continuous kinematics into the same flat Euclidean inner product, <strong>Sphere-JEPA</strong> splits latent state into two coupled spaces. Discrete beliefs over topological locations, task phases, or relational entities live on a <strong>radius-2 Fisher-Rao sphere</strong> via the square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span> (<span class="eq-inline">‖u‖₂ = 2</span>), while continuous local geometry and control live on an attached <strong>tangent fiber</strong> <span class="eq-inline">ℝᶠ</span>.
+          Instead of forcing discrete topology and continuous kinematics into the same flat Euclidean inner product, <strong>Sphere-WM</strong> splits latent state into two coupled spaces. Discrete beliefs over topological locations, task phases, or relational entities live on a <strong>radius-2 Fisher-Rao sphere</strong> via the square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span> (<span class="eq-inline">‖u‖₂ = 2</span>), while continuous local geometry and control live on an attached <strong>tangent fiber</strong> <span class="eq-inline">ℝᶠ</span>.
         </p>
 
         <div class="media-frame paper-fig">
-          <img src="./figures/fig1_architecture.png" alt="Sphere-JEPA Architecture: System 1 Calibrated Causal JEPA, System 2 Principal Bundle S(2) x R^f, and Unified Self-Gated Verification" />
+          <img src="./figures/fig1_architecture.png" alt="Sphere-WM Architecture: System 1 Calibrated Causal JEPA, System 2 Principal Bundle S(2) x R^f, and Unified Self-Gated Verification" />
           <div class="media-bar">
             <span>Figure 1 from the manuscript · System 1 (19.3M–25M) + System 2 Principal Bundle (zero backbone drift) + Unsupervised Self-Gating</span>
-            <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">FULL EQUATIONS IN PDF ↗</a>
+            <a href="https://github.com/William-muskus/sphere-wm/blob/main/paper/main.pdf" target="_blank" rel="noopener">FULL EQUATIONS IN PDF ↗</a>
           </div>
         </div>
 
@@ -957,7 +957,7 @@
             <ul>
               <li><strong>Closed-Form LP2 Causal Subspace:</strong> A 0.05 s ridge-whitened projection strips residual exogenous distractors (drifting lighting, moving orbs) before building the sphere map — cutting light leakage <span class="eq-inline">R² = 0.959 → 0.019</span>.</li>
               <li><strong>Radius-2 Sphere HMM &amp; Bellman Geodesics:</strong> Transitions <span class="eq-inline">T(a)</span> are parameterized directly on <span class="eq-inline">‖u‖₂ = 2</span> and solved via exact value iteration <span class="eq-inline">V*(s)</span>, proposing valid around-the-wall subgoals (<span class="eq-inline">z_wp</span>) or LIBERO task phases.</li>
-              <li><strong>Zero-Gradient Online Edge Surgery:</strong> When prediction surprise spikes at a newly blocked doorway or broken text relation, Sphere-JEPA zeroes the blocked transition amplitude on the sphere, re-normalizes to radius 2, and re-solves Bellman VI in <strong>0.006–1.39 ms with zero gradient steps</strong>.</li>
+              <li><strong>Zero-Gradient Online Edge Surgery:</strong> When prediction surprise spikes at a newly blocked doorway or broken text relation, Sphere-WM zeroes the blocked transition amplitude on the sphere, re-normalizes to radius 2, and re-solves Bellman VI in <strong>0.006–1.39 ms with zero gradient steps</strong>.</li>
               <li><strong>Unsupervised Self-Gating:</strong> Every System-2 module self-gates from held-out temporal correlation (<span class="eq-inline">geo_trust</span>) — turning waypoints ON in navigable worlds and switching to tight contact trust-region verification on sharp contact, with <strong>zero per-task tuning</strong>.</li>
             </ul>
           </div>
@@ -1066,8 +1066,8 @@
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch dim"></span>Meta LeWM (10-ep, 9k ro)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>INTACT-JEPA (1-ep, 384 ro)</span>
-              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast (4–8 ro)</span>
-              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL (384 ro)</span>
+              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-WM Fast (4–8 ro)</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-WM FULL (384 ro)</span>
             </div>
           </div>
           <svg id="svg-swm" viewBox="0 0 980 278" role="img"></svg>
@@ -1246,13 +1246,13 @@
               <span class="leg-item"><span class="leg-swatch dim"></span>LeWM (49.3%)</span>
               <span class="leg-item"><span class="leg-swatch" style="background:var(--hair-strong);opacity:0.70"></span>INTACT CEM (54.0%)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>DINO-WM DINOv2 (66.0%)</span>
-              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast 4–8 ro (78.0%)</span>
-              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL 388 ro (89.0%)</span>
+              <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-WM Fast 4–8 ro (78.0%)</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-WM FULL 388 ro (89.0%)</span>
             </div>
           </div>
           <svg id="svg-grid9" viewBox="0 0 980 268" role="img"></svg>
           <div class="chart-note">
-            Published baselines from HappyFox001/CleanJepa (Table 3) use fixed 1,000 rollouts/step (SADL 40.3%, LeWM 49.3%, INTACT CEM 54.0%, frozen-DINOv2 DINO-WM 66.0%). Sphere-JEPA FULL allocates 17–38 rollouts on L0/L1, 157 on L5 Wind, and 672 on 2-body L3 Push (388 average, 2.6× fewer rollouts than CleanJepa).
+            Published baselines from HappyFox001/CleanJepa (Table 3) use fixed 1,000 rollouts/step (SADL 40.3%, LeWM 49.3%, INTACT CEM 54.0%, frozen-DINOv2 DINO-WM 66.0%). Sphere-WM FULL allocates 17–38 rollouts on L0/L1, 157 on L5 Wind, and 672 on 2-body L3 Push (388 average, 2.6× fewer rollouts than CleanJepa).
           </div>
         </div>
 
@@ -1262,7 +1262,7 @@
             <div class="chart-head">
               <span class="ch-title">03 · 3D MuJoCo LIBERO-10 (Zero Pretraining)</span>
               <div class="chart-legend">
-                <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
+                <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-WM</span>
                 <span class="leg-item"><span class="leg-swatch base"></span>Baseline</span>
               </div>
             </div>
@@ -1389,7 +1389,7 @@
           <div class="chart-head">
             <span class="ch-title">05 · Distractor Rejection, Zero-Gradient Surgery, 4-Modality &amp; Symbolic bAbI (Tables 6–8)</span>
             <div class="chart-legend">
-              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-WM (Ours)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>Non-Geometry Baseline</span>
             </div>
           </div>
@@ -1459,7 +1459,7 @@
                 <th>Benchmark Suite</th>
                 <th>Protocol &amp; Parity</th>
                 <th>Reference Baseline</th>
-                <th>Sphere-JEPA (Ours)</th>
+                <th>Sphere-WM (Ours)</th>
                 <th>Key Mechanism / Significance</th>
               </tr>
             </thead>
@@ -1572,10 +1572,10 @@
         </div>
 
         <div class="next-paper">
-          <div class="next-paper-head">FOLLOW-UP PAPER · COMING IN THE NEXT FEW DAYS — SPHERE-JEPA 2</div>
+          <div class="next-paper-head">FOLLOW-UP PAPER · COMING IN THE NEXT FEW DAYS — SPHERE-WM 2</div>
           <h3>We already have the geometric solution: Object-Factored Principal Bundles</h3>
           <p>
-            All three contact and multi-object ceilings share the same root cause: squeezing an entire multi-body scene into <em>one</em> global sphere and shooting unstructured Gaussian CEM noise through it. Our upcoming follow-up paper (<strong>Sphere-JEPA 2</strong>) lifts the architecture from a single bundle to a <strong>product of unsupervised object-factored bundles</strong> with coupled multi-body planning and epistemic flow proposals:
+            All three contact and multi-object ceilings share the same root cause: squeezing an entire multi-body scene into <em>one</em> global sphere and shooting unstructured Gaussian CEM noise through it. Our upcoming follow-up paper (<strong>Sphere-WM 2</strong>) lifts the architecture from a single bundle to a <strong>product of unsupervised object-factored bundles</strong> with coupled multi-body planning and epistemic flow proposals:
           </p>
           <div class="next-pillars">
             <div>
@@ -1603,11 +1603,11 @@
           <h2 style="margin:0;">BibTeX</h2>
           <button class="copy-btn" id="copy-bib" type="button">Copy BibTeX</button>
         </div>
-        <pre class="bibtex" id="bib-code">@article{muskus2026spherejepa,
+        <pre class="bibtex" id="bib-code">@article{muskus2026spherewm,
   title   = {Latent Space Is Not Flat: Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs},
   author  = {William Muskus and Neon 4 and Opus 5.5},
   year    = {2026},
-  url     = {https://github.com/William-muskus/sphere-jepa}
+  url     = {https://github.com/William-muskus/sphere-wm}
 }</pre>
       </div>
     </section>
@@ -1616,13 +1616,13 @@
   <footer>
     <div class="wrap">
       <div class="foot-inner">
-        <span>SPHERE-JEPA · 2026</span>
+        <span>SPHERE-WM · 2026</span>
         <span>WILLIAM MUSKUS · NEON 4 · OPUS 5.5</span>
         <div class="foot-right">
-          <a href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub</a>
-          <a href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF</a>
+          <a href="https://github.com/William-muskus/sphere-wm" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/William-muskus/sphere-wm/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF</a>
           <a href="./doom-jepa/">3D MiniDoom</a>
-          <a href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility</a>
+          <a href="https://github.com/William-muskus/sphere-wm/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility</a>
         </div>
       </div>
     </div>
@@ -1635,10 +1635,10 @@
     function setTheme(t) {
       htmlEl.setAttribute("data-theme", t);
       themeBtn.textContent = t === "dark" ? "◐ light" : "◐ dark";
-      try { localStorage.setItem("sphere_jepa_theme", t); } catch (_) {}
+      try { localStorage.setItem("sphere_wm_theme", t); } catch (_) {}
     }
     try {
-      const saved = localStorage.getItem("sphere_jepa_theme");
+      const saved = localStorage.getItem("sphere_wm_theme");
       if (saved === "light" || saved === "dark") setTheme(saved);
     } catch (_) {}
     themeBtn.addEventListener("click", () => {
@@ -1711,7 +1711,7 @@
           const rect = el("rect", attrs);
           if (ser.name) rect.appendChild(el("title", {}, `${ser.name} (${grp.label}): ${val}%`));
           svg.appendChild(rect);
-          // Label our best Sphere-JEPA bar (FULL emerald, or Fast amber when Fast exceeds FULL)
+          // Label our best Sphere-WM bar (FULL emerald, or Fast amber when Fast exceeds FULL)
           const fastVal = grp.vals[nS - 2];
           const fullVal = grp.vals[nS - 1];
           const labelFast = cfg.labelBestOur && fastVal !== null && fastVal > fullVal;
@@ -1775,14 +1775,14 @@
           bars: [
             { name: "Meta LeWM (10-ep, 9k ro)", val: 85.8, kind: "dim" },
             { name: "INTACT-JEPA (1-ep, 384 ro)", val: 96.7, kind: "best_base" },
-            { name: "Sphere-JEPA FULL (384 ro)", val: 99.0, kind: "ours" }
+            { name: "Sphere-WM FULL (384 ro)", val: 99.0, kind: "ours" }
           ]
         },
         {
           label: "SWM LH", sub: "LeWM (4LH 85)", delta: "+26.5 pts",
           bars: [
             { name: "Meta LeWM (Push-T/Cube LH)", val: 45.0, kind: "best_base" },
-            { name: "Sphere-JEPA Fast (Push-T/Cube LH; 85.0% 4-LH)", val: 71.5, kind: "ours" }
+            { name: "Sphere-WM Fast (Push-T/Cube LH; 85.0% 4-LH)", val: 71.5, kind: "ours" }
           ]
         },
         {
@@ -1791,7 +1791,7 @@
             { name: "LeWM (Grid9 L0–L5)", val: 49.3, kind: "dim2" },
             { name: "INTACT CEM (Grid9 L0–L5)", val: 54.0, kind: "dim" },
             { name: "DINO-WM frozen DINOv2 (Grid9 L0–L5)", val: 66.0, kind: "best_base" },
-            { name: "Sphere-JEPA FULL (388 avg ro)", val: 89.0, kind: "ours" }
+            { name: "Sphere-WM FULL (388 avg ro)", val: 89.0, kind: "ours" }
           ]
         },
         {
@@ -1799,14 +1799,14 @@
           bars: [
             { name: "Octo-Base (published)", val: 51.1, kind: "dim" },
             { name: "OpenVLA 7B (published)", val: 53.7, kind: "best_base" },
-            { name: "Sphere-JEPA 25M (0 pretrain, 10.3m)", val: 70.0, kind: "ours" }
+            { name: "Sphere-WM 25M (0 pretrain, 10.3m)", val: 70.0, kind: "ours" }
           ]
         },
         {
           label: "Blackout", sub: "Joint Ctrl", delta: "+22.0 pts",
           bars: [
             { name: "Joint Policy (LIBERO 40% cam blackout)", val: 14.0, kind: "best_base" },
-            { name: "Sphere-JEPA Additive FR (0 retrain)", val: 36.0, kind: "ours" }
+            { name: "Sphere-WM Additive FR (0 retrain)", val: 36.0, kind: "ours" }
           ]
         },
         {
@@ -1814,7 +1814,7 @@
           bars: [
             { name: "Flat Concat (4-modality macro)", val: 65.1, kind: "dim" },
             { name: "Prob. Avg (4-modality macro)", val: 67.1, kind: "best_base" },
-            { name: "Sphere-JEPA Additive FR (4-modality)", val: 84.0, kind: "ours" }
+            { name: "Sphere-WM Additive FR (4-modality)", val: 84.0, kind: "ours" }
           ]
         },
         {
@@ -1822,7 +1822,7 @@
           bars: [
             { name: "Flat Transformer (165K params)", val: 25.4, kind: "dim" },
             { name: "Flat GRU (149K params)", val: 30.9, kind: "best_base" },
-            { name: "Sphere-JEPA Token Sphere (68K params)", val: 98.6, kind: "ours" }
+            { name: "Sphere-WM Token Sphere (68K params)", val: 98.6, kind: "ours" }
           ]
         }
       ];
@@ -1893,8 +1893,8 @@
       series: [
         { name: "Meta LeWM (10-ep, 9k ro)", fill: "var(--hair-strong)", opacity: "0.45" },
         { name: "INTACT-JEPA (1-ep, 384 ro)", fill: "var(--hair-strong)" },
-        { name: "Sphere-JEPA Fast (4–8 ro)", fill: "var(--amber)" },
-        { name: "Sphere-JEPA FULL (384 ro)", fill: "var(--accent)" }
+        { name: "Sphere-WM Fast (4–8 ro)", fill: "var(--amber)" },
+        { name: "Sphere-WM FULL (384 ro)", fill: "var(--accent)" }
       ],
       groups: [
         { label: "2R Std",    sub: "90 / 97.7",   vals: [90, 97.7, 99, 100] },
@@ -1923,8 +1923,8 @@
         { name: "LeWM (1k ro)", fill: "var(--hair-strong)", opacity: "0.46" },
         { name: "INTACT CEM (1k ro)", fill: "var(--hair-strong)", opacity: "0.70" },
         { name: "DINO-WM DINOv2 (1k ro)", fill: "var(--hair-strong)" },
-        { name: "Sphere-JEPA Fast (4–8 ro)", fill: "var(--amber)" },
-        { name: "Sphere-JEPA FULL (388 avg ro)", fill: "var(--accent)" }
+        { name: "Sphere-WM Fast (4–8 ro)", fill: "var(--amber)" },
+        { name: "Sphere-WM FULL (388 avg ro)", fill: "var(--accent)" }
       ],
       groups: [
         { label: "L0 Empty",    sub: "38 ro",    vals: [38, 32, 34, 88, 100, 100] },

@@ -575,7 +575,7 @@ def record_swm_videos(args: argparse.Namespace) -> list[dict[str, Any]]:
             composed.append(
                 _compose_panel_frame(
                     panels=[("LIVE ROLLOUT", fr), ("TARGET GOAL", goal_img)],
-                    title=f"Sphere-JEPA FULL · {task_title}",
+                    title=f"Sphere-WM FULL · {task_title}",
                     subtitle=f"Episode #{eval_eps[i]} · Step {fi}/{max(1, n_fr - 1)} · {args.protocol} protocol",
                     badge=badge,
                     panel_size=256,

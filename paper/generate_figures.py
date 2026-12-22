@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate publication-ready arXiv vector figures for Sphere-JEPA (v1).
+"""Generate publication-ready arXiv vector figures for Sphere-WM (v1).
 
 Every single plotted value is sourced directly from verified repository JSONs
 and docs/PAPER_LEDGER.md (zero fabricated or extrapolated numbers).
@@ -232,9 +232,9 @@ def make_fig2_swm_benchmark() -> None:
         (9000, 85.75, "Meta LeWM 10-ep\n(9,000 ro)", SLATE, "s", -10, 12, "right"),
         (1, 90.00, "INTACT e5 Direct\n(0 ro)", "#5D6D7E", "o", 8, -8, "left"),
         (384, 96.65, "INTACT 1-ep GA\n(384 ro, 96.7%)", "#5D6D7E", "o", 10, -2, "left"),
-        (6, 94.00, "Sphere-JEPA 1-ep Fast\n(4–8 ro; 94.0%)", PURPLE, "D", 4, -18, "left"),
-        (6, 97.75, "Sphere-JEPA Fast (Ours)\n(4–8 ro; 97.8% Std / 85.0% Long)", CORAL, "*", 10, 2, "left"),
-        (384, 99.00, "Sphere-JEPA FULL (Ours)\n(384 ro; 99.0% Std / 92.6% All-9)", CRIMSON, "P", -10, 11, "right"),
+        (6, 94.00, "Sphere-WM 1-ep Fast\n(4–8 ro; 94.0%)", PURPLE, "D", 4, -18, "left"),
+        (6, 97.75, "Sphere-WM Fast (Ours)\n(4–8 ro; 97.8% Std / 85.0% Long)", CORAL, "*", 10, 2, "left"),
+        (384, 99.00, "Sphere-WM FULL (Ours)\n(384 ro; 99.0% Std / 92.6% All-9)", CRIMSON, "P", -10, 11, "right"),
     ]
     ax2.set_xscale("log")
     for ro, sc, lbl, col, mk, dx, dy, ha in pts_std:
@@ -413,7 +413,7 @@ def make_fig4_mechanisms() -> None:
     w2 = 0.25
     ax2.bar(x2 - w2, lewm_m, w2, label="LeWM (SIGReg)", color=SLATE, edgecolor="white", lw=0.5)
     ax2.bar(x2, intact_m, w2, label="INTACT (Guarded-A)", color="#5D8AA8", edgecolor="white", lw=0.5)
-    b_o = ax2.bar(x2 + w2, ours_m, w2, label="Sphere-JEPA (Subspace + Surgery)", color=TEAL, edgecolor="white", lw=0.5)
+    b_o = ax2.bar(x2 + w2, ours_m, w2, label="Sphere-WM (Subspace + Surgery)", color=TEAL, edgecolor="white", lw=0.5)
 
     for bar, v in zip(b_o, ours_m):
         ax2.text(bar.get_x() + bar.get_width() / 2, v + 1.5, f"{v:.1f}",
@@ -494,7 +494,7 @@ def make_fig6_multimodal_babi() -> None:
     wb = 0.26
     ax2.bar(xb - wb, tf_b, wb, label="Flat Transformer (~162K): 25.4%", color=SLATE, edgecolor="white", lw=0.5)
     ax2.bar(xb,      gr_b, wb, label="Flat GRU (~149K): 30.9%", color="#5D8AA8", edgecolor="white", lw=0.5)
-    bs = ax2.bar(xb + wb, sp_b, wb, label="Sphere-JEPA (~68K, 2.4× smaller): 98.6%", color=CORAL, edgecolor="white", lw=0.5)
+    bs = ax2.bar(xb + wb, sp_b, wb, label="Sphere-WM (~68K, 2.4× smaller): 98.6%", color=CORAL, edgecolor="white", lw=0.5)
     for bar, v in zip(bs, sp_b):
         ax2.text(bar.get_x() + bar.get_width() / 2, v + 1.5, f"{v:.1f}%",
                  ha="center", va="bottom", fontsize=7.0, fontweight="bold", color=CORAL)

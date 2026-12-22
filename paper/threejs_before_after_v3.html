@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Sphere-JEPA — Self-Sufficient Before / After 3D Research Film</title>
+<title>Sphere-WM — Self-Sufficient Before / After 3D Research Film</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -867,7 +867,7 @@ const BENCH_GROUPS = [
     col: 1, row: 0,
     label: 'OFFICIAL FAIR bAbI 1k · TOKEN SPHERE (3,000 TEST Qs)',
     bars: [
-      { name: 'Sphere-JEPA (~68K)',          val: 98.6,  col: '#2FD68B', txt: '98.6% (100 / 97.9 / 97.9)', bold: true },
+      { name: 'Sphere-WM (~68K)',          val: 98.6,  col: '#2FD68B', txt: '98.6% (100 / 97.9 / 97.9)', bold: true },
       { name: 'Flat GRU (~150K)',            val: 30.93, col: '#64748B', txt: '30.9% (2.2× larger)',       bold: false },
       { name: 'Flat Transformer (~163K)',    val: 25.37, col: '#475569', txt: '25.4% (2.4× larger)',       bold: false },
       { name: 'Counterfactual Text Surg',    val: 100.0, col: '#E8B044', txt: '0.006 ms · 0 grad steps',   bold: true },
@@ -880,7 +880,7 @@ const BENCH_GROUPS = [
       { name: 'Additive FR Fusion (Ours)',   val: 84.0, col: '#2FD68B', txt: '84.0% (4-mod macro)',     bold: true },
       { name: 'Dark Blind-Tactile Surg',     val: 71.7, col: '#E8B044', txt: '71.7% (0.14 ms · 0 grad)', bold: true },
       { name: 'Prob. Avg / Flat Concat',     val: 67.1, col: '#FF3B2F', txt: '67.1% / 65.1% (0% dark)', bold: false },
-      { name: 'LIBERO 40% Cam Blackout',     val: 36.0, col: '#D8ECFF', txt: '36% vs 14% (2.57×, p=.019)', bold: true },
+      { name: 'LIBERO 40% Cam Blackout',     val: 36.0, col: '#D8ECFF', txt: '36% vs 14% (+22 pts, p=.019)', bold: true },
     ],
   },
   {
@@ -920,7 +920,7 @@ function drawBenchmarkPlate(t, t0, t1) {
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     const items = [
-      { col: '#2FD68B', txt: 'SPHERE-JEPA (OURS)' },
+      { col: '#2FD68B', txt: 'SPHERE-WM (OURS)' },
       { col: '#D8ECFF', txt: 'DUAL REGIME (FAST / FULL)' },
       { col: '#E8B044', txt: 'SURGERY / 3D' },
       { col: '#64748B', txt: 'BASELINES' },
@@ -1006,6 +1006,191 @@ function drawBenchmarkPlate(t, t0, t1) {
 
     ctx.restore();
   });
+  ctx.restore();
+}
+
+// ===========================================================================
+// 4A2. GLOBAL BENCHMARK VERTICAL OVERVIEW CHART (Act 00 & Static Video Cover)
+// ===========================================================================
+const HERO_OVERVIEW_GROUPS = [
+  {
+    label: 'SWM Std', sub: 'LeWM·INTACT', delta: '+2.3 pts',
+    bars: [
+      { val: 85.8, kind: 'dim' },
+      { val: 96.7, kind: 'best' },
+      { val: 99.0, kind: 'ours' },
+    ],
+  },
+  {
+    label: 'SWM LH', sub: 'LeWM (4LH 85)', delta: '+26.5 pts',
+    bars: [
+      { val: 45.0, kind: 'best' },
+      { val: 71.5, kind: 'ours' },
+    ],
+  },
+  {
+    label: 'Grid9', sub: 'Le·IN·DINO', delta: '+23.0 pts',
+    bars: [
+      { val: 49.3, kind: 'dim2' },
+      { val: 54.0, kind: 'dim' },
+      { val: 66.0, kind: 'best' },
+      { val: 89.0, kind: 'ours' },
+    ],
+  },
+  {
+    label: 'LIBERO-10', sub: 'Octo·OpenVLA', delta: '+16.3 pts',
+    bars: [
+      { val: 51.1, kind: 'dim' },
+      { val: 53.7, kind: 'best' },
+      { val: 70.0, kind: 'ours' },
+    ],
+  },
+  {
+    label: 'Blackout', sub: 'Joint Ctrl', delta: '+22.0 pts',
+    bars: [
+      { val: 14.0, kind: 'best' },
+      { val: 36.0, kind: 'ours' },
+    ],
+  },
+  {
+    label: '4-Modal', sub: 'Cat·ProbAvg', delta: '+16.9 pts',
+    bars: [
+      { val: 65.1, kind: 'dim' },
+      { val: 67.1, kind: 'best' },
+      { val: 84.0, kind: 'ours' },
+    ],
+  },
+  {
+    label: 'bAbI 1k', sub: 'Tf·GRU', delta: '+67.7 pts',
+    bars: [
+      { val: 25.4, kind: 'dim' },
+      { val: 30.9, kind: 'best' },
+      { val: 98.6, kind: 'ours' },
+    ],
+  },
+];
+
+function drawGlobalOverviewChart(t, t0, t1, bx, by, bw, bh, staticFull = false) {
+  const aIn = staticFull ? 1.0 : expoOut(t0, t0 + 0.65, t);
+  const aOut = staticFull ? 1.0 : (1 - ss(t1 - 0.45, t1, t));
+  const a = aIn * aOut;
+  if (a <= 0.005) return;
+
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  // Hairline dark archival panel
+  ctx.fillStyle = 'rgba(10, 14, 23, 0.88)';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  const padL = 62, padR = 26, padTop = 94, padBot = 104;
+  const x0 = bx + padL, x1 = bx + bw - padR;
+  const yTop = by + padTop, yBot = by + bh - padBot;
+  const chartH = yBot - yTop;
+
+  // Panel title & legend
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 15px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(240, 244, 249, 0.94)';
+  ctx.fillText('OVERVIEW  ·  ALL BENCHMARK SUITES (%)', bx + 24, by + 28);
+
+  const legY = by + 58;
+  const legItems = [
+    { col: 'rgba(154, 168, 188, 0.34)', label: 'OTHER BASELINES', x: bx + 24 },
+    { col: 'rgba(154, 168, 188, 0.72)', label: 'BEST BASELINE', x: bx + 206 },
+    { col: '#2FD68B', label: 'SPHERE-WM', x: bx + 372 },
+  ];
+  ctx.font = '600 13px "JetBrains Mono", monospace';
+  legItems.forEach((it) => {
+    ctx.fillStyle = it.col;
+    ctx.fillRect(it.x, legY - 6, 12, 12);
+    ctx.fillStyle = 'rgba(182, 194, 210, 0.88)';
+    ctx.fillText(it.label, it.x + 18, legY);
+  });
+
+  // Grid lines & Y-axis labels
+  [0, 25, 50, 75, 100].forEach((pct) => {
+    const gy = yBot - (pct / 100) * chartH;
+    ctx.save();
+    ctx.strokeStyle = pct === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.09)';
+    ctx.lineWidth = 1;
+    if (pct > 0) ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.moveTo(x0, gy); ctx.lineTo(x1, gy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.textAlign = 'right';
+    ctx.font = '500 13px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(154, 166, 184, 0.82)';
+    ctx.fillText(`${pct}%`, x0 - 10, gy);
+  });
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x0, yTop); ctx.lineTo(x0, yBot);
+  ctx.stroke();
+
+  // Grouped vertical bars
+  const gW = (x1 - x0) / HERO_OVERVIEW_GROUPS.length;
+  const barW = Math.min(20, Math.max(14, (gW - 26) / 4.2));
+  const gap = 4;
+
+  HERO_OVERVIEW_GROUPS.forEach((grp, gi) => {
+    const cx = x0 + gi * gW + gW / 2;
+    const nB = grp.bars.length;
+    const cw = nB * barW + (nB - 1) * gap;
+    const bx0 = cx - cw / 2;
+    const grow = staticFull ? 1.0 : expoOut(t0 + 0.18 + gi * 0.11, t0 + 1.05 + gi * 0.11, t);
+
+    grp.bars.forEach((b, bi) => {
+      const hCur = (b.val / 100) * chartH * grow;
+      const rx = bx0 + bi * (barW + gap);
+      const ry = yBot - hCur;
+      if (b.kind === 'ours') ctx.fillStyle = '#2FD68B';
+      else if (b.kind === 'best') ctx.fillStyle = 'rgba(154, 168, 188, 0.72)';
+      else if (b.kind === 'dim') ctx.fillStyle = 'rgba(154, 168, 188, 0.40)';
+      else ctx.fillStyle = 'rgba(154, 168, 188, 0.24)';
+      ctx.fillRect(rx, ry, barW, hCur);
+
+      if (b.kind === 'ours' && grow > 0.35) {
+        ctx.save();
+        ctx.globalAlpha = a * clamp((grow - 0.35) / 0.5, 0, 1);
+        ctx.textAlign = 'center';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#2FD68B';
+        ctx.fillText(b.val.toFixed(1), rx + barW / 2, Math.max(yTop - 14, ry - 11));
+        ctx.restore();
+      }
+    });
+
+    ctx.textAlign = 'center';
+    ctx.font = '700 14px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(242, 245, 250, 0.95)';
+    ctx.fillText(grp.label, cx, yBot + 22);
+
+    ctx.font = '500 11.5px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(154, 166, 184, 0.85)';
+    ctx.fillText(grp.sub, cx, yBot + 42);
+
+    ctx.font = '700 12.5px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#2FD68B';
+    ctx.fillText(grp.delta, cx, yBot + 62);
+  });
+
+  // Footer hairline note
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.beginPath();
+  ctx.moveTo(bx + 24, by + bh - 28); ctx.lineTo(bx + bw - 24, by + bh - 28);
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.font = '500 11.5px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(154, 166, 184, 0.78)';
+  ctx.fillText('overlap_eps = 0  ·  all deltas vs. strongest published / matched baseline (pts)', bx + 24, by + bh - 12);
+
   ctx.restore();
 }
 
@@ -1151,8 +1336,8 @@ window.renderFrame = function(t) {
       heroGroup.position.set(3.25, -0.08, -0.2);
       heroGroup.scale.setScalar(0.86);
     } else if (inS0 > 0.5) {
-      heroGroup.position.set(0, -1.05, 0);
-      heroGroup.scale.setScalar(0.82);
+      heroGroup.position.set(-2.95, -1.08, 0);
+      heroGroup.scale.setScalar(0.65);
     } else {
       heroGroup.position.set(0, 0.0, 0);
       heroGroup.scale.setScalar(0.95);
@@ -1349,16 +1534,17 @@ window.renderFrame = function(t) {
     ctx.restore();
   }
 
-  // ACT 00 (0.3 - 7.8s): Opening
-  drawMono(t, 0.3, 7.8, '00  /  CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 228, 'center', 'rgba(216,236,255,0.88)', 19);
+  // ACT 00 (0.3 - 7.8s): Opening (top title + left 3D sphere + right global benchmark overview)
+  drawMono(t, 0.3, 7.8, '00  /  CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 146, 'center', 'rgba(216,236,255,0.88)', 19);
   drawMaskedHeadline(t, 0.45, 7.8, [
     { text: 'World models predict in ', style: '400', font: '"EB Garamond", serif', col: '#F5F4EF' },
     { text: 'latent space.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
-  ], 960, 344, 'center', 118);
+  ], 960, 248, 'center', 108);
   drawBodyLines(t, 1.05, 7.8, [
     'Joint-Embedding Predictive Architectures (JEPAs) imagine future states without generating pixels.',
     'Treating latent space as a flat vector breaks planning, sensing, and online adaptation.',
-  ], 960, 442, 40, 27, 'center', 'rgba(210, 218, 228, 0.90)');
+  ], 960, 326, 38, 25, 'center', 'rgba(210, 218, 228, 0.90)');
+  drawGlobalOverviewChart(t, 1.25, 7.8, 916, 430, 904, 530, false);
 
   // ACT 01 (8.1 - 22.8s · 12s calm settle!): ONE EQUATION -> SIX EXACT CONSEQUENCES
   drawPrincipalBundlePlate(t, 8.1, 22.8);
@@ -1473,14 +1659,14 @@ window.renderFrame = function(t) {
   // ACT 07 (80.1 - 85.8s): MONUMENTAL CLOSING LOCKUP
   drawMono(t, 80.1, 85.8, 'CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', 960, 175, 'center', 'rgba(216,236,255,0.90)', 19);
   drawMaskedHeadline(t, 80.25, 85.8, [
-    { text: 'SPHERE-JEPA', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
+    { text: 'SPHERE-WM', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
   ], 960, 502, 'center', 132);
   drawMaskedHeadline(t, 80.65, 85.8, [
     { text: 'Latent space is ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.88)' },
     { text: 'not flat.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
   ], 960, 614, 'center', 74);
   drawMono(t, 80.95, 85.8, 'M = Sˢ⁻¹(2) × Rᶠ  —  Riemannian planning and online surgery for Action-JEPAs', 960, 912, 'center', '#2FD68B', 19);
-  drawMono(t, 81.2, 85.8, 'github.com/William-muskus/sphere-jepa', 960, 962, 'center', 'rgba(182,190,202,0.85)', 18);
+  drawMono(t, 81.2, 85.8, 'github.com/William-muskus/sphere-wm', 960, 962, 'center', 'rgba(182,190,202,0.85)', 18);
 
   // Smooth cinema shutter dips across all 7 act boundaries
   const seamDip = Math.max(
@@ -1499,6 +1685,57 @@ window.renderFrame = function(t) {
     ctx.fillRect(0, 0, 1920, 1080);
     ctx.restore();
   }
+};
+
+window.renderPosterFrame = function() {
+  const t = 82.8;
+  window.renderFrame(t);
+  camera.position.set(0, 0.22, 11.4);
+  camera.lookAt(0, -0.22, 0);
+  camera.updateProjectionMatrix();
+
+  // Show clean scaled 3D Fisher-Rao sphere centered in the bottom-left half (zero text overlap)
+  heroGroup.visible = true;
+  updateHeroMorph(1.0, t, 0.0);
+  heroSphere.group.visible = true;
+  heroSphere.group.rotation.y = -0.55;
+  heroSphere.shaderMat.uniforms.u_time.value = t;
+  heroSphere.shaderMat.uniforms.u_surgery.value = 0.0;
+  heroSphere.shaderMat.uniforms.u_alpha.value = 1.0;
+  heroSphere.shaderMat.uniforms.u_dim.value = 0.62;
+  heroSphere.cageMat.opacity = 0.20;
+  heroGroup.position.set(-3.12, -0.76, 0);
+  heroGroup.scale.setScalar(0.60);
+  dustCloud.rotation.y = 0.4;
+  if (!window.__skipWebGL) composer.render();
+
+  ctx.clearRect(0, 0, 1920, 1080);
+
+  // Top & bottom subtle hairline cinema rules
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(72, 48); ctx.lineTo(1848, 48);
+  ctx.moveTo(72, 1032); ctx.lineTo(1848, 1032);
+  ctx.stroke();
+  ctx.restore();
+
+  // Left column: Title lockup above sphere, equation + repo cleanly below sphere (zero overlap)
+  const lx = 472;
+  drawMono(t, 0, 100, 'CURVED GEOMETRIC WORLD MODELS FOR ACTION-JEPAS', lx, 144, 'center', 'rgba(216,236,255,0.90)', 16);
+  drawMaskedHeadline(t, 0, 100, [
+    { text: 'SPHERE-WM', style: '700', font: '"Space Grotesk", sans-serif', col: '#F5F4EF' },
+  ], lx, 246, 'center', 94);
+  drawMaskedHeadline(t, 0, 100, [
+    { text: 'Latent space is ', style: '400', font: '"EB Garamond", serif', col: 'rgba(245,244,239,0.90)' },
+    { text: 'not flat.', style: 'italic 400', font: '"EB Garamond", serif', col: '#D8ECFF' },
+  ], lx, 326, 'center', 56);
+  drawMono(t, 0, 100, 'M = Sˢ⁻¹(2) × Rᶠ  ·  Riemannian planning & 0-grad surgery', lx, 916, 'center', '#2FD68B', 16);
+  drawMono(t, 0, 100, 'github.com/William-muskus/sphere-wm', lx, 954, 'center', 'rgba(182,190,202,0.85)', 16);
+
+  // Right column: Full 7-suite multi-baseline vertical benchmark overview chart
+  drawGlobalOverviewChart(t, 0, 100, 902, 198, 922, 684, true);
 };
 
 window.__threeReady = true;

@@ -291,7 +291,7 @@ def main() -> None:
         ax.set_title(lbl, fontsize=7.2, color=CORAL if is_surg else (TEAL if is_end else "#333333"),
                      fontweight="bold" if (is_surg or is_end) else "normal", pad=2.5)
         if c == 0:
-            ax.set_ylabel("Sphere-JEPA\n(+FR-Surg — SOLVED)", fontsize=7.6, fontweight="bold", color=TEAL, labelpad=5)
+            ax.set_ylabel("Sphere-WM\n(+FR-Surg — SOLVED)", fontsize=7.6, fontweight="bold", color=TEAL, labelpad=5)
     draw_arena_map(axes[1, 6], rec_ours, TEAL, f"Ours: SOLVED ({rec_ours['steps']} st)", show_edits=True)
 
     fig.suptitle(
