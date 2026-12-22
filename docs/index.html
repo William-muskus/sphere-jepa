@@ -66,7 +66,7 @@
       border-bottom: 1px solid var(--hair);
     }
     .nav-inner {
-      max-width: 980px;
+      max-width: 1100px;
       margin: 0 auto;
       padding: 13px 24px;
       display: flex;
@@ -114,53 +114,87 @@
 
     /* Container */
     .wrap {
-      max-width: 980px;
+      max-width: 1100px;
       margin: 0 auto;
       padding: 0 24px;
     }
 
-    /* Hero Masthead — poster-grade Archivo + Spectral dek + accent rule */
+    /* Hero Masthead — split editorial layout: paper thesis left, benchmark overview right */
     header.masthead {
-      padding: 72px 0 52px;
+      padding: 56px 0 48px;
       border-bottom: 1px solid var(--hair);
     }
+    .masthead-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+      gap: 40px;
+      align-items: center;
+    }
+    .hero-bench {
+      border: 1px solid var(--hair);
+      background: var(--surface);
+      padding: 18px 20px 14px;
+    }
+    .hero-bench .chart-head {
+      margin-bottom: 10px;
+      font-size: 10.5px;
+    }
+    .hero-bench svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .hero-bench text { font-family: var(--mono); }
+    .hero-bench-foot {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--hair);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.05em;
+      color: var(--sub);
+    }
+    .hero-bench-foot a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .hero-bench-foot a:hover { text-decoration: underline; }
     .meta-row {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 14px;
+      gap: 10px 14px;
       font-family: var(--mono);
       font-size: 11px;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.11em;
       text-transform: uppercase;
       color: var(--sub);
-      margin-bottom: 20px;
+      margin-bottom: 18px;
     }
     .meta-row .idx { color: var(--sub); }
     .meta-row .tag { color: var(--accent); font-weight: 700; }
-    .meta-row .dot {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      background: var(--accent);
-      margin-right: 6px;
-      vertical-align: 1px;
-    }
 
     h1 {
       font-family: var(--sans);
       font-weight: 900;
-      font-size: clamp(36px, 5.8vw, 64px);
+      font-size: clamp(36px, 4.6vw, 56px);
       line-height: 0.98;
       letter-spacing: -0.038em;
-      margin: 0 0 22px;
-      max-width: 24ch;
+      margin: 0 0 18px;
     }
     .dek {
       font-family: var(--serif);
       font-style: italic;
-      font-size: clamp(19px, 2.5vw, 24px);
-      line-height: 1.42;
+      font-size: clamp(18px, 2vw, 22px);
+      line-height: 1.4;
       color: var(--sub);
       margin: 0;
     }
@@ -168,13 +202,13 @@
       width: 40px;
       height: 2px;
       background: var(--amber);
-      margin: 26px 0 22px;
+      margin: 22px 0 18px;
     }
     .abstract-lead {
-      font-size: 17.5px;
-      line-height: 1.72;
+      font-size: 16px;
+      line-height: 1.68;
       color: var(--ink);
-      margin: 0 0 28px;
+      margin: 0 0 24px;
     }
     .eq-inline {
       font-family: var(--mono);
@@ -186,9 +220,9 @@
     .action-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px 26px;
+      gap: 10px 22px;
       align-items: center;
-      padding-top: 6px;
+      padding-top: 4px;
     }
     .act-link {
       font-family: var(--mono);
@@ -558,6 +592,49 @@
       font-weight: 700;
     }
     td strong { font-family: var(--sans); font-weight: 800; letter-spacing: -0.01em; }
+    .ablation-table th,
+    .ablation-table td {
+      padding: 9px 10px;
+      font-size: 13px;
+    }
+    .ablation-table th.num,
+    .ablation-table td.num {
+      text-align: right;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .ablation-table td.num.best {
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .ablation-table td.num.dim {
+      color: var(--sub);
+    }
+    .ablation-table tr.macro-row td {
+      background: var(--surface);
+      border-top: 1px solid var(--hair-strong);
+      font-weight: 700;
+    }
+    .ablation-table tr.sub-head td {
+      background: var(--surface-alt);
+      border-top: 1px solid var(--hair-strong);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--amber);
+      padding: 8px 10px;
+    }
+    .table-cap {
+      margin-top: 10px;
+      margin-bottom: 28px;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--sub);
+    }
 
     /* Symmetrical 2x4 Closed-Loop Rollout Grid */
     .rollout-grid {
@@ -708,6 +785,10 @@
     footer a { text-decoration: none; color: var(--sub); }
     footer a:hover { color: var(--accent); }
 
+    @media (max-width: 960px) {
+      .masthead-grid { grid-template-columns: 1fr; gap: 28px; }
+      header.masthead { padding: 44px 0 40px; }
+    }
     @media (max-width: 860px) {
       .doom-grid,
       .grid-2x2,
@@ -744,24 +825,105 @@
 
   <header class="masthead">
     <div class="wrap">
-      <div class="meta-row">
-        <span class="tag">ACTION-JEPA WORLD MODELS</span>
-        <span>2026.12 · WILLIAM MUSKUS, NEON 4, OPUS 5.5 · INDEPENDENT RESEARCH</span>
-      </div>
-      <h1>Latent Space Is Not Flat.</h1>
-      <p class="dek">Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs.</p>
-      <div class="accent-rule"></div>
-      <p class="abstract-lead">
-        Flat Euclidean latent vectors force discrete topology, multimodal contact branches, sensory likelihoods, continuous kinematics, and language operators to collide inside a single inner product.
-        <strong>Sphere-JEPA</strong> lifts world state onto a curved Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span> under the Fisher-Rao square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span>: natural-gradient flow becomes Euclidean flow, representation collapse yields provably zero reward, multimodal sensor fusion reduces to adding log-density ratios, global planning becomes exact Bellman geodesics, and online obstacle adaptation takes microseconds with zero gradient steps.
-      </p>
-      <div class="action-row">
-        <a class="act-link primary" href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
-        <a class="act-link amber" href="./doom-jepa/">▶ Play Live 3D MiniDoom (60 FPS) →</a>
-        <a class="act-link" href="#method">How It Works ↓</a>
-        <a class="act-link" href="#results">All Charts ↓</a>
-        <a class="act-link" href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub Code ↗</a>
-        <a class="act-link" href="https://github.com/William-muskus/sphere-jepa/blob/main/REPRODUCIBILITY.md" target="_blank" rel="noopener">Reproducibility ↗</a>
+      <div class="masthead-grid">
+        <div class="hero-copy">
+          <div class="meta-row">
+            <span class="tag">ACTION-JEPA WORLD MODELS</span>
+            <span>2026.12 · WILLIAM MUSKUS, NEON 4, OPUS 5.5</span>
+          </div>
+          <h1>Latent Space Is Not Flat.</h1>
+          <p class="dek">Curved World Models with Riemannian Latent Planning and Zero-Gradient Surgery for Action-JEPAs.</p>
+          <div class="accent-rule"></div>
+          <p class="abstract-lead">
+            Flat Euclidean latent vectors force discrete topology, multimodal contact branches, sensory likelihoods, continuous kinematics, and language operators to collide inside a single inner product.
+            <strong>Sphere-JEPA</strong> lifts world state onto a curved Principal Bundle <span class="eq-inline">ℳ = Sˢ⁻¹(2) × ℝᶠ</span> under the Fisher-Rao square-root isometry <span class="eq-inline">uᵢ = 2√pᵢ</span>: natural-gradient flow becomes Euclidean flow, collapse yields zero reward, multimodal fusion adds log-density ratios, global planning becomes exact Bellman geodesics, and online obstacle surgery takes microseconds with zero gradient steps.
+          </p>
+          <div class="action-row">
+            <a class="act-link primary" href="https://github.com/William-muskus/sphere-jepa/blob/main/paper/main.pdf" target="_blank" rel="noopener">Paper PDF (24 pp) ↗</a>
+            <a class="act-link amber" href="./doom-jepa/">▶ Play Live 3D MiniDoom →</a>
+            <a class="act-link" href="#method">Method ↓</a>
+            <a class="act-link" href="#results">Benchmarks ↓</a>
+            <a class="act-link" href="https://github.com/William-muskus/sphere-jepa" target="_blank" rel="noopener">GitHub Code ↗</a>
+          </div>
+        </div>
+
+        <aside class="hero-bench" aria-label="Aggregated benchmark overview across six evaluation suites">
+          <div class="chart-head">
+            <span class="ch-title">Overview · 6 Benchmark Suites (%)</span>
+            <div class="chart-legend">
+              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>Published / Ctrl</span>
+            </div>
+          </div>
+          <svg viewBox="0 0 470 338" role="img">
+            <g stroke="var(--hair)" stroke-width="1">
+              <line x1="162" y1="6" x2="162" y2="312" />
+              <line x1="214.5" y1="6" x2="214.5" y2="312" stroke-dasharray="2 3" />
+              <line x1="267" y1="6" x2="267" y2="312" stroke-dasharray="2 3" />
+              <line x1="319.5" y1="6" x2="319.5" y2="312" stroke-dasharray="2 3" />
+              <line x1="372" y1="6" x2="372" y2="312" stroke-dasharray="2 3" />
+            </g>
+            <g transform="translate(0, 14)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">stable-worldmodel (Std)</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs LeWM 10-ep (INTACT 96.7%)</text>
+              <rect x="162" y="1" width="207.9" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="180.1" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">99.0% (+13.3)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">85.8%</text>
+            </g>
+            <g transform="translate(0, 65)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs DINO-WM (published)</text>
+              <rect x="162" y="1" width="186.9" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="138.6" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">89.0% (+23.0)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">66.0%</text>
+            </g>
+            <g transform="translate(0, 116)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">LIBERO-10 3D (25M)</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs OpenVLA 7B (published)</text>
+              <rect x="162" y="1" width="147.0" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="112.8" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">70.0% (+16.3)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">53.7%</text>
+            </g>
+            <g transform="translate(0, 167)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">LIBERO 40% Blackout</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Joint Policy (ctrl)</text>
+              <rect x="162" y="1" width="75.6" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="29.4" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">36.0% (2.57×)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">14.0%</text>
+            </g>
+            <g transform="translate(0, 218)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">4-Modality Fusion</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Prob. Avg (ctrl)</text>
+              <rect x="162" y="1" width="176.4" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="140.9" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">84.0% (+16.9)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">67.1%</text>
+            </g>
+            <g transform="translate(0, 269)">
+              <text x="0" y="11" fill="var(--ink)" font-size="10.2" font-weight="700">FAIR bAbI 1k (68K)</text>
+              <text x="0" y="25" fill="var(--sub)" font-size="8.8">vs Flat GRU 149K (ctrl)</text>
+              <rect x="162" y="1" width="207.1" height="11" fill="var(--accent)" />
+              <rect x="162" y="15" width="64.9" height="9" fill="var(--hair-strong)" />
+              <text x="380" y="11" fill="var(--accent)" font-size="10.2" font-weight="700">98.6% (+67.7)</text>
+              <text x="380" y="24" fill="var(--sub)" font-size="8.8">30.9%</text>
+            </g>
+            <g fill="var(--sub)" font-size="9" text-anchor="middle">
+              <text x="162" y="328">0%</text>
+              <text x="214.5" y="328">25%</text>
+              <text x="267" y="328">50%</text>
+              <text x="319.5" y="328">75%</text>
+              <text x="372" y="328">100%</text>
+            </g>
+          </svg>
+          <div class="hero-bench-foot">
+            <span>overlap_eps = 0 · paired McNemar tests</span>
+            <a href="#results">Full charts &amp; ablations ↓</a>
+          </div>
+        </aside>
       </div>
     </div>
   </header>
@@ -780,7 +942,7 @@
             <source src="./doom-jepa/film_v3.mp4" type="video/mp4" />
           </video>
           <div class="media-bar">
-            <span>1920×1080 · 24 FPS H.264 · Silent · All metrics from held-out runs</span>
+            <span>1920×1080 · 24 FPS H.264 · Stereo acoustic score · All metrics from held-out runs</span>
             <a href="./doom-jepa/film_v3.mp4" download>DOWNLOAD MP4 ↓</a>
           </div>
         </div>
@@ -959,102 +1121,188 @@
           </div>
         </div>
 
-        <!-- CHART 0: OVERALL 6-SUITE COMPARISON -->
-        <div class="chart-box" aria-label="Sphere-JEPA vs published baselines and matched controls across six benchmark suites">
+        <!-- CHART 01: STABLE-WORLDMODEL EXTERNAL COMPARISON VS LEADING BASELINES -->
+        <div class="chart-box" aria-label="stable-worldmodel comparison against Meta LeWM and INTACT-JEPA">
           <div class="chart-head">
-            <span class="ch-title">01 · Overview — Success Rate Comparison Across All Suites (%)</span>
+            <span class="ch-title">01 · Phase 1 stable-worldmodel vs. Leading World Models (224² Pixels, overlap_eps = 0)</span>
             <div class="chart-legend">
-              <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
-              <span class="leg-item"><span class="leg-swatch base"></span>Published Baseline / Matched Control</span>
-            </div>
-          </div>
-          <svg viewBox="0 0 880 356" role="img">
-            <g stroke="var(--hair)" stroke-width="1">
-              <line x1="264" y1="8" x2="264" y2="328" />
-              <line x1="384" y1="8" x2="384" y2="328" stroke-dasharray="2 3" />
-              <line x1="504" y1="8" x2="504" y2="328" stroke-dasharray="2 3" />
-              <line x1="624" y1="8" x2="624" y2="328" stroke-dasharray="2 3" />
-              <line x1="744" y1="8" x2="744" y2="328" stroke-dasharray="2 3" />
-            </g>
-            <g transform="translate(0, 18)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">stable-worldmodel (Std)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs LeWM 10-ep (INTACT 96.7%)</text>
-              <rect x="264" y="2" width="475.2" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="411.6" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">99.0% (+13.3)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">85.8%</text>
-            </g>
-            <g transform="translate(0, 72)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">CleanJepa Grid9 (L0–L5)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs DINO-WM (published)</text>
-              <rect x="264" y="2" width="427.2" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="316.8" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">89.0% (+23.0)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">66.0%</text>
-            </g>
-            <g transform="translate(0, 126)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO-10 3D (25M)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs OpenVLA 7B (published)</text>
-              <rect x="264" y="2" width="336.0" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="257.8" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">70.0% (+16.3)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">53.7%</text>
-            </g>
-            <g transform="translate(0, 180)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">LIBERO 40% Cam Blackout</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Joint Policy (matched ctrl)</text>
-              <rect x="264" y="2" width="172.8" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="67.2" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">36.0% (2.57×)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">14.0%</text>
-            </g>
-            <g transform="translate(0, 234)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">4-Modality Sensor Fusion</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Prob. Avg (matched ctrl)</text>
-              <rect x="264" y="2" width="403.2" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="322.1" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">84.0% (+16.9)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">67.1%</text>
-            </g>
-            <g transform="translate(0, 288)">
-              <text x="0" y="12" fill="var(--ink)" font-size="11.5" font-weight="700">FAIR bAbI 1k (68K params)</text>
-              <text x="0" y="28" fill="var(--sub)" font-size="10">vs Flat GRU 149K (matched ctrl)</text>
-              <rect x="264" y="2" width="473.3" height="12" fill="var(--accent)" />
-              <rect x="264" y="18" width="148.3" height="10" fill="var(--hair-strong)" />
-              <text x="756" y="12" fill="var(--accent)" font-size="11.5" font-weight="700">98.6% (+67.7)</text>
-              <text x="756" y="27" fill="var(--sub)" font-size="10">30.9%</text>
-            </g>
-            <g fill="var(--sub)" font-size="10" text-anchor="middle">
-              <text x="264" y="346">0%</text>
-              <text x="384" y="346">25%</text>
-              <text x="504" y="346">50%</text>
-              <text x="624" y="346">75%</text>
-              <text x="744" y="346">100%</text>
-            </g>
-          </svg>
-        </div>
-
-        <!-- CHART 1: STABLE-WORLDMODEL 9 PROTOCOLS (TABLE 1) -->
-        <div class="chart-box" aria-label="stable-worldmodel 9 protocols per-task breakdown">
-          <div class="chart-head">
-            <span class="ch-title">02 · Phase 1 stable-worldmodel (224² Pixels, 10-ep cos10, n=900)</span>
-            <div class="chart-legend">
-              <span class="leg-item"><span class="leg-swatch base"></span>Direct (0 ro)</span>
+              <span class="leg-item"><span class="leg-swatch dim"></span>Meta LeWM (10-ep, 9k ro)</span>
+              <span class="leg-item"><span class="leg-swatch base"></span>INTACT-JEPA (1-ep, 384 ro)</span>
               <span class="leg-item"><span class="leg-swatch amber"></span>Sphere-JEPA Fast (4–8 ro)</span>
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA FULL (384 ro)</span>
-              <span class="leg-item"><span class="leg-line"></span>LeWM 10-ep Ref (9k ro)</span>
             </div>
           </div>
           <svg id="svg-swm" viewBox="0 0 880 264" role="img"></svg>
           <div class="chart-note">
-            Every arm shares the identical 10-epoch checkpoint per task (overlap_eps = 0). Dashed amber markers show published 10-epoch Meta LeWM (9,000 rollouts/step) where reported (90 / 94 / 38 / 75 / 52 / 84%). Standard macro: 99.00% FULL &amp; 97.75% Fast vs 85.75% LeWM.
+            Direct comparison against published leading baselines on stable-worldmodel@21446f1: Meta LeWM (10-epoch parity, 9,000 rollouts/step) and INTACT-JEPA (1-epoch published standard suite, 384 rollouts/step; long-horizon not reported by INTACT). Standard 4-task macro: 99.00% FULL &amp; 97.75% Fast vs 96.65% INTACT and 85.75% LeWM.
           </div>
         </div>
 
-        <!-- CHART 2: CLEANJEPA GRID9 L0-L5 (TABLE 3) -->
+        <!-- FULL STABLE-WORLDMODEL INTERNAL ABLATION TABLE (PAPER TABLES 1 & 2) -->
+        <h3>stable-worldmodel full internal ablation (Tables 1 &amp; 2)</h3>
+        <div class="table-wrap">
+          <table class="ablation-table">
+            <thead>
+              <tr>
+                <th>Task &amp; Protocol (n=100)</th>
+                <th class="num">Pub. Ref<br />(LeWM / INTACT)</th>
+                <th class="num">Direct<br />(0 ro)</th>
+                <th class="num">Direct-M4<br />(4 ro)</th>
+                <th class="num">Guarded-A MSE<br />(384 ro)</th>
+                <th class="num">Fast (Ours)<br />(4–8 ro)</th>
+                <th class="num">FULL (Ours)<br />(384 ro)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Two-Room</strong> · Standard <span class="mono">(trust 1.00)</span></td>
+                <td class="num dim">90.0 / 97.7</td>
+                <td class="num">99.0</td>
+                <td class="num">99.0</td>
+                <td class="num">99.0</td>
+                <td class="num">99.0</td>
+                <td class="num best">100.0</td>
+              </tr>
+              <tr>
+                <td><strong>Two-Room</strong> · Long-Horizon</td>
+                <td class="num dim">—</td>
+                <td class="num">97.0</td>
+                <td class="num">97.0</td>
+                <td class="num">98.0</td>
+                <td class="num">99.0</td>
+                <td class="num best">100.0</td>
+              </tr>
+              <tr>
+                <td><strong>Two-Room</strong> · Cross-Room</td>
+                <td class="num dim">—</td>
+                <td class="num">95.0</td>
+                <td class="num">95.0</td>
+                <td class="num">95.0</td>
+                <td class="num">97.0</td>
+                <td class="num best">99.0</td>
+              </tr>
+              <tr>
+                <td><strong>Push-T</strong> · Standard <span class="mono">(trust 0.00)</span></td>
+                <td class="num dim">94.0 / 91.6</td>
+                <td class="num">93.0</td>
+                <td class="num">98.0</td>
+                <td class="num">98.0</td>
+                <td class="num">98.0</td>
+                <td class="num best">99.0</td>
+              </tr>
+              <tr>
+                <td><strong>Push-T</strong> · Long-Horizon</td>
+                <td class="num dim">38.0 / —</td>
+                <td class="num best">77.0</td>
+                <td class="num">72.0</td>
+                <td class="num">72.0</td>
+                <td class="num">72.0</td>
+                <td class="num">69.0</td>
+              </tr>
+              <tr>
+                <td><strong>OGBench Cube</strong> · Standard <span class="mono">(trust 0.00)</span></td>
+                <td class="num dim">75.0 / 99.7</td>
+                <td class="num best">100.0</td>
+                <td class="num best">100.0</td>
+                <td class="num best">100.0</td>
+                <td class="num best">100.0</td>
+                <td class="num best">100.0</td>
+              </tr>
+              <tr>
+                <td><strong>OGBench Cube</strong> · Long-Horizon</td>
+                <td class="num dim">52.0 / —</td>
+                <td class="num">70.0</td>
+                <td class="num best">71.0</td>
+                <td class="num">65.0</td>
+                <td class="num best">71.0</td>
+                <td class="num">69.0</td>
+              </tr>
+              <tr>
+                <td><strong>Reacher</strong> · Standard <span class="mono">(trust 0.77)</span></td>
+                <td class="num dim">84.0 / 97.6</td>
+                <td class="num">81.0</td>
+                <td class="num">93.0</td>
+                <td class="num best">99.0</td>
+                <td class="num">94.0</td>
+                <td class="num">97.0</td>
+              </tr>
+              <tr>
+                <td><strong>Reacher</strong> · Long-Horizon</td>
+                <td class="num dim">—</td>
+                <td class="num">91.0</td>
+                <td class="num">96.0</td>
+                <td class="num">98.0</td>
+                <td class="num">98.0</td>
+                <td class="num best">100.0</td>
+              </tr>
+              <tr class="macro-row">
+                <td>Standard 4-Task Macro (n=400)</td>
+                <td class="num dim">85.75 / 96.65</td>
+                <td class="num">93.25</td>
+                <td class="num">97.50</td>
+                <td class="num best">99.00</td>
+                <td class="num">97.75</td>
+                <td class="num best">99.00</td>
+              </tr>
+              <tr class="macro-row">
+                <td>Long-Horizon Macro (n=400)</td>
+                <td class="num dim">—</td>
+                <td class="num">83.75</td>
+                <td class="num">84.00</td>
+                <td class="num">83.25</td>
+                <td class="num best">85.00</td>
+                <td class="num">84.50</td>
+              </tr>
+              <tr class="macro-row">
+                <td>All-9 Pooled Macro (n=900)</td>
+                <td class="num dim">—</td>
+                <td class="num">89.22</td>
+                <td class="num">91.22</td>
+                <td class="num">91.56</td>
+                <td class="num">92.00</td>
+                <td class="num best">92.56</td>
+              </tr>
+              <tr>
+                <td><em>1-Epoch Uniform Cohort</em> · Std / All-9 (n=900)</td>
+                <td class="num dim">85.75 / 96.65</td>
+                <td class="num">90.50 / 82.00</td>
+                <td class="num">94.00 / 85.22</td>
+                <td class="num">91.75 / 82.78</td>
+                <td class="num best">94.00 / 87.78</td>
+                <td class="num">92.50 / 85.22</td>
+              </tr>
+              <tr class="sub-head">
+                <td colspan="7">Zero-Training Drop-In Transfer on Official Frozen INTACT-JEPA e5 Checkpoints (Table 2 · Zero Backbone Weight Drift)</td>
+              </tr>
+              <tr>
+                <td><strong>Official INTACT e5 (M=1)</strong> · Pooled Std+Long (n=800)</td>
+                <td class="num dim">48/10, p=4.5e-7 (all 9)</td>
+                <td class="num">79.75</td>
+                <td class="num dim">—</td>
+                <td class="num">79.62</td>
+                <td class="num dim">—</td>
+                <td class="num best">82.00</td>
+              </tr>
+              <tr>
+                <td><strong>Frozen INTACT e5 + M=4</strong> · Pooled Std+Long (n=800)</td>
+                <td class="num dim">25/11, p=0.0288</td>
+                <td class="num dim">—</td>
+                <td class="num dim">—</td>
+                <td class="num">84.00</td>
+                <td class="num best">86.00</td>
+                <td class="num">85.75</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-cap">
+          All 10-epoch arms share the identical checkpoint per task (overlap_eps = 0). On navigable worlds where Bellman geodesics activate (Two-Room trust=1.00, Reacher trust=0.77), FULL reaches 100% long-horizon and 99% cross-room. On 2-body Push-T long-horizon (trust=0.00), 5-step MSE slightly overrides Direct's non-myopic reflex (77% vs 72%/69%, still +31–39 pts above LeWM's 38%). On official frozen INTACT e5 checkpoints with zero backbone edits, FULL beats GoalMSE 48/10 (p = 4.5×10⁻⁷) across all 9 cells.
+        </div>
+
+        <!-- CHART 02: CLEANJEPA GRID9 L0-L5 (TABLE 3) -->
         <div class="chart-box" aria-label="CleanJepa Grid9 L0 through L5 per-level breakdown">
           <div class="chart-head">
-            <span class="ch-title">03 · Independent Third-Party CleanJepa Grid9 Suite (L0–L5, n=300)</span>
+            <span class="ch-title">02 · Independent Third-Party CleanJepa Grid9 Suite (L0–L5, n=300)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch dim"></span>LeWM (49.3%)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>DINO-WM DINOv2 (66.0%)</span>
@@ -1072,7 +1320,7 @@
         <div class="chart-grid-2">
           <div class="chart-box" aria-label="3D MuJoCo LIBERO-10 controlled, scaling, and camera blackout results">
             <div class="chart-head">
-              <span class="ch-title">04 · 3D MuJoCo LIBERO-10 (Zero Pretraining)</span>
+              <span class="ch-title">03 · 3D MuJoCo LIBERO-10 (Zero Pretraining)</span>
               <div class="chart-legend">
                 <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA</span>
                 <span class="leg-item"><span class="leg-swatch base"></span>Baseline</span>
@@ -1129,7 +1377,7 @@
 
           <div class="chart-box" aria-label="Zero-retrain Rollout Pareto and Contact Trust-Region Sensitivity">
             <div class="chart-head">
-              <span class="ch-title">05 · Rollout Pareto &amp; Trust-Region (Table 9)</span>
+              <span class="ch-title">04 · Rollout Pareto &amp; Trust-Region (Table 9)</span>
               <div class="chart-legend">
                 <span class="leg-item"><span class="leg-swatch ours"></span>Push-T LH</span>
                 <span class="leg-item"><span class="leg-swatch amber"></span>Cube LH</span>
@@ -1199,7 +1447,7 @@
         <!-- CHART 5: MECHANISTIC SURGERY, 4-MODALITY & BABI (TABLES 6, 7, 8) -->
         <div class="chart-box" aria-label="Mechanistic surgery, distractor rejection, 4-modality fusion, and FAIR bAbI 1k">
           <div class="chart-head">
-            <span class="ch-title">06 · Distractor Rejection, Zero-Gradient Surgery, 4-Modality &amp; Symbolic bAbI (Tables 6–8)</span>
+            <span class="ch-title">05 · Distractor Rejection, Zero-Gradient Surgery, 4-Modality &amp; Symbolic bAbI (Tables 6–8)</span>
             <div class="chart-legend">
               <span class="leg-item"><span class="leg-swatch ours"></span>Sphere-JEPA (Ours)</span>
               <span class="leg-item"><span class="leg-swatch base"></span>Non-Geometry Baseline</span>
@@ -1489,11 +1737,17 @@
 
       cfg.groups.forEach((grp, gi) => {
         const cx = x0 + gi * gW + gW / 2;
-        const bxStart = cx - clusterW / 2;
+        const active = [];
         cfg.series.forEach((ser, si) => {
           const val = grp.vals[si];
+          if (val !== null && val !== undefined) active.push({ ser, si, val });
+        });
+        const localW = active.length * barW + Math.max(0, active.length - 1) * gap;
+        const bxStart = cx - localW / 2;
+        active.forEach((item, ai) => {
+          const { ser, si, val } = item;
           const bh = (val / 100) * h;
-          const bx = bxStart + si * (barW + gap);
+          const bx = bxStart + ai * (barW + gap);
           const by = yBot - bh;
           const attrs = { x: bx.toFixed(1), y: by.toFixed(1), width: barW, height: bh.toFixed(1), fill: ser.fill };
           if (ser.opacity) attrs.opacity = ser.opacity;
@@ -1509,19 +1763,6 @@
             }, val === 100 ? "100" : String(val)));
           }
         });
-        // Optional published reference tick (e.g. Meta LeWM 10-ep)
-        if (grp.ref !== undefined && grp.ref !== null) {
-          const ry = yBot - (grp.ref / 100) * h;
-          svg.appendChild(el("line", {
-            x1: (bxStart - 3).toFixed(1),
-            y1: ry.toFixed(1),
-            x2: (bxStart + clusterW + 3).toFixed(1),
-            y2: ry.toFixed(1),
-            stroke: "var(--amber)",
-            "stroke-width": 2,
-            "stroke-dasharray": "4 2"
-          }));
-        }
         svg.appendChild(el("text", {
           x: cx.toFixed(1),
           y: yBot + 18,
@@ -1542,25 +1783,24 @@
       });
     }
 
-    // Chart 1: stable-worldmodel 9 protocols (Table 1, 10-ep cos10)
+    // Chart 01: stable-worldmodel external comparison vs Meta LeWM & INTACT-JEPA
     renderGroupedChart("svg-swm", {
-      barW: 17,
+      barW: 18,
       gap: 4,
       series: [
+        { fill: "var(--hair-strong)", opacity: "0.45" },
         { fill: "var(--hair-strong)" },
         { fill: "var(--amber)" },
         { fill: "var(--accent)" }
       ],
       groups: [
-        { label: "2R Std",    sub: "LeWM 90",  vals: [99, 99, 100], ref: 90 },
-        { label: "2R LH",     sub: "no ref",   vals: [97, 99, 100], ref: null },
-        { label: "2R Cross",  sub: "no ref",   vals: [95, 97, 99],  ref: null },
-        { label: "PushT Std", sub: "LeWM 94",  vals: [93, 98, 99],  ref: 94 },
-        { label: "PushT LH",  sub: "LeWM 38",  vals: [77, 72, 69],  ref: 38 },
-        { label: "Cube Std",  sub: "LeWM 75",  vals: [100, 100, 100], ref: 75 },
-        { label: "Cube LH",   sub: "LeWM 52",  vals: [70, 71, 69],  ref: 52 },
-        { label: "Reach Std", sub: "LeWM 84",  vals: [81, 94, 97],  ref: 84 },
-        { label: "Reach LH",  sub: "no ref",   vals: [91, 98, 100], ref: null }
+        { label: "Two-Room Std", sub: "90 / 97.7",   vals: [90, 97.7, 99, 100] },
+        { label: "Push-T Std",   sub: "94 / 91.6",   vals: [94, 91.6, 98, 99] },
+        { label: "Cube Std",     sub: "75 / 99.7",   vals: [75, 99.7, 100, 100] },
+        { label: "Reacher Std",  sub: "84 / 97.6",   vals: [84, 97.6, 94, 97] },
+        { label: "4-Task Macro", sub: "85.8 / 96.7", vals: [85.8, 96.7, 97.8, 99.0] },
+        { label: "Push-T LH",    sub: "LeWM 38",     vals: [38, null, 72, 69] },
+        { label: "Cube LH",      sub: "LeWM 52",     vals: [52, null, 71, 69] }
       ]
     });
 
