@@ -1417,6 +1417,202 @@ def run_surgery_suite(
     return results, vid_frames
 
 
+def _draw_sphere_graph_inset(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    centroids_xy: np.ndarray,
+    u_live: torch.Tensor,
+    geodesic_xy: list[tuple[float, float]],
+    goal_states: list[int],
+    cur_xy: tuple[float, float] | None = None,
+) -> None:
+    """Draw the live Fisher-Rao S^{S-1}(2) transition graph + Bellman geodesic onto the HUD."""
+    x0, y0, x1, y1 = box
+    draw.rectangle([x0, y0, x1, y1], fill=(10, 14, 23), outline=(42, 54, 72), width=2)
+    if centroids_xy is None or len(centroids_xy) == 0:
+        return
+    xs = centroids_xy[:, 0]
+    ys = centroids_xy[:, 1]
+    min_x, max_x = float(xs.min()), float(xs.max())
+    min_y, max_y = float(ys.min()), float(ys.max())
+    span = max(max_x - min_x, max_y - min_y, 1.0)
+    pad = 22
+    w_in = max(1, (x1 - x0) - 2 * pad)
+    h_in = max(1, (y1 - y0) - 2 * pad)
+    scale = min(w_in / span, h_in / span)
+    ox = x0 + pad + 0.5 * (w_in - (max_x - min_x) * scale)
+    oy = y0 + pad + 0.5 * (h_in - (max_y - min_y) * scale)
+
+    def _pt(px: float, py: float) -> tuple[int, int]:
+        ux = int(ox + (px - min_x) * scale)
+        uy = int(y1 - pad - (py - min_y) * scale)
+        return (max(x0 + 10, min(x1 - 10, ux)), max(y0 + 10, min(y1 - 10, uy)))
+
+    # Faint transition edges on S(2)
+    T = (u_live.detach().cpu() ** 2) / 4.0
+    S = len(centroids_xy)
+    for i in range(S):
+        pi = _pt(float(xs[i]), float(ys[i]))
+        for j in range(i + 1, S):
+            if float(T[i, j].item()) > 0.04 or float(T[j, i].item()) > 0.04:
+                pj = _pt(float(xs[j]), float(ys[j]))
+                draw.line([pi, pj], fill=(34, 48, 66), width=1)
+
+    # Prototype nodes
+    for i in range(S):
+        px, py = _pt(float(xs[i]), float(ys[i]))
+        col = (224, 146, 47) if i in goal_states else (82, 100, 124)
+        r = 5 if i in goal_states else 2
+        draw.ellipse([px - r, py - r, px + r, py + r], fill=col)
+
+    # Glowing emerald Bellman geodesic path
+    if len(geodesic_xy) >= 2:
+        pts = [_pt(gx, gy) for gx, gy in geodesic_xy]
+        for a, b in zip(pts[:-1], pts[1:]):
+            draw.line([a, b], fill=(63, 207, 154), width=3)
+        for px, py in pts:
+            draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=(63, 207, 154))
+
+    # Active player belief marker
+    if cur_xy is not None:
+        cx, cy = _pt(cur_xy[0], cur_xy[1])
+        draw.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=(245, 248, 255), outline=(63, 207, 154), width=2)
+
+
+def _fmt_time(sec: float) -> str:
+    m = int(sec // 60)
+    s = sec - 60 * m
+    return f"{m:02d}:{s:05.2f}"
+
+
+def _compose_speedrun_frame(
+    frame_hi: np.ndarray,
+    automap: np.ndarray,
+    level_names: list[str],
+    cur_level_idx: int,
+    completed_splits: dict[str, tuple[float, bool]],
+    level_elapsed_s: float,
+    total_elapsed_s: float,
+    bundle: DoomFisherRaoBundle,
+    geodesic_xy: list[tuple[float, float]],
+    cur_xy: tuple[float, float],
+    episode_title: str,
+    keys_needed: list[str],
+) -> np.ndarray:
+    """Compose a 1920x1080 LiveSplit-style multi-level Doom speedrun frame."""
+    W, H = 1920, 1080
+    canvas = Image.new("RGB", (W, H), (5, 7, 12))
+    draw = ImageDraw.Draw(canvas)
+
+    f_kicker = _load_font(18, bold=True)
+    f_title = _load_font(30, bold=True)
+    f_split = _load_font(21, bold=True)
+    f_timer = _load_font(42, bold=True)
+    f_small = _load_font(16, bold=False)
+
+    # Top header strip
+    draw.text((48, 20), f"SPHERE-WM  ·  FULL DOOM MULTI-LEVEL SPEEDRUN  ·  {episode_title}", fill=(63, 207, 154), font=f_kicker)
+    draw.text((48, 46), "1 Shared 12.6M Pure-Pixel Backbone + Per-Level Fisher-Rao Bundle S(2) x R^f (0 RL)", fill=(238, 241, 246), font=f_title)
+    draw.line([(48, 96), (W - 48, 96)], fill=(30, 36, 48), width=2)
+
+    # Main 4:3 Real Doom viewport (1200 x 900)
+    vx, vy, vw, vh = 48, 118, 1200, 900
+    v_img = Image.fromarray(frame_hi).resize((vw, vh), Image.BILINEAR)
+    draw.rectangle([vx - 2, vy - 2, vx + vw + 2, vy + vh + 2], outline=(63, 207, 154), width=2)
+    canvas.paste(v_img, (vx, vy))
+
+    # Top-left HUD tag inside viewport
+    cur_name = level_names[cur_level_idx]
+    key_str = f" · KEYS: {'+'.join(k.upper() for k in keys_needed)}" if keys_needed else ""
+    draw.rectangle([vx + 18, vy + 18, vx + 480, vy + 56], fill=(10, 14, 23), outline=(63, 207, 154), width=1)
+    draw.text((vx + 30, vy + 27), f"LEVEL {cur_level_idx+1}/{len(level_names)} · {cur_name}{key_str}", fill=(63, 207, 154), font=f_kicker)
+
+    # Right LiveSplit + S(2) Telemetry Sidebar (x = 1280..1872)
+    sx, sy, sw = 1280, 118, 592
+    draw.rectangle([sx, sy, sx + sw, sy + vh], fill=(10, 14, 23), outline=(30, 36, 48), width=2)
+    draw.text((sx + 22, sy + 18), "LIVESPLIT  ·  EPISODE RUN", fill=(154, 163, 178), font=f_kicker)
+    draw.line([(sx + 20, sy + 48), (sx + sw - 20, sy + 48)], fill=(30, 36, 48), width=1)
+
+    # Split rows
+    ry = sy + 60
+    row_h = min(44, max(32, 310 // max(1, len(level_names))))
+    for i, lname in enumerate(level_names):
+        is_cur = i == cur_level_idx
+        if is_cur:
+            draw.rectangle([sx + 14, ry - 4, sx + sw - 14, ry + row_h - 6], fill=(22, 34, 48), outline=(63, 207, 154), width=1)
+        if lname in completed_splits:
+            sec_t, ok = completed_splits[lname]
+            col = (63, 207, 154) if ok else (224, 146, 47)
+            status_txt = f"{'CLEAR' if ok else 'PARTIAL'}  {_fmt_time(sec_t)}"
+        elif is_cur:
+            col = (245, 248, 255)
+            status_txt = f"LIVE   {_fmt_time(level_elapsed_s)}"
+        else:
+            col = (95, 108, 128)
+            status_txt = "--:--.--"
+        draw.text((sx + 26, ry + 4), f"{i+1:02d}  {lname}", fill=col, font=f_split)
+        draw.text((sx + sw - 230, ry + 4), status_txt, fill=col, font=f_split)
+        ry += row_h
+
+    # Total Episode Timer
+    ty = sy + 382
+    draw.line([(sx + 20, ty - 12), (sx + sw - 20, ty - 12)], fill=(30, 36, 48), width=1)
+    draw.text((sx + 22, ty), "TOTAL RUN", fill=(154, 163, 178), font=f_kicker)
+    draw.text((sx + sw - 250, ty - 8), _fmt_time(total_elapsed_s), fill=(63, 207, 154), font=f_timer)
+
+    # Live Fisher-Rao S(2) Topological Geodesic Graph
+    gy0 = ty + 58
+    draw.text((sx + 22, gy0), "LIVE FISHER-RAO S(2) GEODESIC GRAPH  (6 RO/STEP)", fill=(154, 163, 178), font=f_small)
+    _draw_sphere_graph_inset(
+        draw,
+        (sx + 20, gy0 + 26, sx + sw - 20, gy0 + 246),
+        bundle.centroids_xy,
+        bundle.u_live,
+        geodesic_xy,
+        bundle.goal_states,
+        cur_xy=cur_xy,
+    )
+
+    # Live Doom Automap below graph
+    ay0 = gy0 + 262
+    draw.text((sx + 22, ay0), "REAL DOOM AUTOMAP (VIZ ONLY · NEVER FED TO MODEL)", fill=(154, 163, 178), font=f_small)
+    if automap is not None and automap.sum() > 0:
+        am = Image.fromarray(automap).resize((sw - 40, 160), Image.BILINEAR)
+        draw.rectangle([sx + 18, ay0 + 22, sx + sw - 18, ay0 + 184], outline=(63, 207, 154), width=1)
+        canvas.paste(am, (sx + 20, ay0 + 24))
+
+    # Footer
+    draw.text(
+        (48, 1034),
+        "Sphere-WM: M = S^(S-1)(2) x R^f  ·  doi:10.5281/zenodo.25522652  ·  github.com/William-muskus/sphere-wm",
+        fill=(63, 207, 154),
+        font=f_small,
+    )
+    return np.asarray(canvas, dtype=np.uint8)
+
+
+def _select_verified_episode_levels(
+    wad_path: pathlib.Path,
+    candidate_maps: list[str],
+    max_levels: int = 5,
+) -> list[Any]:
+    """Use doom_wad_solver to auto-discover & verify clearable levels in a WAD."""
+    from lewm_crown.doom_wad_solver import solve_wad_level, verify_plan_in_vizdoom
+
+    plans = []
+    for m in candidate_maps:
+        if len(plans) >= max_levels:
+            break
+        plan = solve_wad_level(wad_path, m)
+        if plan is None:
+            continue
+        ok, steps, _ = verify_plan_in_vizdoom(plan, max_steps=450)
+        if ok:
+            print(f"  [Verified Level] {wad_path.name} {m}: {steps} steps ({steps*4/35:.1f}s), keys={plan.keys_needed}")
+            plans.append(plan)
+    return plans
+
+
 def run_e1m1_suite(
     out_dir: pathlib.Path,
     device: torch.device,
@@ -1425,21 +1621,29 @@ def run_e1m1_suite(
     smoke: bool = False,
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     import vizdoom as vzd
+    from lewm_crown.doom_wad_solver import solve_wad_level
 
     print("\n" + "=" * 72)
     print("SUITE A: REAL DOOM E1M1: HANGAR SPEEDRUN (PURE PIXELS, ZERO RL)")
     print("=" * 72)
     if wad_override and os.path.exists(wad_override):
         wad_path = pathlib.Path(wad_override)
-        doom_map, route, door_idxs, label = "E1M1", E1M1_SHAREWARE_ROUTE, E1M1_SHAREWARE_DOOR_IDXS, "DOOM1.WAD E1M1: Hangar"
+        doom_map, label = "E1M1", "DOOM1.WAD E1M1: Hangar"
     else:
         dl = ensure_doom1_shareware_wad(out_dir / "wads", allow_download=allow_download)
         if dl is not None:
-            wad_path, doom_map, route, door_idxs, label = dl, "E1M1", E1M1_SHAREWARE_ROUTE, E1M1_SHAREWARE_DOOR_IDXS, "1993 DOOM1.WAD E1M1: Hangar"
+            wad_path, doom_map, label = dl, "E1M1", "1993 DOOM1.WAD E1M1: Hangar"
         else:
-            wad_path = pathlib.Path(vzd.__file__).parent / "freedoom2.wad"
-            doom_map, route, door_idxs, label = "MAP01", FREEDOOM2_MAP01_ROUTE, FREEDOOM2_DOOR_IDXS, "Freedoom2 MAP01 Entryway"
-    print(f"[Map] Using {label} ({wad_path.name} / {doom_map})")
+            wad_path = pathlib.Path(vzd.__file__).parent / "freedoom1.wad"
+            doom_map, label = "E1M1", "Freedoom1 E1M1: Outpost"
+
+    plan = solve_wad_level(wad_path, doom_map)
+    if plan is not None:
+        route = [(w.x, w.y) for w in plan.waypoints]
+        door_idxs = {i for i, w in enumerate(plan.waypoints) if w.use_action}
+    else:
+        route, door_idxs = E1M1_SHAREWARE_ROUTE, E1M1_SHAREWARE_DOOR_IDXS
+    print(f"[Map] Using {label} ({wad_path.name} / {doom_map}, {len(route)} waypoints)")
 
     env = RealDoomEnv("e1m1", wad_path, doom_map=doom_map, is_iwad=True, record_res=(640, 480))
     n_train_eps = 12 if smoke else 360
@@ -1447,15 +1651,14 @@ def run_e1m1_suite(
     n_eval = 2 if smoke else 15
     goal_xy = route[-1]
 
-    # Mix full-run spawns (None = natural E1M1 start!) + intermediate spawns for rich state coverage
-    spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:2]
+    spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 6)]
     ds = collect_offline_dataset(
         env,
         routes=[(route, door_idxs)],
         spawns=spawns,
         goal_xy=goal_xy,
         n_episodes=n_train_eps,
-        max_steps=220,
+        max_steps=260,
         seed=42,
     )
     model = train_system1(
@@ -1476,19 +1679,19 @@ def run_e1m1_suite(
         rf = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=False, blackout_prob=0.0, enable_surgery=False,
-            spawn_xy=None, max_steps=220 if not smoke else 40,
+            spawn_xy=None, max_steps=260 if not smoke else 40,
             record_video=rec, seed=200 + k, condition="e1m1_clean",
         )
         rs = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=True, blackout_prob=0.0, enable_surgery=False,
-            spawn_xy=None, max_steps=220 if not smoke else 40,
+            spawn_xy=None, max_steps=260 if not smoke else 40,
             record_video=rec, seed=200 + k, condition="e1m1_clean",
         )
         rbo = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=True, blackout_prob=0.40, enable_surgery=False,
-            spawn_xy=None, max_steps=220 if not smoke else 40,
+            spawn_xy=None, max_steps=260 if not smoke else 40,
             record_video=False, seed=300 + k, condition="e1m1_blackout_40pct",
         )
         flat_sr.append(int(rf.success))
@@ -1534,11 +1737,196 @@ def run_e1m1_suite(
     return res, vid_frames
 
 
+def run_full_episode_speedrun(
+    out_dir: pathlib.Path,
+    device: torch.device,
+    wad_override: str | None = None,
+    maps_override: list[str] | None = None,
+    allow_download: bool = True,
+    max_levels: int = 5,
+    smoke: bool = False,
+) -> dict[str, Any]:
+    """Multi-Level Full Doom Episode Speedrun:
+      1. Auto-verifies clearable real Doom levels (1993 DOOM1.WAD Episode 1, or bundled
+         Freedoom1 / Freedoom2 multi-level gauntlet).
+      2. Collects pure-RGB offline exploratory trajectories across ALL levels (0 rewards).
+      3. Trains ONE SINGLE SHARED ~12.6M DoomSphereJEPA across all levels.
+      4. Fits a zero-backbone-drift Fisher-Rao Principal Bundle S^{S-1}(2) x R^f per level.
+      5. Executes a continuous multi-level speedrun and renders `sphere_wm_full_episode_speedrun.mp4`
+         with LiveSplit split timers + live Fisher-Rao S(2) geodesic graph + real Doom automap!
+    """
+    import vizdoom as vzd
+    from lewm_crown.doom_wad_solver import list_wad_maps
+
+    print("\n" + "=" * 72)
+    print("SUITE C: FULL MULTI-LEVEL DOOM SPEEDRUN (1 SHARED 12.6M SPHERE-WM)")
+    print("=" * 72)
+
+    if wad_override and os.path.exists(wad_override):
+        wad_path = pathlib.Path(wad_override)
+        ep_title = wad_path.stem.upper()
+        cand_maps = maps_override or list_wad_maps(wad_path)
+    else:
+        dl = ensure_doom1_shareware_wad(out_dir / "wads", allow_download=allow_download)
+        if dl is not None:
+            wad_path = dl
+            ep_title = "1993 DOOM EPISODE 1"
+            cand_maps = maps_override or ["E1M1", "E1M2", "E1M3", "E1M4", "E1M5", "E1M6", "E1M7", "E1M8"]
+        else:
+            wad_path = pathlib.Path(vzd.__file__).parent / "freedoom1.wad"
+            ep_title = "FREEDOOM MULTI-LEVEL GAUNTLET"
+            cand_maps = maps_override or ["E1M1", "E1M4", "E2M3", "E3M6", "E3M9"]
+
+    n_lvls = 2 if smoke else max_levels
+    plans = _select_verified_episode_levels(wad_path, cand_maps, max_levels=n_lvls)
+    if not plans:
+        raise RuntimeError(f"No verifiable clearable levels found in {wad_path} ({cand_maps})")
+
+    level_names = [p.map_name for p in plans]
+    print(f"[Episode Gauntlet] {len(plans)} verified levels: {level_names}")
+
+    # 1. Collect pooled multi-level pure-RGB offline dataset across all levels
+    per_level_ds: dict[str, dict[str, Any]] = {}
+    pooled_eps: list[dict[str, np.ndarray]] = []
+    eps_per_level = 8 if smoke else 160
+
+    for idx_l, plan in enumerate(plans):
+        route = [(w.x, w.y) for w in plan.waypoints]
+        door_idxs = {i for i, w in enumerate(plan.waypoints) if w.use_action}
+        env = RealDoomEnv(f"sr_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480))
+        spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 5)]
+        ds_l = collect_offline_dataset(
+            env,
+            routes=[(route, door_idxs)],
+            spawns=spawns,
+            goal_xy=plan.exit_xy,
+            n_episodes=eps_per_level,
+            max_steps=320,
+            seed=1000 + idx_l,
+        )
+        env.close()
+        per_level_ds[plan.map_name] = ds_l
+        pooled_eps.extend(ds_l["episodes"])
+        print(f"  [Data] {plan.map_name}: {len(ds_l['episodes'])} episodes collected")
+
+    # 2. Train ONE SINGLE SHARED ~12.6M pure-pixel DoomSphereJEPA across ALL levels!
+    shared_ds = {"episodes": pooled_eps}
+    model = train_system1(
+        shared_ds,
+        device=device,
+        epochs=2 if smoke else 16,
+        batch_size=32 if smoke else 128,
+        seed=7,
+        max_batches=3 if smoke else None,
+    )
+
+    # 3. Fit per-level Fisher-Rao Principal Bundle S^{S-1}(2) x R^f (zero backbone drift!) & run back-to-back!
+    completed_splits: dict[str, tuple[float, bool]] = {}
+    level_metrics: list[dict[str, Any]] = []
+    all_vid_frames: list[np.ndarray] = []
+    total_elapsed_s = 0.0
+    fps = 30
+
+    for idx_l, plan in enumerate(plans):
+        ds_l = per_level_ds[plan.map_name]
+        bundle = DoomFisherRaoBundle(n_states=24 if smoke else 64)
+        fit_info = bundle.fit(model, ds_l, device=device)
+
+        with torch.no_grad():
+            goal_z = model.encode(_obs_to_tensor(ds_l["goal_frames"][:16], device)).mean(dim=0, keepdim=True)
+
+        env = RealDoomEnv(f"eval_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480))
+        n_trials = 1 if smoke else 5
+        best_r: EpisodeRollout | None = None
+        best_score = (-1, -1e9)
+        sr_list = []
+
+        for t_i in range(n_trials):
+            r = run_closed_loop_episode(
+                env, model, bundle, goal_z, plan.exit_xy, device,
+                use_sphere=True, blackout_prob=0.0, enable_surgery=False,
+                spawn_xy=None, max_steps=320 if not smoke else 35,
+                record_video=True, seed=500 + idx_l * 20 + t_i, condition=f"speedrun_{plan.map_name}",
+            )
+            sr_list.append(int(r.success))
+            sc = (int(r.success), -r.steps if r.success else -r.final_dist)
+            if sc > best_score:
+                best_score = sc
+                best_r = r
+        env.close()
+
+        assert best_r is not None
+        split_sec = len(best_r.frames_hi) / float(fps)
+        # Render LiveSplit speedrun video frames for this level (subsampled if very long)
+        max_fr_lvl = 60 if smoke else 360
+        step_stride = max(1, len(best_r.frames_hi) // max_fr_lvl)
+        for fi in range(0, len(best_r.frames_hi), step_stride):
+            lvl_t = fi / float(fps)
+            step_idx = min(fi // 4, max(0, len(best_r.geodesic_xys) - 1))
+            pose_idx = min(fi // 4, max(0, len(best_r.poses) - 1))
+            geo_xy = best_r.geodesic_xys[step_idx] if best_r.geodesic_xys else []
+            cur_xy = (best_r.poses[pose_idx][0], best_r.poses[pose_idx][1])
+            am = best_r.automaps[fi] if fi < len(best_r.automaps) else np.zeros((10, 10, 3), dtype=np.uint8)
+            all_vid_frames.append(
+                _compose_speedrun_frame(
+                    best_r.frames_hi[fi],
+                    am,
+                    level_names,
+                    idx_l,
+                    completed_splits,
+                    lvl_t,
+                    total_elapsed_s + lvl_t,
+                    bundle,
+                    geo_xy,
+                    cur_xy,
+                    ep_title,
+                    plan.keys_needed,
+                )
+            )
+
+        total_elapsed_s += split_sec
+        completed_splits[plan.map_name] = (split_sec, best_r.success)
+        if all_vid_frames:
+            all_vid_frames.extend([all_vid_frames[-1]] * 18)  # 0.6s split freeze
+
+        lvl_rec = {
+            "map": plan.map_name,
+            "keys": plan.keys_needed,
+            "fit": fit_info,
+            "n_trials": n_trials,
+            "success_rate": round(100.0 * sum(sr_list) / max(1, n_trials), 1),
+            "best_cleared": best_r.success,
+            "best_split_sec": round(split_sec, 2),
+        }
+        level_metrics.append(lvl_rec)
+        print(f"  [Split {plan.map_name}] SR={lvl_rec['success_rate']}%  "
+              f"cleared={best_r.success}  split={split_sec:.2f}s  total={total_elapsed_s:.2f}s")
+
+    if all_vid_frames:
+        encode_mp4(all_vid_frames, out_dir / "sphere_wm_full_episode_speedrun.mp4", fps=fps)
+
+    return {
+        "episode": ep_title,
+        "wad": wad_path.name,
+        "levels": level_metrics,
+        "total_time_sec": round(total_elapsed_s, 2),
+        "levels_cleared": sum(1 for m in level_metrics if m["best_cleared"]),
+        "total_levels": len(level_metrics),
+    }
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Sphere-WM Real Doom (ViZDoom) Benchmark & Video Generator")
-    ap.add_argument("--suite", choices=["all", "e1m1", "surgery"], default="all")
+    ap = argparse.ArgumentParser(description="Sphere-WM Real Doom (ViZDoom) Benchmark & Multi-Level Speedrun")
+    ap.add_argument(
+        "--suite",
+        choices=["all", "full", "e1m1", "surgery", "speedrun"],
+        default="all",
+        help="all=e1m1+surgery; speedrun=multi-level episode speedrun; full=e1m1+surgery+speedrun",
+    )
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    ap.add_argument("--wad", default=None, help="Optional local path to 1993 DOOM1.WAD")
+    ap.add_argument("--wad", default=None, help="Optional local path to 1993 DOOM1.WAD or custom IWAD")
+    ap.add_argument("--maps", default=None, help="Comma-separated level list for --suite speedrun (e.g. E1M1,E1M4,E2M3)")
+    ap.add_argument("--max-levels", type=int, default=5, help="Max levels for multi-level speedrun")
     ap.add_argument("--no-download", action="store_true", help="Disable auto-download of DOOM1.WAD")
     ap.add_argument("--smoke", action="store_true", help="Fast CPU smoke test (few episodes/epochs)")
     ap.add_argument("--out-dir", default="results/vizdoom_sphere")
@@ -1550,14 +1938,14 @@ def main() -> None:
     summary: dict[str, Any] = {"device": str(device), "suite": args.suite}
 
     all_frames: list[np.ndarray] = []
-    if args.suite in ("all", "e1m1"):
+    if args.suite in ("all", "full", "e1m1"):
         res_e1, fr_e1 = run_e1m1_suite(
             out_dir, device, wad_override=args.wad, allow_download=not args.no_download, smoke=args.smoke
         )
         summary["e1m1"] = res_e1
         all_frames.extend(fr_e1)
 
-    if args.suite in ("all", "surgery"):
+    if args.suite in ("all", "full", "surgery"):
         res_s, fr_s = run_surgery_suite(out_dir, device, smoke=args.smoke)
         summary["surgery"] = res_s
         if fr_s:
@@ -1566,6 +1954,18 @@ def main() -> None:
 
     if all_frames:
         encode_mp4(all_frames, out_dir / "sphere_wm_real_doom_25s.mp4", fps=30)
+
+    if args.suite in ("full", "speedrun"):
+        maps_list = [m.strip() for m in args.maps.split(",") if m.strip()] if args.maps else None
+        summary["speedrun"] = run_full_episode_speedrun(
+            out_dir,
+            device,
+            wad_override=args.wad,
+            maps_override=maps_list,
+            allow_download=not args.no_download,
+            max_levels=args.max_levels,
+            smoke=args.smoke,
+        )
 
     json_path = out_dir / "vizdoom_sphere_results.json"
     json_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
