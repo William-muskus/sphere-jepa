@@ -6,6 +6,12 @@ from .fiber_quasimetric import (
     SubgoalActionPrior,
 )
 from .sphere_fiber_lewm import SADLSupplyLoss, SIGRegTorch, SphereFiberLeWM
+from .sphere_geometry import (
+    CausalSubspace,
+    FisherRaoSphereMap,
+    RolloutProcrustesRefiner,
+    first_hitting_cost,
+)
 from .sphere_planner import (
     DynamicsSubspaceProjector,
     FisherRaoSpherePlanner,
@@ -17,17 +23,21 @@ from .sphere_planner import (
 )
 
 __all__ = [
+    "CausalSubspace",
     "DynamicsSubspaceProjector",
     "FiberQuasimetricHead",
+    "FisherRaoSphereMap",
     "FisherRaoSpherePlanner",
     "LP2SubspaceObjective",
     "OnlineSurgeryPolicyWrapper",
     "PriorGuidedCEMSolver",
+    "RolloutProcrustesRefiner",
     "SADLSupplyLoss",
     "SIGRegTorch",
     "SphereBellmanObjective",
     "SphereFiberLeWM",
     "SubgoalActionPrior",
     "diagnose_sphere_planner",
+    "first_hitting_cost",
     "project_to_sphere_torch",
 ]

@@ -47,18 +47,42 @@
 
 ---
 
+## Drop-In on Any Frozen JEPA (Zero Retraining, Pure PyTorch)
+
+Want to try Sphere-WM's System-2 geometry on your own frozen JEPA encoder + predictor without pulling in any benchmark harness? [`lewm_crown/sphere_geometry.py`](lewm_crown/sphere_geometry.py) is a **standalone 550-line file with zero dependencies beyond `torch`** (also available as a composable planner in [`CleanJepa` PR #277](https://github.com/HappyFox001/CleanJepa/pull/277)):
+
+```python
+import torch
+from lewm_crown.sphere_geometry import (
+    CausalSubspace, FisherRaoSphereMap, RolloutProcrustesRefiner, first_hitting_cost,
+)
+
+# 1. Fit post-hoc on harvested trajectories from ANY frozen JEPA (zero backbone weight changes)
+sub = CausalSubspace(k_dyn=32).fit(z_t, a_t, z_next)                            # strips exogenous distractors
+refiner = RolloutProcrustesRefiner(rank_k=16).fit(z_pred_rollout, z_true)       # SO(D) de-drift (self-gates ON iff val MSE drops >=15%)
+sphere = FisherRaoSphereMap(n_states=64).fit([sub.project(ep) for ep in eps_z], eps_z)  # radius-2 Fisher-Rao Bellman map
+
+# 2. Score candidate trajectories with first-hitting J_reach + Bellman waypoints (or cut blocked edges in <0.15 ms)
+wp_sub, wp_amb, wp_mask = sphere.propose_waypoint(sub.project(z_cur), sub.project(z_goal))
+costs = first_hitting_cost(cand_traj, z_goal, refiner=refiner, subspace=sub,
+                           waypoint_sub=wp_sub, waypoint_mask=wp_mask, wp_weight=0.35)
+# sphere.edge_surgery(src_state, dst_state, damp=0.0)  # instant zero-gradient reroute if a doorway closes
+```
+
+---
+
 ## Repository Structure
 
 ```text
-lewm_crown/              # Sphere-WM: System-1 M=4 actor + SADL, System-2 Fisher-Rao
-                         #   sphere HMM + Bellman geodesics, Platonic refiner, SO(D) Cayley gauge,
-                         #   online surgery, multimodal fusion, symbolic bAbI, & all benchmark harnesses
-notebooks/               # 1-click Colab H100/A100/G4 notebooks for Phase 1 SWM, Grid9, & Phase 2 MuJoCo
+lewm_crown/              # Sphere-WM: standalone zero-dep sphere_geometry.py drop-in, System-1 M=4 actor + SADL,
+                         #   System-2 Fisher-Rao sphere HMM + Bellman geodesics, Platonic refiner, SO(D) Cayley gauge,
+                         #   online surgery, multimodal fusion, symbolic bAbI, Real Doom (ViZDoom), & benchmark harnesses
+notebooks/               # 1-click Colab H100/A100/G4 notebooks for Phase 1 SWM, Grid9, Phase 2 MuJoCo, & Real Doom
 paper/                   # LaTeX source (main.tex, references.bib, 7 figures) & compiled 24-page main.pdf
 docs/                    # GitHub Pages site, 94s 1080p film_v3.mp4, docs/videos/ rollouts, & 3D MiniDoom demo
 minidoom_env.py          # 64x64 first-person 3D raycasted MiniDoom bunker simulator
 results/                 # Committed JSON verification artifacts (3-seed surgery, 4-mod, LIBERO blackout, bAbI, Qwen)
-tests/                   # 68/68 cross-platform PyTorch unit & mathematical invariant tests
+tests/                   # 77/77 cross-platform PyTorch unit & mathematical invariant tests
 REPRODUCIBILITY.md       # Complete Table 1–9 & Figure 1–7 reproduction map (commands, notebooks, JSONs)
 ```
 
@@ -73,7 +97,7 @@ REPRODUCIBILITY.md       # Complete Table 1–9 & Figure 1–7 reproduction map 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run all 68/68 cross-platform PyTorch unit & mathematical invariant tests (Linux/CUDA, macOS, or CPU):
+# Run all 77/77 cross-platform PyTorch unit & mathematical invariant tests (Linux/CUDA, macOS, or CPU):
 pytest -v tests/
 ```
 
