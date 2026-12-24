@@ -19,7 +19,6 @@ import heapq
 import math
 import pathlib
 import struct
-from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -128,8 +127,8 @@ def _point_in_sector_bbox_dist(
     for s_idx, lines in sec_lines.items():
         if not lines:
             continue
-        xs = [l[0] for l in lines] + [l[2] for l in lines]
-        ys = [l[1] for l in lines] + [l[3] for l in lines]
+        xs = [seg[0] for seg in lines] + [seg[2] for seg in lines]
+        ys = [seg[1] for seg in lines] + [seg[3] for seg in lines]
         if px < min(xs) or px > max(xs) or py < min(ys) or py > max(ys):
             continue
         inside = False
@@ -341,55 +340,97 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
         return None
 
     # Reconstruct waypoint sequence + assign monotonic phase indices across key/switch subgoals
+    # Track unlocked tags per phase so closed tagged doors stay solid in 2D A* until opened.
     raw_wps: list[Waypoint] = []
+    raw_tmasks: list[int] = []
     cur: tuple[int, int, int] | None = goal_state
     while cur is not None:
         prev_st, wp = parent[cur]
         if wp is not None:
             raw_wps.append(wp)
+            raw_tmasks.append(cur[2])
         cur = prev_st
     raw_wps.reverse()
+    raw_tmasks.reverse()
 
     ex, ey, is_sw = exits[goal_state[0]]
     raw_wps.append(Waypoint(ex, ey, use_action=is_sw, kind="exit_switch" if is_sw else "exit_walk"))
+    raw_tmasks.append(goal_state[2])
 
-    # Refine path between key/door/switch/exit anchors using a 32-unit 2D wall-padded A*
-    # so waypoints follow smooth, collision-free corridor centerlines around corners & pillars.
-    walls: list[tuple[float, float, float, float]] = []
+    # Pre-parse static walls vs. tag-gated barriers for 20-unit 2D wall-padded A*
+    static_walls: list[tuple[float, float, float, float]] = []
+    tagged_walls: list[tuple[int, float, float, float, float]] = []
     for i in range(0, len(lumps["LINEDEFS"]), 14):
         v1, v2, flags, spec, _tag, s1, s2 = struct.unpack("<hhhhhhh", lumps["LINEDEFS"][i : i + 14])
         x1, y1 = float(verts[v1][0]), float(verts[v1][1])
         x2, y2 = float(verts[v2][0]), float(verts[v2][1])
+        spec_u = spec & 0xFFFF
         is_wall = (s2 < 0) or bool(flags & 1)
-        if not is_wall and s1 >= 0 and s2 >= 0 and (spec & 0xFFFF) == 0:
+        if not is_wall and s1 >= 0 and s2 >= 0 and spec_u == 0:
             sec1, sec2 = sides[s1][5], sides[s2][5]
             f1, c1, t1 = secs[sec1][0], secs[sec1][1], secs[sec1][6]
             f2, c2, t2 = secs[sec2][0], secs[sec2][1], secs[sec2][6]
-            if t1 == 0 and t2 == 0 and (abs(f1 - f2) > 24 or min(c1, c2) - max(f1, f2) < 56):
-                is_wall = True
+            if abs(f1 - f2) > 24 or min(c1, c2) - max(f1, f2) < 56:
+                if t1 == 0 and t2 == 0:
+                    is_wall = True
+                else:
+                    req_t = t2 if t2 != 0 else t1
+                    tagged_walls.append((req_t, x1, y1, x2, y2))
         if is_wall:
-            walls.append((x1, y1, x2, y2))
+            static_walls.append((x1, y1, x2, y2))
 
-    cell, pad = 32.0, 22.0
-    blocked: set[tuple[int, int]] = set()
-    for x1, y1, x2, y2 in walls:
-        gx0 = int(math.floor((min(x1, x2) - pad) / cell))
-        gx1 = int(math.ceil((max(x1, x2) + pad) / cell))
-        gy0 = int(math.floor((min(y1, y2) - pad) / cell))
-        gy1 = int(math.ceil((max(y1, y2) + pad) / cell))
-        dx, dy = x2 - x1, y2 - y1
-        l2 = dx * dx + dy * dy + 1e-9
-        for gx in range(gx0, gx1 + 1):
-            cx = (gx + 0.5) * cell
-            for gy in range(gy0, gy1 + 1):
-                cy = (gy + 0.5) * cell
-                t = max(0.0, min(1.0, ((cx - x1) * dx + (cy - y1) * dy) / l2))
-                if math.hypot(cx - (x1 + t * dx), cy - (y1 + t * dy)) < pad:
-                    blocked.add((gx, gy))
+    cell, pad = 20.0, 18.0
 
-    def _astar_2d(p0: tuple[float, float], p1: tuple[float, float]) -> list[tuple[float, float]]:
+    def _rasterize_walls(wall_segs: list[tuple[float, float, float, float]]) -> set[tuple[int, int]]:
+        blk: set[tuple[int, int]] = set()
+        for x1, y1, x2, y2 in wall_segs:
+            gx0 = int(math.floor((min(x1, x2) - pad) / cell))
+            gx1 = int(math.ceil((max(x1, x2) + pad) / cell))
+            gy0 = int(math.floor((min(y1, y2) - pad) / cell))
+            gy1 = int(math.ceil((max(y1, y2) + pad) / cell))
+            dx, dy = x2 - x1, y2 - y1
+            l2 = dx * dx + dy * dy + 1e-9
+            for gx in range(gx0, gx1 + 1):
+                cx = (gx + 0.5) * cell
+                for gy in range(gy0, gy1 + 1):
+                    cy = (gy + 0.5) * cell
+                    t = max(0.0, min(1.0, ((cx - x1) * dx + (cy - y1) * dy) / l2))
+                    if math.hypot(cx - (x1 + t * dx), cy - (y1 + t * dy)) < pad:
+                        blk.add((gx, gy))
+        return blk
+
+    static_blocked = _rasterize_walls(static_walls)
+    blocked_cache: dict[int, set[tuple[int, int]]] = {}
+
+    def _get_blocked(tmask: int) -> set[tuple[int, int]]:
+        if tmask in blocked_cache:
+            return blocked_cache[tmask]
+        extra = [
+            (x1, y1, x2, y2)
+            for req_t, x1, y1, x2, y2 in tagged_walls
+            if not (tmask & tag_to_bit.get(req_t, 0))
+        ]
+        blk = static_blocked | _rasterize_walls(extra) if extra else static_blocked
+        blocked_cache[tmask] = blk
+        return blk
+
+    def _astar_2d(
+        p0: tuple[float, float], p1: tuple[float, float], blocked: set[tuple[int, int]]
+    ) -> list[tuple[float, float]]:
         s = (int(math.floor(p0[0] / cell)), int(math.floor(p0[1] / cell)))
         t = (int(math.floor(p1[0] / cell)), int(math.floor(p1[1] / cell)))
+        # Snap start/target to nearest unblocked neighbor if an anchor lies right on a door/switch linedef
+        if s in blocked:
+            for rad in (1, 2):
+                cand = [
+                    (s[0] + dx, s[1] + dy)
+                    for dx in range(-rad, rad + 1)
+                    for dy in range(-rad, rad + 1)
+                    if (s[0] + dx, s[1] + dy) not in blocked
+                ]
+                if cand:
+                    s = min(cand, key=lambda c: math.hypot(c[0] - t[0], c[1] - t[1]))
+                    break
         pq_2d: list[tuple[float, float, tuple[int, int]]] = [(0.0, 0.0, s)]
         best_g: dict[tuple[int, int], float] = {s: 0.0}
         par_2d: dict[tuple[int, int], tuple[int, int] | None] = {s: None}
@@ -398,7 +439,7 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
             (-1, -1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (1, 1, 1.414),
         )
         exp = 0
-        while pq_2d and exp < 25000:
+        while pq_2d and exp < 60000:
             _, g_c, u = heapq.heappop(pq_2d)
             if u == t:
                 pts: list[tuple[float, float]] = []
@@ -415,6 +456,10 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
                 v = (u[0] + ox, u[1] + oy)
                 if v != t and v in blocked:
                     continue
+                # Disallow diagonal corner-cutting across 45-degree Doom walls!
+                if ox != 0 and oy != 0:
+                    if (u[0] + ox, u[1]) in blocked or (u[0], u[1] + oy) in blocked:
+                        continue
                 wpen = 0.6 if any((v[0] + ax, v[1] + ay) in blocked for ax, ay in ((-1, 0), (1, 0), (0, -1), (0, 1))) else 0.0
                 ng = g_c + dc + wpen
                 if ng < best_g.get(v, 1e18):
@@ -423,16 +468,17 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
                     heapq.heappush(pq_2d, (ng + math.hypot(t[0] - v[0], t[1] - v[1]), ng, v))
         return [p0, p1]
 
-    anchors = [w for w in raw_wps if w.kind != "nav"]
-    if not anchors or not anchors[-1].kind.startswith("exit"):
-        anchors.append(raw_wps[-1])
+    anchors = [(w, tm) for w, tm in zip(raw_wps, raw_tmasks) if w.kind != "nav"]
+    if not anchors or not anchors[-1][0].kind.startswith("exit"):
+        anchors.append((raw_wps[-1], raw_tmasks[-1]))
 
     cleaned: list[Waypoint] = []
     cur_pt = start_xy
     phase = 0
-    for aw in anchors:
-        seg = _astar_2d(cur_pt, (aw.x, aw.y))
-        for px, py in seg[1:-1:2]:
+    for aw, tm in anchors:
+        blk = _get_blocked(tm)
+        seg = _astar_2d(cur_pt, (aw.x, aw.y), blk)
+        for px, py in seg[1:-1:3]:
             cleaned.append(Waypoint(px, py, use_action=False, kind="nav", phase=phase))
         cleaned.append(Waypoint(aw.x, aw.y, use_action=aw.use_action, kind=aw.kind, phase=phase))
         if aw.kind in ("key", "switch"):
@@ -484,6 +530,7 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
     wp_i = 0
     stuck = 0
     last_xy = (0.0, 0.0)
+    used_wps: set[int] = set()
     for step in range(max_steps):
         if g.is_episode_finished():
             alive = not g.is_player_dead()
@@ -499,20 +546,32 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
 
         wp = plan.waypoints[min(wp_i, len(plan.waypoints) - 1)]
         d = math.hypot(wp.x - x, wp.y - y)
-        if d < (48.0 if wp.kind == "nav" else 42.0) and wp_i < len(plan.waypoints) - 1:
-            if wp.use_action:
+        thresh = 24.0 if wp.kind == "key" else (48.0 if wp.kind == "nav" else 42.0)
+        if d < thresh and wp_i < len(plan.waypoints) - 1:
+            if wp.use_action and wp_i not in used_wps:
                 _tap(g, [1, 0, 0, 1])
+                used_wps.add(wp_i)
             wp_i += 1
             wp = plan.waypoints[wp_i]
             d = math.hypot(wp.x - x, wp.y - y)
 
         target_ang = math.degrees(math.atan2(wp.y - y, wp.x - x)) % 360.0
         diff = ((target_ang - ang + 180.0) % 360.0) - 180.0
+        want_use_door = wp.use_action and wp.kind == "door" and wp_i not in used_wps and d < 92.0 and abs(diff) < 50.0
+        want_use_sw = wp.use_action and wp.kind in ("switch", "exit_switch") and d < 92.0 and abs(diff) < 50.0
         if stuck >= 6:
-            # Gentle wall-unstuck turn + USE tap
-            act = [1, 1, 0, 1] if (step // 6) % 2 == 0 else [1, 0, 1, 1]
-        elif wp.use_action and d < 100.0 and abs(diff) < 35.0:
-            act = [1, 0, 0, 1]
+            # Gentle wall-unstuck turn + periodic USE tap if a door closed
+            tap_u = 1 if stuck % 6 == 0 else 0
+            act = [1, 1, 0, tap_u] if (step // 5) % 2 == 0 else [1, 0, 1, tap_u]
+        elif want_use_door or want_use_sw:
+            if want_use_door:
+                used_wps.add(wp_i)
+            if diff > 18.0:
+                act = [1, 1, 0, 1]
+            elif diff < -18.0:
+                act = [1, 0, 1, 1]
+            else:
+                act = [1, 0, 0, 1]
         elif diff > 14.0:
             act = [1, 1, 0, 0] if abs(diff) < 38.0 else [0, 1, 0, 0]
         elif diff < -14.0:

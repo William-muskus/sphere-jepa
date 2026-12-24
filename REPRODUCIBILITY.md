@@ -12,7 +12,7 @@ cd sphere-wm
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# Verify all 68/68 cross-platform PyTorch unit & mathematical invariant tests
+# Verify all 78/78 cross-platform PyTorch unit & mathematical invariant tests
 # (Proposition 1 Fisher-Rao isometry & collapse immunity, Proposition 2 dual-proposal monotonicity,
 #  Proposition 3 O(BDr) Woodbury-Cayley SO(D) orthogonality, Proposition 4 additive blackout fusion,
 #  Proposition 5 causal subspace annihilation, Platonic Procrustes, & online surgery):

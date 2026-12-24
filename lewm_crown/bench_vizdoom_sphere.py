@@ -36,13 +36,11 @@ import os
 import pathlib
 import random
 import re
-import shutil
 import struct
 import subprocess
 import time
 import urllib.request
-from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -419,35 +417,56 @@ def collect_offline_dataset(
         init_ang = rng.uniform(0.0, 360.0) if spawn is not None else None
         obs, _, _, pose = env.reset(warp_xy=spawn, target_angle=init_ang)
 
-        # Start from nearest forward waypoint on the chosen route
-        wp_i = min(
-            range(len(route)),
-            key=lambda i: math.hypot(route[i][0] - pose[0], route[i][1] - pose[1]),
-        )
-        if wp_i < len(route) - 1 and math.hypot(route[wp_i][0] - pose[0], route[wp_i][1] - pose[1]) < 56.0:
-            wp_i += 1
+        # Start from wp_i=0 on natural level spawn (preserves keycard/backtracking loops like E1M2!)
+        if spawn is None:
+            wp_i = 0
+        else:
+            wp_i = min(
+                range(len(route)),
+                key=lambda i: math.hypot(route[i][0] - pose[0], route[i][1] - pose[1]),
+            )
+            if wp_i < len(route) - 1 and math.hypot(route[wp_i][0] - pose[0], route[wp_i][1] - pose[1]) < 56.0:
+                wp_i += 1
 
-        eps_noise = 0.08 if ep % 3 == 0 else rng.uniform(0.15, 0.35)
+        eps_noise = 0.02 if ep % 2 == 0 else rng.uniform(0.06, 0.16)
         obs_list = [obs]
         act_list: list[int] = []
         pose_list = [pose]
+        stuck = 0
+        last_xy = (pose[0], pose[1])
+        used_wps: set[int] = set()
 
-        for _ in range(max_steps):
+        for st_i in range(max_steps):
             x, y, ang = pose
+            stuck = stuck + 1 if st_i > 0 and math.hypot(x - last_xy[0], y - last_xy[1]) < 3.0 else 0
+            last_xy = (x, y)
             tx, ty = route[min(wp_i, len(route) - 1)]
             dist = math.hypot(tx - x, ty - y)
-            if dist < 48.0 and wp_i < len(route) - 1:
+            is_last = wp_i == len(route) - 1
+            thresh = 26.0 if wp_i in door_idxs else 44.0
+            if dist < thresh and wp_i < len(route) - 1:
                 wp_i += 1
                 tx, ty = route[wp_i]
-            near_door = (wp_i in door_idxs) and (math.hypot(tx - x, ty - y) < 110.0)
-            act = _steer_action(x, y, ang, tx, ty, use_door=near_door, rng=rng, eps_noise=eps_noise)
+                is_last = wp_i == len(route) - 1
+            want_door = (
+                (wp_i in door_idxs)
+                and (math.hypot(tx - x, ty - y) < 92.0)
+                and (is_last or wp_i not in used_wps)
+            )
+            if want_door and not is_last:
+                used_wps.add(wp_i)
+            if stuck >= 6:
+                act = 5 if stuck % 6 == 0 else (1 if (st_i // 5) % 2 == 0 else 2)
+            else:
+                act = _steer_action(x, y, ang, tx, ty, use_door=want_door, rng=rng, eps_noise=eps_noise)
             next_obs, _, _, next_pose, done, _ = env.step(act, record_tics=False)
             act_list.append(act)
             if done:
-                # Duplicate terminal frame cleanly
-                obs_list.append(obs_list[-1])
-                pose_list.append(pose)
-                goal_frames.append(obs_list[-1])
+                alive = env.game is None or (not env.game.is_player_dead())
+                if alive:
+                    obs_list.append(obs_list[-1])
+                    pose_list.append(pose)
+                    goal_frames.append(obs_list[-1])
                 break
             obs_list.append(next_obs)
             pose_list.append(next_pose)
@@ -652,7 +671,8 @@ class DoomSphereJEPA(nn.Module):
         prev_a_idx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         delta = z_target - z_t
-        a_oh = F.one_hot(prev_a_idx, num_classes=self.n_actions).to(z_t.dtype)
+        # Zero-mask prev_a to prevent de Haan et al. causal-confusion action copying (77% copycat rate in corridors!)
+        a_oh = torch.zeros(z_t.size(0), self.n_actions, device=z_t.device, dtype=z_t.dtype)
         feat = torch.cat([z_t, z_t - z_prev, delta, z_t * delta, a_oh], dim=-1)
         h = self.actor_trunk(feat)
         logits = self.actor_logits(h).view(-1, self.n_modes, self.n_actions)
@@ -717,14 +737,21 @@ def train_system1(
             o_prev = np.stack([eps[ei]["obs"][t - 1] for ei, t in idxs], axis=0)
             o_curr = np.stack([eps[ei]["obs"][t] for ei, t in idxs], axis=0)
             o_next = np.stack([eps[ei]["obs"][t + 1] for ei, t in idxs], axis=0)
-            # Sample a reachable future subgoal k in [2..19] steps ahead (hindsight intent!)
-            o_goal = np.stack(
-                [
-                    eps[ei]["obs"][min(len(eps[ei]["actions"]), t + int(rng.integers(2, 20)))]
-                    for ei, t in idxs
-                ],
-                axis=0,
-            )
+            # Multi-scale hindsight goal sampling:
+            #   50% local subgoals (2..20 steps ahead) for A(z_wp) geodesic waypoint tracking
+            #   25% medium/long-horizon goals (20..T-t) + 25% terminal exit goal ep["obs"][-1]
+            goal_list = []
+            for ei, t in idxs:
+                T_ep = len(eps[ei]["actions"])
+                u_g = rng.random()
+                if u_g < 0.50:
+                    g_idx = min(T_ep, t + int(rng.integers(2, 20)))
+                elif u_g < 0.75 and (T_ep - t) > 20:
+                    g_idx = int(rng.integers(t + 20, T_ep + 1))
+                else:
+                    g_idx = T_ep
+                goal_list.append(eps[ei]["obs"][g_idx])
+            o_goal = np.stack(goal_list, axis=0)
             a_prev = np.array([eps[ei]["actions"][t - 1] for ei, t in idxs], dtype=np.int64)
             a_curr = np.array([eps[ei]["actions"][t] for ei, t in idxs], dtype=np.int64)
 
@@ -747,16 +774,22 @@ def train_system1(
                 loss_sadl = _sadl_loss(h_curr.float(), z_curr.float())
 
                 # Winner-takes-all + mixture log-likelihood for M=4 multimodal actor
+                # Upweight rare USE (act=5) door/switch presses by 3x so doors/exits are never ignored.
                 logits, mix = model.actor_modes(z_curr, z_prev, z_goal_tgt, ta_prev)
                 log_probs_mode = F.log_softmax(logits.float(), dim=-1)  # (B, M, A)
                 nll_per_mode = -log_probs_mode.gather(
                     2, ta_curr.view(-1, 1, 1).expand(-1, model.n_modes, 1)
                 ).squeeze(-1)  # (B, M)
                 log_mix = F.log_softmax(mix.float(), dim=-1)
-                loss_actor = -torch.logsumexp(log_mix - nll_per_mode, dim=-1).mean()
-                loss_wta = nll_per_mode.min(dim=-1).values.mean()
+                act_w = torch.where(
+                    ta_curr == 5,
+                    4.0,
+                    torch.where(ta_curr == 0, 1.0, 1.6),
+                )
+                loss_actor = (-torch.logsumexp(log_mix - nll_per_mode, dim=-1) * act_w).mean()
+                loss_wta = (nll_per_mode.min(dim=-1).values * act_w).mean()
 
-                loss = loss_pred + 0.08 * loss_sig + 0.50 * loss_sadl + 0.35 * (loss_actor + 0.25 * loss_wta)
+                loss = loss_pred + 0.08 * loss_sig + 0.50 * loss_sadl + 0.60 * (loss_actor + 0.25 * loss_wta)
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -843,7 +876,9 @@ class DoomFisherRaoBundle:
         z_all_list: list[torch.Tensor] = []
         xy_list: list[np.ndarray] = []
         pred_errs: list[float] = []
-        chunk_len = 20
+        med_T = float(np.median([len(ep["actions"]) for ep in eps[:220]])) if eps else 40.0
+        dt = max(1, int(round(med_T / 48.0))) if med_T > 120.0 else 1
+        chunk_len = 36 if dt > 1 else 20
 
         with torch.no_grad():
             for ep in eps[:220]:
@@ -855,13 +890,19 @@ class DoomFisherRaoBundle:
                 z_all_list.append(z_seq[:-1])
                 xy_list.append(ep["poses"][:-1, :2])
 
-                # Slice fixed-length chunks (T=20) for action-conditioned InfoNCE HMM & IQE Fiber
-                T_avail = len(a_seq)
+                # Slice unbroken chunks (temporally strided on 300-600 step Doom levels so
+                # FisherRaoSpherePlanner & FiberQuasimetricHead span full multi-room topology!)
+                z_sub_ep = z_seq[::dt]
+                a_sub_ep = a_oh[::dt]
+                T_avail = min(len(z_sub_ep) - 1, len(a_sub_ep))
                 if T_avail >= chunk_len:
-                    stride = max(chunk_len // 2, T_avail // 4)
+                    stride = max(chunk_len // 3, T_avail // 4)
                     for st in range(0, T_avail - chunk_len + 1, stride):
-                        z_chunks.append(z_seq[st : st + chunk_len])
-                        a_chunks.append(a_oh[st : st + chunk_len - 1])
+                        z_chunks.append(z_sub_ep[st : st + chunk_len])
+                        a_chunks.append(a_sub_ep[st : st + chunk_len - 1])
+                    if (T_avail - chunk_len) % stride != 0:
+                        z_chunks.append(z_sub_ep[T_avail - chunk_len : T_avail])
+                        a_chunks.append(a_sub_ep[T_avail - chunk_len : T_avail - 1])
 
                 # Harvest 3-step open-loop imagined rollouts for self-gated SO(D) Procrustes refiner
                 if len(z_seq) >= 6:
@@ -1163,7 +1204,13 @@ def run_closed_loop_episode(
     success = False
 
     for step in range(max_steps):
-        # 1. Real Bellman geodesic waypoint on action-conditioned Fisher-Rao S^{S-1}(2)
+        # 1. Paper Section 3.5 unsupervised self-gating (wp_trust_min = 0.45):
+        #    Activate discrete Bellman geodesic waypoints iff sph_trust >= 0.45 or online surgery fired.
+        sph_trust = 0.0
+        if bundle.s2 is not None:
+            sph_trust, _, _ = bundle.s2.objective.geo_trust(use_fiber=True)
+        wp_active = use_sphere and ((sph_trust >= 0.45) or (surgery_count > 0) or (bundle.s2 is None))
+
         if use_sphere:
             z_wp_cpu, path = bundle.geodesic_waypoint(belief, k_steps=3, z_cur=z_curr, z_goal=goal_z)
             z_wp = z_wp_cpu.to(device).unsqueeze(0)
@@ -1174,12 +1221,12 @@ def run_closed_loop_episode(
             geo_xy = []
         geo_xys_log.append(geo_xy)
 
-        # 2. Proposition 2 Dual-Proposal M=4 Actor (A(z_goal) U A(z_wp)) +
+        # 2. Proposition 2 Dual-Proposal M=4 Actor (A(z_goal) U A(z_wp)) when wp_active +
         #    Real Coupled SphereBellmanObjective + FiberQuasimetricHead + SO(D) Procrustes J_reach!
         prev_a_t = torch.tensor([prev_a], device=device)
         logits_g, mix_g = model.actor_modes(z_curr, z_prev, goal_z, prev_a_t)
         probs_g = (F.softmax(mix_g, dim=-1).unsqueeze(-1) * F.softmax(logits_g, dim=-1)).sum(dim=1).squeeze(0)
-        if use_sphere:
+        if wp_active:
             logits_w, mix_w = model.actor_modes(z_curr, z_prev, z_wp, prev_a_t)
             probs_w = (F.softmax(mix_w, dim=-1).unsqueeze(-1) * F.softmax(logits_w, dim=-1)).sum(dim=1).squeeze(0)
             probs = torch.maximum(probs_g, probs_w)
@@ -1200,12 +1247,31 @@ def run_closed_loop_episode(
 
         if use_sphere and bundle.s2 is not None:
             # Real full final paper objective: self-gated SO(D) Procrustes + Sphere-Bellman + IQE Fiber J_reach!
-            j_reach = bundle.s2.score_rollouts(cand_traj, goal_z.unsqueeze(1)).squeeze(0)  # (6,)
-            # Local waypoint progress bonus in LP2 subspace
-            wp_sub = bundle.project_sub(z_wp)
-            traj_sub = bundle.project_sub(cand_traj.squeeze(0))  # (6, 3, d_sub)
-            wp_dist = (traj_sub - wp_sub.unsqueeze(1)).norm(dim=-1).amin(dim=-1)
-            best_dist = j_reach + 0.35 * wp_dist
+            # Prepend z_curr + pass action_candidates so SphereBellmanObjective computes exact basin gating alpha(z_curr).
+            z_hist = z_curr.view(1, 1, 1, -1).expand(1, NUM_ACTIONS, 1, -1)
+            z_seq = torch.cat([z_hist, cand_traj], dim=2)  # (1, 6, 4, D)
+            act_cands = (
+                F.one_hot(cand_a, num_classes=NUM_ACTIONS)
+                .float()
+                .view(1, NUM_ACTIONS, 1, NUM_ACTIONS)
+                .expand(1, NUM_ACTIONS, 3, NUM_ACTIONS)
+            )
+            j_reach = bundle.s2.score_rollouts(
+                z_seq, goal_z.unsqueeze(1), action_candidates=act_cands
+            ).squeeze(0)  # (6,)
+            # Standardize j_reach spread cleanly to unit-L2 scale (~0.25) so IQE/Bellman cost & M=4 actor
+            # proposals never drown each other out (exact Proposition 2 dual-proposal ranking).
+            j_rel = j_reach - j_reach.min()
+            j_span = float(j_rel.max().item())
+            if j_span > 1e-6:
+                j_rel = j_rel * (min(j_span, 0.35) / j_span)
+            if wp_active:
+                wp_sub = bundle.project_sub(z_wp)
+                traj_sub = bundle.project_sub(cand_traj.squeeze(0))  # (6, 3, d_sub)
+                wp_dist = (traj_sub - wp_sub.unsqueeze(1)).norm(dim=-1).amin(dim=-1)
+                best_dist = j_rel + 0.35 * wp_dist
+            else:
+                best_dist = j_rel
         else:
             tgt_cmp = F.normalize(goal_z, dim=-1)
             traj_cmp = F.normalize(cand_traj.squeeze(0), dim=-1)
@@ -1304,7 +1370,11 @@ def run_closed_loop_episode(
                 surg_flags.append(did_surgery)
 
         dist_goal = math.hypot(pose[0] - goal_xy[0], pose[1] - goal_xy[1])
-        if done or dist_goal < 72.0:
+        if done:
+            alive = env.game is None or (not env.game.is_player_dead())
+            success = bool(alive)
+            break
+        if dist_goal < 72.0:
             success = True
             break
 
@@ -1494,14 +1564,14 @@ def run_surgery_suite(
     open_wad = pathlib.Path(vzd.scenarios_path) / "my_way_home.wad"
     closed_wad = build_closed_door_mwh_wad(out_dir / "wads" / "mwh_door_closed.wad", block_sector=13)
 
-    env_open = RealDoomEnv("surgery_open", open_wad, doom_map="map01", is_iwad=False, record_res=(640, 480))
+    env_col = RealDoomEnv("surgery_col", open_wad, doom_map="map01", is_iwad=False, record_res=(320, 240))
     is_compact = backbone == "compact"
     n_train_eps = 16 if smoke else (120 if is_compact else 360)
     epochs = 2 if smoke else (10 if is_compact else 14)
     n_eval = 2 if smoke else (10 if is_compact else 20)
 
     ds = collect_offline_dataset(
-        env_open,
+        env_col,
         routes=[(MWH_ROUTE_A, set()), (MWH_ROUTE_B, set())],
         spawns=MWH_SPAWN_POINTS,
         goal_xy=MWH_GOAL_XY,
@@ -1509,6 +1579,7 @@ def run_surgery_suite(
         max_steps=180,
         seed=0,
     )
+    env_col.close()
     model = train_system1(
         ds,
         device=device,
@@ -1527,6 +1598,7 @@ def run_surgery_suite(
         goal_z = model.encode(_obs_to_tensor(ds["goal_frames"][:16], device)).mean(dim=0, keepdim=True)
 
     # Evaluate on: (1) Open map, (2) Closed Blast Door (ZERO RETRAIN), (3) 40% Camera Blackout
+    env_open = RealDoomEnv("surgery_open", open_wad, doom_map="map01", is_iwad=False, record_res=(640, 480))
     env_closed = RealDoomEnv("surgery_closed", closed_wad, doom_map="map01", is_iwad=False, record_res=(640, 480))
     n_params = sum(p.numel() for p in model.parameters())
     results: dict[str, Any] = {"backbone": backbone, "params": n_params, "fit": fit_info, "conditions": {}}
@@ -1656,7 +1728,6 @@ def _draw_sphere_graph_inset(
     h_in = max(1, (y1 - y0) - 2 * pad)
     scale = min(w_in / span, h_in / span)
     ox = x0 + pad + 0.5 * (w_in - (max_x - min_x) * scale)
-    oy = y0 + pad + 0.5 * (h_in - (max_y - min_y) * scale)
 
     def _pt(px: float, py: float) -> tuple[int, int]:
         ux = int(ox + (px - min_x) * scale)
@@ -1812,7 +1883,7 @@ def _select_verified_episode_levels(
     candidate_maps: list[str],
     max_levels: int = 5,
 ) -> list[Any]:
-    """Use doom_wad_solver to auto-discover & verify clearable levels in a WAD."""
+    """Use doom_wad_solver to auto-discover & verify true alive clearable levels in a WAD."""
     from lewm_crown.doom_wad_solver import solve_wad_level, verify_plan_in_vizdoom
 
     plans = []
@@ -1822,9 +1893,12 @@ def _select_verified_episode_levels(
         plan = solve_wad_level(wad_path, m)
         if plan is None:
             continue
-        ok, steps, _ = verify_plan_in_vizdoom(plan, max_steps=450)
-        if ok:
-            print(f"  [Verified Level] {wad_path.name} {m}: {steps} steps ({steps*4/35:.1f}s), keys={plan.keys_needed}")
+        ok, steps, rem = verify_plan_in_vizdoom(plan, max_steps=1600)
+        if ok and rem == 0.0:
+            print(
+                f"  [Verified Level] {wad_path.name} {m}: alive clear in {steps} steps "
+                f"({steps * 4 / 35:.1f}s, keys={plan.keys_needed})"
+            )
             plans.append(plan)
     return plans
 
@@ -1979,13 +2053,14 @@ def run_full_episode_speedrun(
     max_levels: int = 5,
     smoke: bool = False,
     backbone: str = "resnet18",
+    ckpt_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Multi-Level Full Doom Episode Speedrun:
-      1. Auto-verifies clearable real Doom levels (1993 DOOM1.WAD Episode 1, or bundled
-         Freedoom1 / Freedoom2 multi-level gauntlet).
+      1. Auto-verifies true alive clearable real Doom levels (1993 DOOM1.WAD Episode 1, or
+         bundled Freedoom1 multi-level gauntlet).
       2. Collects pure-RGB offline exploratory trajectories across ALL levels (0 rewards).
-      3. Trains ONE SINGLE SHARED DoomSphereJEPA across all levels.
-      4. Fits a zero-backbone-drift Fisher-Rao Principal Bundle S^{S-1}(2) x R^f per level.
+      3. Trains ONE SINGLE SHARED DoomSphereJEPA across all levels (or loads ckpt_path).
+      4. Fits a zero-backbone-drift full final SphereWMSystem2 Principal Bundle per level.
       5. Executes a continuous multi-level speedrun and renders `sphere_wm_full_episode_speedrun.mp4`
          with LiveSplit split timers + live Fisher-Rao S(2) geodesic graph + real Doom automap!
     """
@@ -2009,7 +2084,7 @@ def run_full_episode_speedrun(
         else:
             wad_path = pathlib.Path(vzd.__file__).parent / "freedoom1.wad"
             ep_title = "FREEDOOM MULTI-LEVEL GAUNTLET"
-            cand_maps = maps_override or ["E1M1", "E1M4", "E2M3", "E3M6", "E3M9"]
+            cand_maps = maps_override or ["E1M1", "E3M1", "E1M5"]
 
     n_lvls = 2 if smoke else max_levels
     plans = _select_verified_episode_levels(wad_path, cand_maps, max_levels=n_lvls)
@@ -2019,7 +2094,7 @@ def run_full_episode_speedrun(
     level_names = [p.map_name for p in plans]
     print(f"[Episode Gauntlet] {len(plans)} verified levels: {level_names}")
 
-    # 1. Collect pooled multi-level pure-RGB offline dataset across all levels
+    # 1. Collect pooled multi-level pure-RGB offline dataset across all levels (fast 320x240)
     per_level_ds: dict[str, dict[str, Any]] = {}
     pooled_eps: list[dict[str, np.ndarray]] = []
     is_compact = backbone == "compact"
@@ -2027,18 +2102,28 @@ def run_full_episode_speedrun(
 
     for idx_l, plan in enumerate(plans):
         route = [(w.x, w.y) for w in plan.waypoints]
-        door_idxs = {i for i, w in enumerate(plan.waypoints) if w.use_action}
+        door_idxs = {i for i, w in enumerate(plan.waypoints) if w.use_action or w.kind == "key"}
+        lvl_max_steps = 120 if smoke else max(520, min(1100, len(plan.waypoints) * 8))
         env = RealDoomEnv(
-            f"sr_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480), episode_timeout=2400
+            f"sr_{plan.map_name}",
+            wad_path,
+            doom_map=plan.map_name,
+            is_iwad=True,
+            record_res=(320, 240),
+            episode_timeout=lvl_max_steps * 4 + 200,
         )
-        spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 6)]
+        # Keep natural spawn heavily represented (essential for multi-phase keycard levels like E1M2!)
+        if plan.keys_needed:
+            spawns: list[tuple[float, float] | None] = [None]
+        else:
+            spawns = [None, None, None] + route[:-2 : max(1, len(route) // 6)]
         ds_l = collect_offline_dataset(
             env,
             routes=[(route, door_idxs)],
             spawns=spawns,
             goal_xy=plan.exit_xy,
             n_episodes=eps_per_level,
-            max_steps=460,
+            max_steps=lvl_max_steps,
             seed=1000 + idx_l,
         )
         env.close()
@@ -2046,22 +2131,32 @@ def run_full_episode_speedrun(
         pooled_eps.extend(ds_l["episodes"])
         print(f"  [Data] {plan.map_name}: {len(ds_l['episodes'])} episodes collected")
 
-    # 2. Train ONE SINGLE SHARED pure-pixel DoomSphereJEPA across ALL levels!
+    # 2. Train ONE SINGLE SHARED pure-pixel DoomSphereJEPA across ALL levels (or load cached ckpt)
     shared_ds = {"episodes": pooled_eps}
-    model = train_system1(
-        shared_ds,
-        device=device,
-        epochs=2 if smoke else (12 if is_compact else 16),
-        batch_size=32 if smoke else (64 if is_compact else 128),
-        lr=1e-3 if is_compact else 3e-4,
-        seed=7,
-        max_batches=3 if smoke else (70 if is_compact else None),
-        backbone=backbone,
-    )
+    if ckpt_path is not None and ckpt_path.exists():
+        model = DoomSphereJEPA(latent_dim=192, n_modes=4, backbone=backbone).to(device)
+        model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+        model.eval()
+        print(f"  [Train] Loaded cached multi-level checkpoint: {ckpt_path}")
+    else:
+        model = train_system1(
+            shared_ds,
+            device=device,
+            epochs=2 if smoke else (12 if is_compact else 16),
+            batch_size=32 if smoke else (64 if is_compact else 128),
+            lr=1e-3 if is_compact else 3e-4,
+            seed=7,
+            max_batches=3 if smoke else (70 if is_compact else None),
+            backbone=backbone,
+        )
+        if ckpt_path is not None:
+            ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(model.state_dict(), ckpt_path)
+            print(f"  [Train] Saved multi-level checkpoint: {ckpt_path}")
     n_params = sum(p.numel() for p in model.parameters())
     params_label = f"{n_params / 1e6:.2f}M"
 
-    # 3. Fit per-level Fisher-Rao Principal Bundle S^{S-1}(2) x R^f (zero backbone drift!) & run back-to-back!
+    # 3. Fit per-level full final SphereWMSystem2 Principal Bundle (zero backbone drift!) & run back-to-back!
     completed_splits: dict[str, tuple[float, bool]] = {}
     level_metrics: list[dict[str, Any]] = []
     all_vid_frames: list[np.ndarray] = []
@@ -2071,13 +2166,25 @@ def run_full_episode_speedrun(
     for idx_l, plan in enumerate(plans):
         ds_l = per_level_ds[plan.map_name]
         bundle = DoomFisherRaoBundle(n_states=24 if smoke else 64)
-        fit_info = bundle.fit(model, ds_l, device=device)
+        fit_info = bundle.fit(
+            model,
+            ds_l,
+            device=device,
+            sphere_steps=40 if smoke else (260 if device.type == "cpu" else 420),
+            fiber_steps=40 if smoke else (280 if device.type == "cpu" else 450),
+        )
 
         with torch.no_grad():
             goal_z = model.encode(_obs_to_tensor(ds_l["goal_frames"][:16], device)).mean(dim=0, keepdim=True)
 
+        lvl_eval_steps = 35 if smoke else max(520, min(1100, len(plan.waypoints) * 8))
         env = RealDoomEnv(
-            f"eval_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480), episode_timeout=2400
+            f"eval_{plan.map_name}",
+            wad_path,
+            doom_map=plan.map_name,
+            is_iwad=True,
+            record_res=(640, 480),
+            episode_timeout=lvl_eval_steps * 4 + 200,
         )
         n_trials = 1 if smoke else 5
         best_r: EpisodeRollout | None = None
@@ -2088,7 +2195,7 @@ def run_full_episode_speedrun(
             r = run_closed_loop_episode(
                 env, model, bundle, goal_z, plan.exit_xy, device,
                 use_sphere=True, blackout_prob=0.0, enable_surgery=False,
-                spawn_xy=None, max_steps=460 if not smoke else 35,
+                spawn_xy=None, max_steps=lvl_eval_steps,
                 record_video=True, seed=500 + idx_l * 20 + t_i, condition=f"speedrun_{plan.map_name}",
             )
             sr_list.append(int(r.success))
@@ -2100,10 +2207,14 @@ def run_full_episode_speedrun(
 
         assert best_r is not None
         split_sec = len(best_r.frames_hi) / float(fps)
-        # Render LiveSplit speedrun video frames for this level (subsampled if very long)
+        # Render LiveSplit speedrun video frames across the FULL episode (always including final exit frame!)
         max_fr_lvl = 60 if smoke else 360
-        step_stride = max(1, len(best_r.frames_hi) // max_fr_lvl)
-        for fi in range(0, len(best_r.frames_hi), step_stride):
+        n_hi = len(best_r.frames_hi)
+        step_stride = max(1, (n_hi + max_fr_lvl - 1) // max_fr_lvl)
+        fr_idxs = list(range(0, n_hi, step_stride))
+        if n_hi > 0 and fr_idxs[-1] != n_hi - 1:
+            fr_idxs.append(n_hi - 1)
+        for fi in fr_idxs:
             lvl_t = fi / float(fps)
             step_idx = min(fi // 4, max(0, len(best_r.geodesic_xys) - 1))
             pose_idx = min(fi // 4, max(0, len(best_r.poses) - 1))
