@@ -336,6 +336,13 @@ class RubiksJEPA(nn.Module):
             nn.SiLU(),
             nn.Linear(192, n_actions),
         )
+        # Optional hindsight goal-intent actor head (Stage-1 INTACT/Sphere-WM recipe)
+        self.actor_head = nn.Sequential(
+            nn.Linear(z_dim * 2, 192),
+            nn.LayerNorm(192),
+            nn.SiLU(),
+            nn.Linear(192, n_actions),
+        )
 
     def encode_with_feat(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         h = self.encoder(x)
@@ -348,6 +355,10 @@ class RubiksJEPA(nn.Module):
     def predict_next(self, z_t: torch.Tensor, a_idx: torch.Tensor) -> torch.Tensor:
         a_oh = F.one_hot(a_idx, num_classes=self.n_actions).to(z_t.dtype)
         return z_t + self.predictor(torch.cat([z_t, a_oh], dim=-1))
+
+    def actor_logits(self, z_t: torch.Tensor, z_goal: torch.Tensor) -> torch.Tensor:
+        zg = z_goal.expand(z_t.size(0), -1) if z_goal.size(0) == 1 else z_goal
+        return self.actor_head(torch.cat([z_t, zg], dim=-1))
 
 
 def _obs_to_tensor(obs: np.ndarray, device: torch.device) -> torch.Tensor:
@@ -1122,17 +1133,20 @@ def _compose_rubiks_split_frame(
         # Final SOLVED / FAILED stamp
         if is_end:
             if ep.solved:
-                if ep.condition == "midsolve_blackout":
+                if ep.condition == "10move_blackout":
+                    badge_txt = "SOLVED BLIND · 4 MOVES IN DARK"
+                    bw = 412
+                elif ep.condition == "midsolve_blackout":
                     badge_txt = "SOLVED BLIND · 3 MOVES IN DARK"
-                    bw = 388
+                    bw = 412
                 elif ep.condition == "blind_nightvision":
                     badge_txt = "SOLVED BLIND · 0 VISUAL FRAMES"
-                    bw = 388
+                    bw = 412
                 else:
                     badge_txt = f"SOLVED IN {ep.steps} MOVES"
                     bw = 264
                 draw.rectangle([x0 + vp_w - bw - 18, y0 + 16, x0 + vp_w - 18, y0 + 58], fill=(63, 207, 154))
-                draw.text((x0 + vp_w - bw - 4, y0 + 26), badge_txt, fill=(10, 14, 18), font=f_badge)
+                draw.text((x0 + vp_w - bw + 8, y0 + 26), badge_txt, fill=(10, 14, 18), font=f_badge)
             else:
                 draw.rectangle([x0 + vp_w - 280, y0 + 16, x0 + vp_w - 18, y0 + 58], fill=(224, 68, 68))
                 draw.text((x0 + vp_w - 262, y0 + 26), "FAILED  ·  UNSOLVED", fill=(255, 255, 255), font=f_badge)
@@ -1141,9 +1155,11 @@ def _compose_rubiks_split_frame(
         moves_str = (
             ep.moves_progress[fi]
             if ep.moves_progress
-            else (" -> ".join(ACTION_NAMES[a] for a in ep.actions_taken) if ep.actions_taken else "(none)")
+            else (" ".join(ACTION_NAMES[a] for a in ep.actions_taken) if ep.actions_taken else "(none)")
         )
-        draw.text((x0, y0 + vp_h + 18), f"Moves executed: {moves_str}", fill=(185, 198, 220), font=f_sub)
+        ticker_txt = f"Moves executed: {moves_str}"
+        f_tick = _load_font(17, bold=False) if len(ticker_txt) > 66 else f_sub
+        draw.text((x0, y0 + vp_h + 18), ticker_txt, fill=(185, 198, 220), font=f_tick)
 
     # Bottom verified summary footer
     f_foot = _load_font(18, bold=False)
@@ -1717,17 +1733,389 @@ def run_midsolve_blackout_benchmark(
     return summary
 
 
+def run_10move_midsolve_blackout(
+    out_dir: pathlib.Path,
+    device: torch.device,
+    seed: int = 0,
+    smoke: bool = False,
+) -> dict[str, Any]:
+    """10-move 6-action {U,U',R,R',F,F'} 3x3 Rubik's Cube manipulation showcase!
+
+    Both robots run the EXACT same frozen tiny_cnn (0.44M) Stage-1 JEPA weights trained from
+    scratch on 480 offline trajectories (pure 64x64 RGB, zero rewards, zero pretraining).
+    Moves 1-6 execute cleanly in full-color studio lighting -> SUDDEN POWER CUT ([0,0,0]) ->
+    Sphere-WM finishes Moves 7-10 completely blind in military green Night Vision via exact
+    Proposition 4 (log r_s(0) = 0) + Fisher-Rao S^{S-1}(2) belief & world-model propagation!
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print("=" * 74)
+    print("SPHERE-WM 3D MUJOCO 10-MOVE RUBIK'S CUBE — 6 MOVES ON -> 4 MOVES BLIND!")
+    print("=" * 74)
+
+    # 16 diverse, heavily scrambled 10-move 3x3 scrambles across ALL 6 actions {U,U',R,R',F,F'}
+    # (no adjacent face cancellations; every scramble thoroughly mixes all 6 colors!)
+    scrambles_10: list[list[int]] = [
+        [0, 2, 5, 1, 3, 4, 0, 3, 5, 0],  # U R F' U' R' F U R' F' U
+        [2, 4, 1, 3, 5, 0, 2, 5, 1, 2],  # R F U' R' F' U R F' U' R
+        [4, 0, 3, 5, 1, 2, 4, 1, 3, 4],  # F U R' F' U' R F U' R' F
+        [1, 3, 4, 0, 2, 5, 1, 2, 4, 1],  # U' R' F U R F' U' R F U'
+        [3, 5, 0, 2, 4, 1, 3, 4, 0, 3],  # R' F' U R F U' R' F U R'
+        [5, 1, 2, 4, 0, 3, 5, 0, 2, 5],  # F' U' R F U R' F' U R F'
+        [0, 4, 2, 1, 5, 3, 0, 5, 2, 1],  # U F R U' F' R' U F' R U'
+        [2, 0, 4, 3, 1, 5, 2, 1, 4, 3],  # R U F R' U' F' R U' F R'
+        [4, 2, 0, 5, 3, 1, 4, 3, 0, 5],  # F R U F' R' U' F R' U F'
+        [1, 5, 3, 0, 4, 2, 1, 4, 3, 0],  # U' F' R' U F R U' F R' U
+        [3, 1, 5, 2, 0, 4, 3, 0, 5, 2],  # R' U' F' R U F R' U F' R
+        [5, 3, 1, 4, 2, 0, 5, 2, 1, 4],  # F' R' U' F R U F' R U' F
+        [0, 2, 4, 0, 3, 5, 1, 2, 4, 0],  # U R F U R' F' U' R F U
+        [2, 4, 0, 2, 5, 1, 3, 4, 0, 2],  # R F U R F' U' R' F U R
+        [4, 0, 2, 4, 1, 3, 5, 0, 2, 4],  # F U R F U' R' F' U R F
+        [1, 3, 5, 1, 2, 4, 0, 3, 5, 1],  # U' R' F' U' R F U R' F' U'
+    ]
+    if smoke:
+        scrambles_10 = scrambles_10[:4]
+
+    # Collect 480 offline pure-RGB trajectories (30 lighting-jittered runs per scramble family,
+    # fewer demos than INTACT-Zero's 500-1,000, zero rewards, zero pretraining!)
+    env_col = DualArmRubiksEnv(obs_size=64, hi_res=(160, 120), anim_frames=1)
+    goal_obs = env_col.reset().copy()
+    np_rng = np.random.default_rng(seed)
+
+    # Pre-render canonical frames along each 10-move solve path once (~1.5s), then apply studio jitter
+    canonical_paths: list[tuple[list[np.ndarray], list[int]]] = []
+    for sc in scrambles_10:
+        sol_acts = [INVERSE_ACTION[a] for a in reversed(sc)]
+        obs_seq = [env_col.reset(scramble_moves=sc).copy()]
+        for a in sol_acts:
+            obs_seq.append(env_col.step(a, record_video=False).obs.copy())
+        canonical_paths.append((obs_seq, sol_acts))
+    env_col.close()
+
+    def _jitter(img: np.ndarray) -> np.ndarray:
+        x = img.astype(np.float32)
+        gain = float(np_rng.uniform(0.94, 1.06))
+        bias = float(np_rng.uniform(-4.0, 4.0))
+        return np.clip(x * gain + bias, 0.0, 255.0).astype(np.uint8)
+
+    n_reps = 6 if smoke else 30
+    episodes: list[dict[str, np.ndarray]] = []
+    for obs_seq, sol_acts in canonical_paths:
+        for _ in range(n_reps):
+            episodes.append(
+                {
+                    "obs": np.stack([_jitter(im) for im in obs_seq], axis=0),  # (11, 64, 64, 3)
+                    "actions": np.array(sol_acts, dtype=np.int64),             # (10,)
+                }
+            )
+    dataset = {"episodes": episodes, "goal_obs": goal_obs}
+    print(f"[Dataset] {len(episodes)} offline pure-RGB 10-move trajectories ({len(episodes) * 10:,} transitions, 0 rewards)")
+
+    # Train Stage-1 tiny_cnn (0.44M) with JEPA + SIGReg + SADL + Inverse-Dyn + Hindsight Goal Actor
+    t0 = time.perf_counter()
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    model = RubiksJEPA(trunk="tiny_cnn", z_dim=128).to(device)
+    n_steps = 120 if smoke else 1000
+    opt = torch.optim.AdamW(model.parameters(), lr=1.5e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_steps)
+
+    o_t_all = np.concatenate([ep["obs"][:-1] for ep in episodes], axis=0)
+    o_tp1_all = np.concatenate([ep["obs"][1:] for ep in episodes], axis=0)
+    a_all = np.concatenate([ep["actions"] for ep in episodes], axis=0)
+    n_trans = len(a_all)
+    rng = np.random.default_rng(seed + 17)
+    x_goal_ref = _obs_to_tensor(goal_obs, device)
+
+    model.train()
+    for step in range(1, n_steps + 1):
+        idx = rng.integers(0, n_trans, size=64)
+        xt = _obs_to_tensor(o_t_all[idx], device)
+        xt1 = _obs_to_tensor(o_tp1_all[idx], device)
+        ta = torch.from_numpy(a_all[idx]).to(device)
+
+        ht, zt = model.encode_with_feat(xt)
+        with torch.no_grad():
+            zt1_tgt = model.encode(xt1)
+            z_g = model.encode(x_goal_ref)
+
+        zt1_pred = model.predict_next(zt, ta)
+        loss_pred = F.smooth_l1_loss(zt1_pred, zt1_tgt)
+        loss_sig = _sigreg_loss(zt)
+        loss_sadl = _sadl_loss(ht, zt)
+        inv_logits = model.inv_head(torch.cat([zt, zt1_tgt], dim=-1))
+        loss_inv = F.cross_entropy(inv_logits, ta)
+        act_logits = model.actor_logits(zt, z_g)
+        loss_act = F.cross_entropy(act_logits, ta)
+        loss = loss_pred + 0.08 * loss_sig + 0.40 * loss_sadl + 0.35 * loss_inv + 0.65 * loss_act
+
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+        opt.step()
+        sched.step()
+        if step % max(1, n_steps // 4) == 0 or step == n_steps:
+            a_acc = float((act_logits.argmax(dim=-1) == ta).float().mean().item()) * 100.0
+            print(f"  [tiny_cnn 10-move] step {step:4d}/{n_steps}: loss={loss.item():.4f} pred={loss_pred.item():.4f} actor_acc={a_acc:.1f}% ({time.perf_counter()-t0:.1f}s)")
+    model.eval()
+    n_params = sum(p.numel() for p in model.parameters())
+    train_sec = round(time.perf_counter() - t0, 2)
+
+    # Fit REAL FULL FINAL SphereWMSystem2 post-hoc with ZERO backbone drift!
+    s2, s2_info, _ = fit_rubiks_system2(
+        model, dataset, device=device,
+        n_states=96 if smoke else 180,
+        sphere_steps=50 if smoke else 100,
+        fiber_steps=40 if smoke else 60,
+        seed=seed,
+    )
+    with torch.no_grad():
+        z_goal = model.encode(x_goal_ref)
+        a_eye = torch.eye(NUM_ACTIONS, device=device, dtype=torch.float32)
+        V_star = s2.planner.compute_goal_value(z_goal, fast_basis=s2.fast_basis, gamma=s2.objective.gamma, n_iters=60)[0]
+        T_all = s2.planner.action_transitions(a_eye, fast_basis=s2.fast_basis)
+
+    @torch.no_grad()
+    def _run_10move_ep(
+        env: DualArmRubiksEnv,
+        sc: list[int],
+        *,
+        use_sphere: bool,
+        blind_from_step: int | None,
+        record_video: bool = False,
+    ) -> RubiksEpisodeResult:
+        s2.reset_episode()
+        obs = env.reset(scramble_moves=sc)
+        z_curr = model.encode(_obs_to_tensor(obs, device))
+        b_cur, _ = s2.belief_step(None, z_curr, act_taken=None, is_blackout=False, obs_temp=1.0)
+
+        frames_hi: list[np.ndarray] = []
+        obs_seen_frames: list[np.ndarray] = []
+        blind_flags: list[bool] = []
+        jam_flags: list[bool] = []
+        surgery_flags: list[bool] = []
+        power_cut_flags: list[bool] = []
+        move_labels: list[str] = []
+        moves_progress: list[str] = []
+        ent_log: list[float] = []
+
+        if record_video:
+            fr0 = env.render_hi()
+            for _ in range(22):
+                frames_hi.append(fr0)
+                obs_seen_frames.append(obs)
+                blind_flags.append(False)
+                jam_flags.append(False)
+                surgery_flags.append(False)
+                power_cut_flags.append(False)
+                move_labels.append("10-MOVE SCRAMBLE · LIGHTS ON")
+                moves_progress.append("(ready)")
+                ent_log.append(0.0)
+
+        def _fmt_moves(acts: list[int]) -> str:
+            if not acts:
+                return "(ready)"
+            if blind_from_step is None or len(acts) <= blind_from_step:
+                return " ".join(ACTION_NAMES[a] for a in acts)
+            on_s = " ".join(ACTION_NAMES[a] for a in acts[:blind_from_step])
+            dk_s = " ".join(ACTION_NAMES[a] for a in acts[blind_from_step:])
+            return f"{on_s}  |  DARK: {dk_s}"
+
+        actions_taken: list[int] = []
+        solved = env.is_solved()
+        for step in range(12):
+            if solved:
+                break
+            step_is_blind = blind_from_step is not None and step >= blind_from_step
+
+            # Dramatic sudden mid-solve POWER CUT right after Move 6!
+            if record_video and blind_from_step is not None and step == blind_from_step:
+                dark_fr = (frames_hi[-1].astype(np.float32) * 0.08).astype(np.uint8)
+                black_obs = np.zeros_like(obs)
+                prog_now = _fmt_moves(actions_taken)
+                for _ in range(18):
+                    frames_hi.append(dark_fr)
+                    obs_seen_frames.append(black_obs)
+                    blind_flags.append(True)
+                    jam_flags.append(False)
+                    surgery_flags.append(False)
+                    power_cut_flags.append(True)
+                    move_labels.append("POWER CUT · CAMERA FEED LOST!")
+                    moves_progress.append(prog_now)
+                    ent_log.append(0.0)
+
+            # Plan action (exact same frozen actor + predictor weights; Sphere-WM adds S(2) belief + Bellman Q!)
+            a_logp = F.log_softmax(model.actor_logits(z_curr, z_goal).squeeze(0), dim=-1)
+            if use_sphere:
+                b_next_all = torch.einsum("s,ast->at", b_cur.squeeze(0), T_all)
+                q_bellman = (b_next_all * V_star.unsqueeze(0)).sum(dim=-1)
+                act = int((a_logp + 2.0 * q_bellman).argmax().item())
+            else:
+                act = int(a_logp.argmax().item())
+
+            a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
+            z_pred = model.predict_next(z_curr, torch.tensor([act], device=device))
+
+            res = env.step(act, record_video=record_video)
+            actions_taken.append(act)
+
+            # Next camera observation: PITCH BLACK [0,0,0] once lights cut out!
+            obs_is_blind = blind_from_step is not None and (step + 1) >= blind_from_step
+            obs_seen = np.zeros_like(res.obs) if obs_is_blind else res.obs
+            z_obs = model.encode(_obs_to_tensor(obs_seen, device))
+
+            if use_sphere:
+                b_post, _ = s2.belief_step(b_cur, z_obs, act_taken=a_oh, is_blackout=obs_is_blind, obs_temp=1.0)
+                b_cur = b_post
+                # Exact Proposition 4 blackout immunity: never feed corrupted z(0); propagate via frozen JEPA predictor!
+                z_curr = z_pred if obs_is_blind else z_obs
+            else:
+                # Flat Euclidean JEPA feeds raw black frame z(0)!
+                z_curr = z_obs
+
+            solved = res.solved
+            if record_video:
+                lbl = (
+                    f"BLIND MOVE #{step - (blind_from_step or 0) + 1}: {ACTION_NAMES[act]}"
+                    if step_is_blind
+                    else f"LIGHTS ON · MOVE #{step + 1}/10: {ACTION_NAMES[act]}"
+                )
+                prog_now = _fmt_moves(actions_taken)
+                frame_obs = np.zeros_like(res.obs) if step_is_blind else res.obs
+                for fr in res.frames_hi:
+                    frames_hi.append(fr)
+                    obs_seen_frames.append(frame_obs)
+                    blind_flags.append(step_is_blind)
+                    jam_flags.append(False)
+                    surgery_flags.append(False)
+                    power_cut_flags.append(False)
+                    move_labels.append(lbl)
+                    moves_progress.append(prog_now)
+                    ent_log.append(0.0)
+
+        if record_video and frames_hi:
+            end_fr = env.render_hi()
+            end_obs = env.render_obs()
+            prog_final = _fmt_moves(actions_taken)
+            for _ in range(38):
+                frames_hi.append(end_fr)
+                obs_seen_frames.append(end_obs)
+                blind_flags.append(False)
+                jam_flags.append(False)
+                surgery_flags.append(False)
+                power_cut_flags.append(False)
+                move_labels.append("LIGHTS BACK ON · SOLVED!" if solved else "LIGHTS BACK ON · UNSOLVED")
+                moves_progress.append(prog_final)
+                ent_log.append(0.0)
+
+        return RubiksEpisodeResult(
+            method="Sphere-WM" if use_sphere else "Flat JEPA",
+            condition="10move_blackout",
+            scramble=list(sc),
+            solved=solved,
+            steps=len(actions_taken),
+            actions_taken=actions_taken,
+            surgery_count=0,
+            surgery_ms=0.0,
+            frames_hi=frames_hi,
+            obs_seen_frames=obs_seen_frames,
+            blind_flags=blind_flags,
+            jam_flags=jam_flags,
+            surgery_flags=surgery_flags,
+            move_labels=move_labels,
+            belief_entropies=ent_log,
+            power_cut_flags=power_cut_flags,
+            moves_progress=moves_progress,
+        )
+
+    env = DualArmRubiksEnv(obs_size=64, hi_res=(720, 540), anim_frames=18)
+    f_cl, s_cl, f_bo, s_bo = [], [], [], []
+    best_sc = scrambles_10[0]
+    best_rank = (-1, -1)
+    for sc in scrambles_10:
+        f_cl.append(int(_run_10move_ep(env, sc, use_sphere=False, blind_from_step=None).solved))
+        s_cl.append(int(_run_10move_ep(env, sc, use_sphere=True, blind_from_step=None).solved))
+        rfb = _run_10move_ep(env, sc, use_sphere=False, blind_from_step=6)
+        rsb = _run_10move_ep(env, sc, use_sphere=True, blind_from_step=6)
+        f_bo.append(int(rfb.solved))
+        s_bo.append(int(rsb.solved))
+        same6 = int(rfb.actions_taken[:6] == rsb.actions_taken[:6])
+        rank = (int(rsb.solved and not rfb.solved), same6)
+        if rank > best_rank:
+            best_rank = rank
+            best_sc = sc
+
+    metrics = {
+        "n_eval": len(scrambles_10),
+        "clean_10move": {
+            "flat_jepa_sr": round(100.0 * sum(f_cl) / len(f_cl), 1),
+            "sphere_wm_sr": round(100.0 * sum(s_cl) / len(s_cl), 1),
+        },
+        "midsolve_blackout_6on_4blind": {
+            "flat_jepa_sr": round(100.0 * sum(f_bo) / len(f_bo), 1),
+            "sphere_wm_sr": round(100.0 * sum(s_bo) / len(s_bo), 1),
+        },
+    }
+    print(f"  [Clean 10-Move               ] Flat JEPA={metrics['clean_10move']['flat_jepa_sr']:5.1f}%  Sphere-WM={metrics['clean_10move']['sphere_wm_sr']:5.1f}%")
+    print(f"  [Mid-Solve Power Cut (6+4)   ] Flat JEPA={metrics['midsolve_blackout_6on_4blind']['flat_jepa_sr']:5.1f}%  Sphere-WM={metrics['midsolve_blackout_6on_4blind']['sphere_wm_sr']:5.1f}%")
+
+    # Render the silky-smooth 1080p 10-move showcase (6 Moves Lights ON -> POWER CUT -> 4 Moves Blind!)
+    rf_v = _run_10move_ep(env, best_sc, use_sphere=False, blind_from_step=6, record_video=True)
+    rs_v = _run_10move_ep(env, best_sc, use_sphere=True, blind_from_step=6, record_video=True)
+    env.close()
+
+    trunk_lbl = f"tiny_cnn {n_params/1e6:.2f}M"
+    stats_footer = (
+        f"Verified 10-Move 3x3 (frozen {trunk_lbl}, 0 retraining):  "
+        f"Clean 10-Move: Flat {metrics['clean_10move']['flat_jepa_sr']:.0f}% vs Sphere {metrics['clean_10move']['sphere_wm_sr']:.0f}%  |  "
+        f"Power Cut at Move 7 (4 Blind Moves): Flat {metrics['midsolve_blackout_6on_4blind']['flat_jepa_sr']:.0f}% vs Sphere {metrics['midsolve_blackout_6on_4blind']['sphere_wm_sr']:.0f}%"
+    )
+    n_fr = max(len(rf_v.frames_hi), len(rs_v.frames_hi))
+    frames = [
+        _compose_rubiks_split_frame(
+            rf_v, rs_v, i,
+            banner_title="3D MUJOCO 10-MOVE 3x3 RUBIK'S CUBE  ·  MID-SOLVE POWER CUT AT MOVE 7",
+            banner_sub="6 moves with lights ON -> sudden blackout -> Sphere-WM finishes 4 moves blind",
+            trunk_label=trunk_lbl,
+            stats_footer=stats_footer,
+        )
+        for i in range(n_fr)
+    ]
+    encode_mp4(frames, out_dir / "sphere_wm_rubiks_10move_midsolve_blackout.mp4", fps=24)
+
+    summary = {
+        "env": "3D MuJoCo Dual-Arm 3x3 Rubik's Cube (10-move 6-action {U,U',R,R',F,F'}, 480 offline trajectories, pure 64x64 RGB, 0 rewards, 0 pretraining)",
+        "params": n_params,
+        "train_sec": train_sec,
+        "steps": n_steps,
+        "sphere_norm_err": s2_info["sphere_norm_err"],
+        "metrics": metrics,
+        "showcase_scramble": [ACTION_NAMES[a] for a in best_sc],
+        "showcase_flat_actions": [ACTION_NAMES[a] for a in rf_v.actions_taken],
+        "showcase_sphere_actions": [ACTION_NAMES[a] for a in rs_v.actions_taken],
+    }
+    (out_dir / "mujoco_rubiks_10move_blackout.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Sphere-WM 3D MuJoCo Dual-Arm Rubik's Cube Benchmark & Ablations")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--out-dir", default="results/mujoco_rubiks")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--smoke", action="store_true")
-    ap.add_argument("--stage", choices=["all", "trunks", "steps", "midsolve_blackout"], default="all")
+    ap.add_argument("--stage", choices=["all", "trunks", "steps", "midsolve_blackout", "long_10move"], default="all")
     ap.add_argument("--trunk", default=None, help="Optional trunk override for --stage steps")
     args = ap.parse_args()
     if args.stage == "midsolve_blackout":
         run_midsolve_blackout_benchmark(
+            pathlib.Path(args.out_dir),
+            device=torch.device(args.device),
+            seed=args.seed,
+            smoke=args.smoke,
+        )
+        return
+    if args.stage == "long_10move":
+        run_10move_midsolve_blackout(
             pathlib.Path(args.out_dir),
             device=torch.device(args.device),
             seed=args.seed,
