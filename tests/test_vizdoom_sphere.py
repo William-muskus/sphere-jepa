@@ -121,8 +121,8 @@ def test_vizdoom_wad_solver_and_closed_door_builder(tmp_path: pathlib.Path) -> N
     pkg = pathlib.Path(vzd.__file__).parent
     plan = solve_wad_level(pkg / "freedoom1.wad", "E1M1")
     assert plan is not None and len(plan.waypoints) >= 5
-    ok, steps, _ = verify_plan_in_vizdoom(plan, max_steps=350)
-    assert ok and steps < 350
+    ok, steps, _ = verify_plan_in_vizdoom(plan, max_steps=600)
+    assert ok and steps < 600
 
     closed_wad = build_closed_door_mwh_wad(tmp_path / "mwh_closed.wad", block_sector=13)
     assert closed_wad.exists() and closed_wad.stat().st_size > 1000

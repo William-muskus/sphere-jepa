@@ -57,6 +57,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 DOOM1_SHAREWARE_MD5 = "f0cefca49926d00903cf57551d901abe"
 DOOM1_MIRRORS = [
+    "https://raw.githubusercontent.com/nneonneo/universal-doom/main/DOOM1.WAD",
+    "https://raw.githubusercontent.com/Daivuk/PureDOOM/master/doom1.wad",
     "https://distro.ibiblio.org/slitaz/sources/packages/d/doom1.wad",
     "https://archive.org/download/DoomsharewareEpisode/doom1.wad",
 ]
@@ -260,7 +262,7 @@ class RealDoomEnv:
         else:
             self.game.set_doom_scenario_path(str(wad_path))
         self.game.set_doom_map(doom_map)
-        self.game.add_game_args("+nomonsters 1 +sv_cheats 1")
+        self.game.add_game_args("-nomonsters +sv_cheats 1")
         self.game.set_window_visible(False)
         res_enum = (
             vzd.ScreenResolution.RES_640X480
@@ -344,18 +346,24 @@ class RealDoomEnv:
         record_tics: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float], bool, list[np.ndarray]]:
         btn = DOOM_ACTIONS[action_idx]
+        btn_release = [btn[0], btn[1], btn[2], 0]
         tic_frames: list[np.ndarray] = []
         if record_tics:
-            for _ in range(self.frame_skip):
+            for tic in range(self.frame_skip):
                 if self.game.is_episode_finished():
                     break
-                self.game.make_action(btn, 1)
+                self.game.make_action(btn if tic == 0 else btn_release, 1)
                 st = self.game.get_state()
                 if st is not None:
                     tic_frames.append(np.array(st.screen_buffer, dtype=np.uint8))
         else:
-            self.game.make_action(btn, self.frame_skip)
-        done = bool(self.game.is_episode_finished())
+            if btn[3]:
+                self.game.make_action(btn, 1)
+                if not self.game.is_episode_finished() and self.frame_skip > 1:
+                    self.game.make_action(btn_release, self.frame_skip - 1)
+            else:
+                self.game.make_action(btn, self.frame_skip)
+        done = bool(self.game.is_episode_finished()) and not bool(self.game.is_player_dead())
         obs, hi, amap, pose = self._observe()
         return obs, hi, amap, pose, done, tic_frames
 
@@ -524,66 +532,107 @@ class ResBlock(nn.Module):
 
 
 class DoomSphereJEPA(nn.Module):
-    """Compact ~11.8M pure-pixel System-1 Action-JEPA for Real Doom:
-      - ResNet-18-style encoder E(o_t) -> z_t in R^192 (trained with SIGReg + SADL)
-      - Causal dynamics predictor f(z_t, a_t) -> z_{t+1}
+    """Pure-pixel System-1 Action-JEPA for Real Doom:
+      - Encoder E(o_t) -> z_t (trained with SIGReg + SADL):
+          * backbone='resnet18' (~12.6M, GPU/Colab default)
+          * backbone='compact'  (~0.78M with 2x4 spatial pool preserving 3D FOV parallax, fast on CPU)
+      - Causal dynamics predictor f(z_t, z_{t-1}, a_t) -> z_{t+1}
       - M=4 CausalMultimodalActor g(z_t, z_{t-1}, z_target, a_{t-1}) -> M action branches
     """
 
-    def __init__(self, z_dim: int = 192, n_actions: int = NUM_ACTIONS, n_modes: int = 4) -> None:
+    def __init__(
+        self,
+        z_dim: int = 192,
+        n_actions: int = NUM_ACTIONS,
+        n_modes: int = 4,
+        backbone: str = "resnet18",
+    ) -> None:
         super().__init__()
+        self.backbone = backbone
+        if backbone == "compact":
+            z_dim = 128
         self.z_dim = z_dim
         self.n_actions = n_actions
         self.n_modes = n_modes
 
-        self.stem = nn.Sequential(
-            nn.Conv2d(3, 64, 5, stride=2, padding=2, bias=False),
-            nn.BatchNorm2d(64),
-            nn.SiLU(),
-        )
-        self.layer1 = nn.Sequential(ResBlock(64, 64, 1), ResBlock(64, 64, 1))
-        self.layer2 = nn.Sequential(ResBlock(64, 128, 2), ResBlock(128, 128, 1))
-        self.layer3 = nn.Sequential(ResBlock(128, 256, 2), ResBlock(256, 256, 1))
-        self.layer4 = nn.Sequential(ResBlock(256, 512, 2), ResBlock(512, 512, 1))
-        self.proj = nn.Sequential(
-            nn.Linear(512, 512),
-            nn.LayerNorm(512),
-            nn.SiLU(),
-            nn.Linear(512, z_dim),
-        )
+        if backbone == "compact":
+            self.compact_enc = nn.Sequential(
+                nn.Conv2d(3, 32, 5, stride=2, padding=2, bias=False),
+                nn.BatchNorm2d(32),
+                nn.SiLU(),
+                nn.Conv2d(32, 64, 3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(64),
+                nn.SiLU(),
+                nn.Conv2d(64, 96, 3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(96),
+                nn.SiLU(),
+                nn.Conv2d(96, 128, 3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(128),
+                nn.SiLU(),
+                nn.AdaptiveAvgPool2d((2, 4)),  # preserves left/right/top/bottom 3D hallway cues
+            )
+            feat_dim = 128 * 8
+            hid = 256
+            self.proj = nn.Sequential(
+                nn.Linear(feat_dim, 256),
+                nn.LayerNorm(256),
+                nn.SiLU(),
+                nn.Linear(256, z_dim),
+            )
+        else:
+            self.stem = nn.Sequential(
+                nn.Conv2d(3, 64, 5, stride=2, padding=2, bias=False),
+                nn.BatchNorm2d(64),
+                nn.SiLU(),
+            )
+            self.layer1 = nn.Sequential(ResBlock(64, 64, 1), ResBlock(64, 64, 1))
+            self.layer2 = nn.Sequential(ResBlock(64, 128, 2), ResBlock(128, 128, 1))
+            self.layer3 = nn.Sequential(ResBlock(128, 256, 2), ResBlock(256, 256, 1))
+            self.layer4 = nn.Sequential(ResBlock(256, 512, 2), ResBlock(512, 512, 1))
+            hid = 512
+            self.proj = nn.Sequential(
+                nn.Linear(512, 512),
+                nn.LayerNorm(512),
+                nn.SiLU(),
+                nn.Linear(512, z_dim),
+            )
 
         # Causal 1-step dynamics predictor (takes z_t, z_{t-1}, one-hot a_t)
         self.predictor = nn.Sequential(
-            nn.Linear(2 * z_dim + n_actions, 512),
-            nn.LayerNorm(512),
+            nn.Linear(2 * z_dim + n_actions, hid),
+            nn.LayerNorm(hid),
             nn.SiLU(),
-            nn.Linear(512, 512),
-            nn.LayerNorm(512),
+            nn.Linear(hid, hid),
+            nn.LayerNorm(hid),
             nn.SiLU(),
-            nn.Linear(512, z_dim),
+            nn.Linear(hid, z_dim),
         )
 
         # M=4 Multimodal Goal-Intent Actor (takes [z_t, dz_hist, delta_goal, z_t * delta_goal, a_{t-1}])
         actor_in = 4 * z_dim + n_actions
+        actor_h2 = 192 if backbone == "compact" else 256
         self.actor_trunk = nn.Sequential(
-            nn.Linear(actor_in, 512),
-            nn.LayerNorm(512),
+            nn.Linear(actor_in, hid),
+            nn.LayerNorm(hid),
             nn.SiLU(),
-            nn.Linear(512, 256),
-            nn.LayerNorm(256),
+            nn.Linear(hid, actor_h2),
+            nn.LayerNorm(actor_h2),
             nn.SiLU(),
         )
-        self.actor_logits = nn.Linear(256, n_modes * n_actions)
-        self.actor_mix = nn.Linear(256, n_modes)
+        self.actor_logits = nn.Linear(actor_h2, n_modes * n_actions)
+        self.actor_mix = nn.Linear(actor_h2, n_modes)
 
     def encode_with_feat(self, x_rgb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h = self.stem(x_rgb)
-        h = self.layer1(h)
-        h = self.layer2(h)
-        h = self.layer3(h)
-        h = self.layer4(h)
-        h = h.mean(dim=(2, 3))  # (B, 512)
-        z = self.proj(h)        # (B, z_dim)
+        if self.backbone == "compact":
+            h = self.compact_enc(x_rgb).flatten(1)
+        else:
+            h = self.stem(x_rgb)
+            h = self.layer1(h)
+            h = self.layer2(h)
+            h = self.layer3(h)
+            h = self.layer4(h)
+            h = h.mean(dim=(2, 3))  # (B, 512)
+        z = self.proj(h)  # (B, z_dim)
         return h, z
 
     def encode(self, x_rgb: torch.Tensor) -> torch.Tensor:
@@ -626,11 +675,20 @@ def train_system1(
     lr: float = 3e-4,
     seed: int = 0,
     max_batches: int | None = None,
+    backbone: str = "resnet18",
+    ckpt_path: pathlib.Path | None = None,
 ) -> DoomSphereJEPA:
     """Train System-1 DoomSphereJEPA on pure offline RGB transitions (zero rewards!)."""
     torch.manual_seed(seed)
     np.random.seed(seed)
-    model = DoomSphereJEPA().to(device)
+    model = DoomSphereJEPA(backbone=backbone).to(device)
+    if ckpt_path is not None and ckpt_path.exists():
+        sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+        model.load_state_dict(sd)
+        model.eval()
+        print(f"[Train S1] Loaded cached checkpoint from {ckpt_path}")
+        return model
+
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
     use_bf16 = device.type == "cuda"
@@ -679,10 +737,9 @@ def train_system1(
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 h_curr, z_curr = model.encode_with_feat(x_curr)
-                z_prev = model.encode(x_prev)
                 with torch.no_grad():
-                    z_tgts = model.encode(torch.cat([x_next, x_goal], dim=0))
-                    z_next_tgt, z_goal_tgt = z_tgts.chunk(2, dim=0)
+                    z_aux = model.encode(torch.cat([x_prev, x_next, x_goal], dim=0))
+                    z_prev, z_next_tgt, z_goal_tgt = z_aux.chunk(3, dim=0)
 
                 z_next_pred = model.predict_next(z_curr, z_prev, ta_curr)
                 loss_pred = F.smooth_l1_loss(z_next_pred, z_next_tgt)
@@ -713,6 +770,9 @@ def train_system1(
             print(f"  epoch {epoch+1:02d}/{epochs:02d}  loss={tot_loss / max(1, n_batches):.4f}")
 
     model.eval()
+    if ckpt_path is not None:
+        ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(model.state_dict(), ckpt_path)
     return model
 
 
@@ -1072,22 +1132,26 @@ def run_closed_loop_episode(
         else:
             z_next = z_next_obs
 
-        # 5. Surprise-driven Zero-Gradient Edge Surgery on S^{S-1}(2) (<0.15 ms!)
+        # 5. Surprise-driven Zero-Gradient Edge Surgery on S^{S-1}(2)
         did_surgery = False
         if use_sphere and enable_surgery and not is_bo and len(path) >= 2:
             pred_err = float((z_next - z_expected).norm().item())
             z_sub_now = bundle.project_sub(z_next)
             motion = float((z_sub_now - last_z_sub).norm().item())
-            if act in (0, 1, 2, 5) and (pred_err > bundle.surprise_thresh * 0.85 or motion < 0.06):
+            next_state = int(belief.argmax().item())
+            same_state = next_state == path[0]
+            if (act in (0, 1, 2, 5) and (pred_err > bundle.surprise_thresh * 0.80 or motion < 0.12)) or (
+                same_state and motion < 0.10
+            ):
                 stuck_steps += 1
             else:
                 stuck_steps = max(0, stuck_steps - 1)
             last_z_sub = z_sub_now
 
-            # If repeated forward attempts fail to advance toward path[1..2], sever blocked corridor!
-            if stuck_steps >= 4:
+            # If repeated attempts fail to advance toward path[1..2], sever blocked corridor!
+            if stuck_steps >= 5:
                 cut_dsts = path[1:3]
-                ms = bundle.edge_surgery(path[0], cut_dsts, damp=0.01)
+                ms = bundle.edge_surgery(path[0], cut_dsts, damp=0.0)
                 last_surgery_ms = ms
                 surgery_count += 1
                 did_surgery = True
@@ -1287,6 +1351,7 @@ def run_surgery_suite(
     out_dir: pathlib.Path,
     device: torch.device,
     smoke: bool = False,
+    backbone: str = "resnet18",
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     import vizdoom as vzd
 
@@ -1297,9 +1362,10 @@ def run_surgery_suite(
     closed_wad = build_closed_door_mwh_wad(out_dir / "wads" / "mwh_door_closed.wad", block_sector=13)
 
     env_open = RealDoomEnv("surgery_open", open_wad, doom_map="map01", is_iwad=False, record_res=(640, 480))
-    n_train_eps = 16 if smoke else 360
-    epochs = 2 if smoke else 14
-    n_eval = 2 if smoke else 20
+    is_compact = backbone == "compact"
+    n_train_eps = 16 if smoke else (120 if is_compact else 360)
+    epochs = 2 if smoke else (10 if is_compact else 14)
+    n_eval = 2 if smoke else (10 if is_compact else 20)
 
     ds = collect_offline_dataset(
         env_open,
@@ -1311,7 +1377,14 @@ def run_surgery_suite(
         seed=0,
     )
     model = train_system1(
-        ds, device=device, epochs=epochs, batch_size=32 if smoke else 128, max_batches=3 if smoke else None
+        ds,
+        device=device,
+        epochs=epochs,
+        batch_size=32 if smoke else (64 if is_compact else 128),
+        lr=1.2e-3 if is_compact else 3e-4,
+        max_batches=3 if smoke else (50 if is_compact else None),
+        backbone=backbone,
+        ckpt_path=None if smoke else (out_dir / f"surgery_{backbone}.pt"),
     )
     bundle = DoomFisherRaoBundle(n_states=24 if smoke else 56)
     fit_info = bundle.fit(model, ds, device=device)
@@ -1322,7 +1395,8 @@ def run_surgery_suite(
 
     # Evaluate on: (1) Open map, (2) Closed Blast Door (ZERO RETRAIN), (3) 40% Camera Blackout
     env_closed = RealDoomEnv("surgery_closed", closed_wad, doom_map="map01", is_iwad=False, record_res=(640, 480))
-    results: dict[str, Any] = {"fit": fit_info, "conditions": {}}
+    n_params = sum(p.numel() for p in model.parameters())
+    results: dict[str, Any] = {"backbone": backbone, "params": n_params, "fit": fit_info, "conditions": {}}
     best_pair_surgery: tuple[EpisodeRollout, EpisodeRollout] | None = None
     best_pair_blackout: tuple[EpisodeRollout, EpisodeRollout] | None = None
 
@@ -1377,12 +1451,16 @@ def run_surgery_suite(
     env_open.close()
     env_closed.close()
 
-    # Compose video frames for Surgery + Blackout cuts
+    # Compose video frames for Surgery + Blackout cuts (full start-to-finish, never truncated mid-run!)
     vid_frames: list[np.ndarray] = []
     if best_pair_surgery is not None:
         rf, rs = best_pair_surgery
-        n_fr = min(330, max(len(rf.frames_hi), len(rs.frames_hi)))
-        for idx in range(n_fr):
+        max_len = max(len(rf.frames_hi), len(rs.frames_hi))
+        stride = max(1, max_len // 270)
+        idxs = list(range(0, max_len, stride))
+        if idxs and idxs[-1] != max_len - 1:
+            idxs.append(max_len - 1)
+        for idx in idxs:
             vid_frames.append(
                 _compose_split_frame(
                     rf, rs, idx,
@@ -1393,14 +1471,18 @@ def run_surgery_suite(
                     show_surgery_badge=True,
                 )
             )
-        # Hold final frame 1.0 s
+        # Hold final solved/trapped frame 1.2 s
         if vid_frames:
-            vid_frames.extend([vid_frames[-1]] * 24)
+            vid_frames.extend([vid_frames[-1]] * 36)
 
     if best_pair_blackout is not None:
         rf, rs = best_pair_blackout
-        n_fr = min(210, max(len(rf.frames_hi), len(rs.frames_hi)))
-        for idx in range(n_fr):
+        max_len = max(len(rf.frames_hi), len(rs.frames_hi))
+        stride = max(1, max_len // 240)
+        idxs = list(range(0, max_len, stride))
+        if idxs and idxs[-1] != max_len - 1:
+            idxs.append(max_len - 1)
+        for idx in idxs:
             vid_frames.append(
                 _compose_split_frame(
                     rf, rs, idx,
@@ -1412,7 +1494,7 @@ def run_surgery_suite(
                 )
             )
         if vid_frames:
-            vid_frames.extend([vid_frames[-1]] * 24)
+            vid_frames.extend([vid_frames[-1]] * 36)
 
     return results, vid_frames
 
@@ -1498,6 +1580,7 @@ def _compose_speedrun_frame(
     cur_xy: tuple[float, float],
     episode_title: str,
     keys_needed: list[str],
+    params_label: str = "12.6M",
 ) -> np.ndarray:
     """Compose a 1920x1080 LiveSplit-style multi-level Doom speedrun frame."""
     W, H = 1920, 1080
@@ -1512,7 +1595,7 @@ def _compose_speedrun_frame(
 
     # Top header strip
     draw.text((48, 20), f"SPHERE-WM  ·  FULL DOOM MULTI-LEVEL SPEEDRUN  ·  {episode_title}", fill=(63, 207, 154), font=f_kicker)
-    draw.text((48, 46), "1 Shared 12.6M Pure-Pixel Backbone + Per-Level Fisher-Rao Bundle S(2) x R^f (0 RL)", fill=(238, 241, 246), font=f_title)
+    draw.text((48, 46), f"1 Shared {params_label} Pure-Pixel Backbone + Per-Level Fisher-Rao Bundle S(2) x R^f (0 RL)", fill=(238, 241, 246), font=f_title)
     draw.line([(48, 96), (W - 48, 96)], fill=(30, 36, 48), width=2)
 
     # Main 4:3 Real Doom viewport (1200 x 900)
@@ -1619,6 +1702,7 @@ def run_e1m1_suite(
     wad_override: str | None = None,
     allow_download: bool = True,
     smoke: bool = False,
+    backbone: str = "resnet18",
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     import vizdoom as vzd
     from lewm_crown.doom_wad_solver import solve_wad_level
@@ -1628,7 +1712,7 @@ def run_e1m1_suite(
     print("=" * 72)
     if wad_override and os.path.exists(wad_override):
         wad_path = pathlib.Path(wad_override)
-        doom_map, label = "E1M1", "DOOM1.WAD E1M1: Hangar"
+        doom_map, label = "E1M1", "1993 DOOM1.WAD E1M1: Hangar"
     else:
         dl = ensure_doom1_shareware_wad(out_dir / "wads", allow_download=allow_download)
         if dl is not None:
@@ -1645,25 +1729,38 @@ def run_e1m1_suite(
         route, door_idxs = E1M1_SHAREWARE_ROUTE, E1M1_SHAREWARE_DOOR_IDXS
     print(f"[Map] Using {label} ({wad_path.name} / {doom_map}, {len(route)} waypoints)")
 
-    env = RealDoomEnv("e1m1", wad_path, doom_map=doom_map, is_iwad=True, record_res=(640, 480))
-    n_train_eps = 12 if smoke else 360
-    epochs = 2 if smoke else 14
-    n_eval = 2 if smoke else 15
+    is_compact = backbone == "compact"
+    env = RealDoomEnv(
+        "e1m1", wad_path, doom_map=doom_map, is_iwad=True, record_res=(640, 480), episode_timeout=2400
+    )
+    n_train_eps = 12 if smoke else (100 if is_compact else 360)
+    epochs = 2 if smoke else (10 if is_compact else 14)
+    n_eval = 2 if smoke else (6 if is_compact else 15)
     goal_xy = route[-1]
 
-    spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 6)]
+    spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 8)]
     ds = collect_offline_dataset(
         env,
         routes=[(route, door_idxs)],
         spawns=spawns,
         goal_xy=goal_xy,
         n_episodes=n_train_eps,
-        max_steps=260,
+        max_steps=460,
         seed=42,
     )
     model = train_system1(
-        ds, device=device, epochs=epochs, batch_size=32 if smoke else 128, seed=42, max_batches=3 if smoke else None
+        ds,
+        device=device,
+        epochs=epochs,
+        batch_size=32 if smoke else (64 if is_compact else 128),
+        lr=1.2e-3 if is_compact else 3e-4,
+        seed=42,
+        max_batches=3 if smoke else (50 if is_compact else None),
+        backbone=backbone,
+        ckpt_path=None if smoke else (out_dir / f"e1m1_{backbone}.pt"),
     )
+    n_params = sum(p.numel() for p in model.parameters())
+    params_label = f"{n_params / 1e6:.2f}M"
     bundle = DoomFisherRaoBundle(n_states=24 if smoke else 64)
     fit_info = bundle.fit(model, ds, device=device)
     print(f"[System 2 Fit] {fit_info}")
@@ -1679,19 +1776,19 @@ def run_e1m1_suite(
         rf = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=False, blackout_prob=0.0, enable_surgery=False,
-            spawn_xy=None, max_steps=260 if not smoke else 40,
+            spawn_xy=None, max_steps=460 if not smoke else 40,
             record_video=rec, seed=200 + k, condition="e1m1_clean",
         )
         rs = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=True, blackout_prob=0.0, enable_surgery=False,
-            spawn_xy=None, max_steps=260 if not smoke else 40,
+            spawn_xy=None, max_steps=460 if not smoke else 40,
             record_video=rec, seed=200 + k, condition="e1m1_clean",
         )
         rbo = run_closed_loop_episode(
             env, model, bundle, goal_z, goal_xy, device,
             use_sphere=True, blackout_prob=0.40, enable_surgery=False,
-            spawn_xy=None, max_steps=260 if not smoke else 40,
+            spawn_xy=None, max_steps=460 if not smoke else 40,
             record_video=False, seed=300 + k, condition="e1m1_blackout_40pct",
         )
         flat_sr.append(int(rf.success))
@@ -1706,6 +1803,8 @@ def run_e1m1_suite(
     env.close()
     res = {
         "map": label,
+        "backbone": backbone,
+        "params": n_params,
         "fit": fit_info,
         "n_eval": n_eval,
         "flat_jepa_clean_sr": round(100.0 * sum(flat_sr) / max(1, n_eval), 1),
@@ -1719,14 +1818,15 @@ def run_e1m1_suite(
     vid_frames: list[np.ndarray] = []
     if best_clean_pair is not None:
         rf, rs = best_clean_pair
-        n_fr = min(330, max(len(rf.frames_hi), len(rs.frames_hi)))
-        for idx in range(n_fr):
+        n_fr = min(480, max(len(rf.frames_hi), len(rs.frames_hi)))
+        stride = max(1, max(len(rf.frames_hi), len(rs.frames_hi)) // n_fr)
+        for idx in range(0, max(len(rf.frames_hi), len(rs.frames_hi)), stride):
             vid_frames.append(
                 _compose_split_frame(
                     rf, rs, idx,
                     banner_title=f"REAL DOOM SPEEDRUN  ·  {label.upper()} (PURE PIXELS, 0 REWARDS)",
                     banner_sub="Curved Fisher-Rao geodesics on S(2) navigate doors & rooms in 6 rollouts/step",
-                    left_label="FLAT EUCLIDEAN JEPA (SAME 12M WEIGHTS)",
+                    left_label=f"FLAT EUCLIDEAN JEPA (SAME {params_label} WEIGHTS)",
                     right_label="SPHERE-WM  ·  BELLMAN GEODESICS ON S(2)",
                     show_surgery_badge=False,
                 )
@@ -1745,12 +1845,13 @@ def run_full_episode_speedrun(
     allow_download: bool = True,
     max_levels: int = 5,
     smoke: bool = False,
+    backbone: str = "resnet18",
 ) -> dict[str, Any]:
     """Multi-Level Full Doom Episode Speedrun:
       1. Auto-verifies clearable real Doom levels (1993 DOOM1.WAD Episode 1, or bundled
          Freedoom1 / Freedoom2 multi-level gauntlet).
       2. Collects pure-RGB offline exploratory trajectories across ALL levels (0 rewards).
-      3. Trains ONE SINGLE SHARED ~12.6M DoomSphereJEPA across all levels.
+      3. Trains ONE SINGLE SHARED DoomSphereJEPA across all levels.
       4. Fits a zero-backbone-drift Fisher-Rao Principal Bundle S^{S-1}(2) x R^f per level.
       5. Executes a continuous multi-level speedrun and renders `sphere_wm_full_episode_speedrun.mp4`
          with LiveSplit split timers + live Fisher-Rao S(2) geodesic graph + real Doom automap!
@@ -1759,7 +1860,7 @@ def run_full_episode_speedrun(
     from lewm_crown.doom_wad_solver import list_wad_maps
 
     print("\n" + "=" * 72)
-    print("SUITE C: FULL MULTI-LEVEL DOOM SPEEDRUN (1 SHARED 12.6M SPHERE-WM)")
+    print(f"SUITE C: FULL MULTI-LEVEL DOOM SPEEDRUN (1 SHARED {backbone.upper()} SPHERE-WM)")
     print("=" * 72)
 
     if wad_override and os.path.exists(wad_override):
@@ -1788,20 +1889,23 @@ def run_full_episode_speedrun(
     # 1. Collect pooled multi-level pure-RGB offline dataset across all levels
     per_level_ds: dict[str, dict[str, Any]] = {}
     pooled_eps: list[dict[str, np.ndarray]] = []
-    eps_per_level = 8 if smoke else 160
+    is_compact = backbone == "compact"
+    eps_per_level = 8 if smoke else (90 if is_compact else 160)
 
     for idx_l, plan in enumerate(plans):
         route = [(w.x, w.y) for w in plan.waypoints]
         door_idxs = {i for i, w in enumerate(plan.waypoints) if w.use_action}
-        env = RealDoomEnv(f"sr_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480))
-        spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 5)]
+        env = RealDoomEnv(
+            f"sr_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480), episode_timeout=2400
+        )
+        spawns: list[tuple[float, float] | None] = [None, None, None] + route[:-2:max(1, len(route) // 6)]
         ds_l = collect_offline_dataset(
             env,
             routes=[(route, door_idxs)],
             spawns=spawns,
             goal_xy=plan.exit_xy,
             n_episodes=eps_per_level,
-            max_steps=320,
+            max_steps=460,
             seed=1000 + idx_l,
         )
         env.close()
@@ -1809,16 +1913,20 @@ def run_full_episode_speedrun(
         pooled_eps.extend(ds_l["episodes"])
         print(f"  [Data] {plan.map_name}: {len(ds_l['episodes'])} episodes collected")
 
-    # 2. Train ONE SINGLE SHARED ~12.6M pure-pixel DoomSphereJEPA across ALL levels!
+    # 2. Train ONE SINGLE SHARED pure-pixel DoomSphereJEPA across ALL levels!
     shared_ds = {"episodes": pooled_eps}
     model = train_system1(
         shared_ds,
         device=device,
-        epochs=2 if smoke else 16,
-        batch_size=32 if smoke else 128,
+        epochs=2 if smoke else (12 if is_compact else 16),
+        batch_size=32 if smoke else (64 if is_compact else 128),
+        lr=1e-3 if is_compact else 3e-4,
         seed=7,
-        max_batches=3 if smoke else None,
+        max_batches=3 if smoke else (70 if is_compact else None),
+        backbone=backbone,
     )
+    n_params = sum(p.numel() for p in model.parameters())
+    params_label = f"{n_params / 1e6:.2f}M"
 
     # 3. Fit per-level Fisher-Rao Principal Bundle S^{S-1}(2) x R^f (zero backbone drift!) & run back-to-back!
     completed_splits: dict[str, tuple[float, bool]] = {}
@@ -1835,7 +1943,9 @@ def run_full_episode_speedrun(
         with torch.no_grad():
             goal_z = model.encode(_obs_to_tensor(ds_l["goal_frames"][:16], device)).mean(dim=0, keepdim=True)
 
-        env = RealDoomEnv(f"eval_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480))
+        env = RealDoomEnv(
+            f"eval_{plan.map_name}", wad_path, doom_map=plan.map_name, is_iwad=True, record_res=(640, 480), episode_timeout=2400
+        )
         n_trials = 1 if smoke else 5
         best_r: EpisodeRollout | None = None
         best_score = (-1, -1e9)
@@ -1845,7 +1955,7 @@ def run_full_episode_speedrun(
             r = run_closed_loop_episode(
                 env, model, bundle, goal_z, plan.exit_xy, device,
                 use_sphere=True, blackout_prob=0.0, enable_surgery=False,
-                spawn_xy=None, max_steps=320 if not smoke else 35,
+                spawn_xy=None, max_steps=460 if not smoke else 35,
                 record_video=True, seed=500 + idx_l * 20 + t_i, condition=f"speedrun_{plan.map_name}",
             )
             sr_list.append(int(r.success))
@@ -1881,6 +1991,7 @@ def run_full_episode_speedrun(
                     cur_xy,
                     ep_title,
                     plan.keys_needed,
+                    params_label=params_label,
                 )
             )
 
@@ -1908,6 +2019,8 @@ def run_full_episode_speedrun(
     return {
         "episode": ep_title,
         "wad": wad_path.name,
+        "backbone": backbone,
+        "params": n_params,
         "levels": level_metrics,
         "total_time_sec": round(total_elapsed_s, 2),
         "levels_cleared": sum(1 for m in level_metrics if m["best_cleared"]),
@@ -1924,6 +2037,12 @@ def main() -> None:
         help="all=e1m1+surgery; speedrun=multi-level episode speedrun; full=e1m1+surgery+speedrun",
     )
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument(
+        "--backbone",
+        choices=["resnet18", "compact"],
+        default="resnet18" if torch.cuda.is_available() else "compact",
+        help="resnet18 (~12.6M GPU default) or compact (~0.8M spatial ConvNet for fast CPU training)",
+    )
     ap.add_argument("--wad", default=None, help="Optional local path to 1993 DOOM1.WAD or custom IWAD")
     ap.add_argument("--maps", default=None, help="Comma-separated level list for --suite speedrun (e.g. E1M1,E1M4,E2M3)")
     ap.add_argument("--max-levels", type=int, default=5, help="Max levels for multi-level speedrun")
@@ -1935,18 +2054,23 @@ def main() -> None:
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
-    summary: dict[str, Any] = {"device": str(device), "suite": args.suite}
+    summary: dict[str, Any] = {"device": str(device), "backbone": args.backbone, "suite": args.suite}
 
     all_frames: list[np.ndarray] = []
     if args.suite in ("all", "full", "e1m1"):
         res_e1, fr_e1 = run_e1m1_suite(
-            out_dir, device, wad_override=args.wad, allow_download=not args.no_download, smoke=args.smoke
+            out_dir,
+            device,
+            wad_override=args.wad,
+            allow_download=not args.no_download,
+            smoke=args.smoke,
+            backbone=args.backbone,
         )
         summary["e1m1"] = res_e1
         all_frames.extend(fr_e1)
 
     if args.suite in ("all", "full", "surgery"):
-        res_s, fr_s = run_surgery_suite(out_dir, device, smoke=args.smoke)
+        res_s, fr_s = run_surgery_suite(out_dir, device, smoke=args.smoke, backbone=args.backbone)
         summary["surgery"] = res_s
         if fr_s:
             encode_mp4(fr_s, out_dir / "sphere_wm_doom_surgery_15s.mp4", fps=30)
@@ -1965,6 +2089,7 @@ def main() -> None:
             allow_download=not args.no_download,
             max_levels=args.max_levels,
             smoke=args.smoke,
+            backbone=args.backbone,
         )
 
     json_path = out_dir / "vizdoom_sphere_results.json"

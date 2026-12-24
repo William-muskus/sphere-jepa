@@ -228,9 +228,9 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
             f2, c2 = secs[sec2][0], secs[sec2][1]
             t1, t2 = sec_tag[sec1], sec_tag[sec2]
 
-            for a, b, fa, ca, fb, cb, tb in (
-                (sec1, sec2, f1, c1, f2, c2, t2),
-                (sec2, sec1, f2, c2, f1, c1, t1),
+            for a, b, fa, ca, fb, cb, ta, tb in (
+                (sec1, sec2, f1, c1, f2, c2, t1, t2),
+                (sec2, sec1, f2, c2, f1, c1, t2, t1),
             ):
                 if spec_u in KEY_DOOR_SPECS:
                     kbit = KEY_BIT[KEY_DOOR_SPECS[spec_u]]
@@ -239,8 +239,9 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
                     adj[a].append((b, 60.0, "door", 0, 0, mx, my, True))
                 elif (fb - fa <= 24) and (min(ca, cb) - max(fa, fb) >= 56):
                     adj[a].append((b, 40.0, "nav", 0, 0, mx, my, False))
-                elif tb != 0 and (cb - fb < 56 or fb - fa > 24):
-                    adj[a].append((b, 120.0, "nav", 0, tb, mx, my, False))
+                elif tb != 0 or ta != 0:
+                    req_t = tb if tb != 0 else ta
+                    adj[a].append((b, 400.0, "nav", 0, req_t, mx, my, False))
 
     # Parse things: player start, keys, teleport destinations
     start_xy: tuple[float, float] | None = None
@@ -352,22 +353,91 @@ def solve_wad_level(wad_path: pathlib.Path, map_name: str, max_states: int = 150
     ex, ey, is_sw = exits[goal_state[0]]
     raw_wps.append(Waypoint(ex, ey, use_action=is_sw, kind="exit_switch" if is_sw else "exit_walk"))
 
-    # Deduplicate tightly spaced nav waypoints while ALWAYS preserving doors, keys, switches, exits!
+    # Refine path between key/door/switch/exit anchors using a 32-unit 2D wall-padded A*
+    # so waypoints follow smooth, collision-free corridor centerlines around corners & pillars.
+    walls: list[tuple[float, float, float, float]] = []
+    for i in range(0, len(lumps["LINEDEFS"]), 14):
+        v1, v2, flags, spec, _tag, s1, s2 = struct.unpack("<hhhhhhh", lumps["LINEDEFS"][i : i + 14])
+        x1, y1 = float(verts[v1][0]), float(verts[v1][1])
+        x2, y2 = float(verts[v2][0]), float(verts[v2][1])
+        is_wall = (s2 < 0) or bool(flags & 1)
+        if not is_wall and s1 >= 0 and s2 >= 0 and (spec & 0xFFFF) == 0:
+            sec1, sec2 = sides[s1][5], sides[s2][5]
+            f1, c1, t1 = secs[sec1][0], secs[sec1][1], secs[sec1][6]
+            f2, c2, t2 = secs[sec2][0], secs[sec2][1], secs[sec2][6]
+            if t1 == 0 and t2 == 0 and (abs(f1 - f2) > 24 or min(c1, c2) - max(f1, f2) < 56):
+                is_wall = True
+        if is_wall:
+            walls.append((x1, y1, x2, y2))
+
+    cell, pad = 32.0, 22.0
+    blocked: set[tuple[int, int]] = set()
+    for x1, y1, x2, y2 in walls:
+        gx0 = int(math.floor((min(x1, x2) - pad) / cell))
+        gx1 = int(math.ceil((max(x1, x2) + pad) / cell))
+        gy0 = int(math.floor((min(y1, y2) - pad) / cell))
+        gy1 = int(math.ceil((max(y1, y2) + pad) / cell))
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy + 1e-9
+        for gx in range(gx0, gx1 + 1):
+            cx = (gx + 0.5) * cell
+            for gy in range(gy0, gy1 + 1):
+                cy = (gy + 0.5) * cell
+                t = max(0.0, min(1.0, ((cx - x1) * dx + (cy - y1) * dy) / l2))
+                if math.hypot(cx - (x1 + t * dx), cy - (y1 + t * dy)) < pad:
+                    blocked.add((gx, gy))
+
+    def _astar_2d(p0: tuple[float, float], p1: tuple[float, float]) -> list[tuple[float, float]]:
+        s = (int(math.floor(p0[0] / cell)), int(math.floor(p0[1] / cell)))
+        t = (int(math.floor(p1[0] / cell)), int(math.floor(p1[1] / cell)))
+        pq_2d: list[tuple[float, float, tuple[int, int]]] = [(0.0, 0.0, s)]
+        best_g: dict[tuple[int, int], float] = {s: 0.0}
+        par_2d: dict[tuple[int, int], tuple[int, int] | None] = {s: None}
+        nbrs = (
+            (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+            (-1, -1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (1, 1, 1.414),
+        )
+        exp = 0
+        while pq_2d and exp < 25000:
+            _, g_c, u = heapq.heappop(pq_2d)
+            if u == t:
+                pts: list[tuple[float, float]] = []
+                cur_u: tuple[int, int] | None = u
+                while cur_u is not None:
+                    pts.append(((cur_u[0] + 0.5) * cell, (cur_u[1] + 0.5) * cell))
+                    cur_u = par_2d[cur_u]
+                pts.reverse()
+                return pts
+            if g_c > best_g.get(u, 1e18):
+                continue
+            exp += 1
+            for ox, oy, dc in nbrs:
+                v = (u[0] + ox, u[1] + oy)
+                if v != t and v in blocked:
+                    continue
+                wpen = 0.6 if any((v[0] + ax, v[1] + ay) in blocked for ax, ay in ((-1, 0), (1, 0), (0, -1), (0, 1))) else 0.0
+                ng = g_c + dc + wpen
+                if ng < best_g.get(v, 1e18):
+                    best_g[v] = ng
+                    par_2d[v] = u
+                    heapq.heappush(pq_2d, (ng + math.hypot(t[0] - v[0], t[1] - v[1]), ng, v))
+        return [p0, p1]
+
+    anchors = [w for w in raw_wps if w.kind != "nav"]
+    if not anchors or not anchors[-1].kind.startswith("exit"):
+        anchors.append(raw_wps[-1])
+
     cleaned: list[Waypoint] = []
+    cur_pt = start_xy
     phase = 0
-    for wp in raw_wps:
-        if wp.kind in ("key", "switch"):
-            wp.phase = phase
-            cleaned.append(wp)
+    for aw in anchors:
+        seg = _astar_2d(cur_pt, (aw.x, aw.y))
+        for px, py in seg[1:-1:2]:
+            cleaned.append(Waypoint(px, py, use_action=False, kind="nav", phase=phase))
+        cleaned.append(Waypoint(aw.x, aw.y, use_action=aw.use_action, kind=aw.kind, phase=phase))
+        if aw.kind in ("key", "switch"):
             phase += 1
-            continue
-        wp.phase = phase
-        if not cleaned or wp.kind != "nav":
-            cleaned.append(wp)
-        else:
-            prev = cleaned[-1]
-            if math.hypot(wp.x - prev.x, wp.y - prev.y) >= 56.0:
-                cleaned.append(wp)
+        cur_pt = (aw.x, aw.y)
 
     keys_used = [k for k, bit in KEY_BIT.items() if goal_state[1] & bit]
     return LevelPlan(
@@ -386,10 +456,18 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
     """Verify a WAD LevelPlan executes cleanly inside the real ViZDoom C++ engine."""
     import vizdoom as vzd
 
+    def _tap(game: Any, act: list[int]) -> None:
+        if act[3]:
+            game.make_action(act, 1)
+            if not game.is_episode_finished() and frame_skip > 1:
+                game.make_action([act[0], act[1], act[2], 0], frame_skip - 1)
+        else:
+            game.make_action(act, frame_skip)
+
     g = vzd.DoomGame()
     g.set_doom_game_path(str(plan.wad_path))
     g.set_doom_map(plan.map_name)
-    g.add_game_args("+nomonsters 1")
+    g.add_game_args("-nomonsters")
     g.set_window_visible(False)
     g.set_screen_resolution(vzd.ScreenResolution.RES_320X240)
     g.set_screen_format(vzd.ScreenFormat.RGB24)
@@ -408,8 +486,9 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
     last_xy = (0.0, 0.0)
     for step in range(max_steps):
         if g.is_episode_finished():
+            alive = not g.is_player_dead()
             g.close()
-            return True, step, 0.0
+            return alive, step, 0.0 if alive else 9999.0
         st = g.get_state()
         x, y, ang = float(st.game_variables[0]), float(st.game_variables[1]), float(st.game_variables[2])
         if step > 0 and math.hypot(x - last_xy[0], y - last_xy[1]) < 3.0:
@@ -420,9 +499,9 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
 
         wp = plan.waypoints[min(wp_i, len(plan.waypoints) - 1)]
         d = math.hypot(wp.x - x, wp.y - y)
-        if d < (52.0 if wp.kind == "nav" else 44.0) and wp_i < len(plan.waypoints) - 1:
+        if d < (48.0 if wp.kind == "nav" else 42.0) and wp_i < len(plan.waypoints) - 1:
             if wp.use_action:
-                g.make_action([1, 0, 0, 1], frame_skip)
+                _tap(g, [1, 0, 0, 1])
             wp_i += 1
             wp = plan.waypoints[wp_i]
             d = math.hypot(wp.x - x, wp.y - y)
@@ -430,9 +509,9 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
         target_ang = math.degrees(math.atan2(wp.y - y, wp.x - x)) % 360.0
         diff = ((target_ang - ang + 180.0) % 360.0) - 180.0
         if stuck >= 6:
-            # Gentle wall-unstuck turn + USE
+            # Gentle wall-unstuck turn + USE tap
             act = [1, 1, 0, 1] if (step // 6) % 2 == 0 else [1, 0, 1, 1]
-        elif wp.use_action and d < 105.0 and abs(diff) < 35.0:
+        elif wp.use_action and d < 100.0 and abs(diff) < 35.0:
             act = [1, 0, 0, 1]
         elif diff > 14.0:
             act = [1, 1, 0, 0] if abs(diff) < 38.0 else [0, 1, 0, 0]
@@ -440,9 +519,9 @@ def verify_plan_in_vizdoom(plan: LevelPlan, max_steps: int = 450, frame_skip: in
             act = [1, 0, 1, 0] if abs(diff) < 38.0 else [0, 0, 1, 0]
         else:
             act = [1, 0, 0, 0]
-        g.make_action(act, frame_skip)
+        _tap(g, act)
 
-    done = bool(g.is_episode_finished())
+    done = bool(g.is_episode_finished()) and not bool(g.is_player_dead())
     st_end = g.get_state()
     rem = 0.0 if done or st_end is None else math.hypot(
         float(st_end.game_variables[0]) - plan.exit_xy[0],
