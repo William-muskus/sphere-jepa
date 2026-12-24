@@ -1,0 +1,48 @@
+{
+  "env": "3D MuJoCo Dual-Arm 3x3 Rubik's Cube (4-move 2-gen <U,R>, 97 states, pure 64x64 RGB, 0 rewards, 0 pretraining)",
+  "train": {
+    "trunk": "tiny_cnn",
+    "params": 393190,
+    "steps": 900,
+    "train_sec": 98.26,
+    "final_loss": 0.0217,
+    "final_inv_acc": 100.0
+  },
+  "s2_fit": {
+    "sph_trust": 0.0,
+    "geo_trust": 0.0,
+    "sphere_norm_err": 2.384185791015625e-07
+  },
+  "metrics": {
+    "n_eval": 24,
+    "clean_4move": {
+      "flat_jepa_sr": 12.5,
+      "sphere_wm_sr": 70.8
+    },
+    "midsolve_blackout_4move": {
+      "flat_jepa_sr": 0.0,
+      "sphere_wm_sr": 70.8
+    }
+  },
+  "showcase_scramble": [
+    "R",
+    "U",
+    "R'",
+    "U'"
+  ],
+  "showcase_flat_actions": [
+    "U",
+    "R'",
+    "R'",
+    "R'",
+    "R'",
+    "R'",
+    "R'"
+  ],
+  "showcase_sphere_actions": [
+    "U",
+    "R",
+    "U'",
+    "R'"
+  ]
+}
