@@ -22,7 +22,7 @@
         "clean_multimove": {
           "n_eval": 24,
           "flat_jepa_sr": 100.0,
-          "sphere_wm_sr": 91.7
+          "sphere_wm_sr": 100.0
         },
         "blind_lights_off": {
           "n_eval": 24,
@@ -288,7 +288,7 @@
         "clean_multimove": {
           "n_eval": 24,
           "flat_jepa_sr": 100.0,
-          "sphere_wm_sr": 91.7
+          "sphere_wm_sr": 100.0
         },
         "blind_lights_off": {
           "n_eval": 24,
@@ -298,8 +298,8 @@
         "jammed_face_surgery": {
           "n_eval": 12,
           "flat_jepa_sr": 0.0,
-          "sphere_wm_sr": 91.7,
-          "median_surgery_ms": 1.4061
+          "sphere_wm_sr": 100.0,
+          "median_surgery_ms": 1.3533
         }
       }
     }
@@ -312,7 +312,7 @@
       "clean_multimove": {
         "n_eval": 24,
         "flat_jepa_sr": 100.0,
-        "sphere_wm_sr": 91.7
+        "sphere_wm_sr": 100.0
       },
       "blind_lights_off": {
         "n_eval": 24,
@@ -322,9 +322,35 @@
       "jammed_face_surgery": {
         "n_eval": 12,
         "flat_jepa_sr": 0.0,
-        "sphere_wm_sr": 91.7,
-        "median_surgery_ms": 1.4352
+        "sphere_wm_sr": 100.0,
+        "median_surgery_ms": 1.3533
       }
+    }
+  },
+  "tiny_cnn_component_ablation": {
+    "tiny_cnn_alone_flat_jepa": {
+      "clean_sr": 100.0,
+      "blind_sr": 37.5,
+      "jam_sr": 0.0,
+      "macro_sr": 45.8
+    },
+    "tiny_cnn_plus_sphere_no_prop4_blackout": {
+      "clean_sr": 100.0,
+      "blind_sr": 79.2,
+      "jam_sr": 100.0,
+      "macro_sr": 93.1
+    },
+    "tiny_cnn_plus_sphere_no_online_surgery": {
+      "clean_sr": 100.0,
+      "blind_sr": 100.0,
+      "jam_sr": 0.0,
+      "macro_sr": 66.7
+    },
+    "tiny_cnn_plus_sphere_wm_full": {
+      "clean_sr": 100.0,
+      "blind_sr": 100.0,
+      "jam_sr": 100.0,
+      "macro_sr": 100.0
     }
   }
 }

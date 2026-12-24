@@ -1,41 +1,46 @@
 {
+  "device": "cpu",
   "backbone": "compact",
-  "params": 838716,
-  "fit": {
-    "fit_ms": 37092.7,
-    "n_states": 56,
-    "goal_states": [
-      31,
-      8,
-      5
-    ],
-    "surprise_thresh": 4.8627,
-    "sphere_norm_err": 3.5762786865234375e-07,
-    "geo_trust": 1.0,
-    "sph_trust": 1.0,
-    "fib_trust": 0.7395,
-    "procrustes_active": false,
-    "procrustes_mse_ratio": 1.0008,
-    "fiber_fitted": true
-  },
-  "conditions": {
-    "open": {
-      "n_eval": 10,
-      "flat_jepa_sr": 90.0,
-      "sphere_wm_sr": 90.0,
-      "median_surgery_ms": 0.0
+  "suite": "surgery",
+  "surgery": {
+    "backbone": "compact",
+    "params": 838716,
+    "fit": {
+      "fit_ms": 20207.6,
+      "n_states": 56,
+      "goal_states": [
+        9,
+        37,
+        36
+      ],
+      "surprise_thresh": 7.5179,
+      "sphere_norm_err": 2.384185791015625e-07,
+      "geo_trust": 1.0,
+      "sph_trust": 1.0,
+      "fib_trust": 1.0,
+      "procrustes_active": false,
+      "procrustes_mse_ratio": 0.9448,
+      "fiber_fitted": true
     },
-    "door_closed_surgery": {
-      "n_eval": 10,
-      "flat_jepa_sr": 80.0,
-      "sphere_wm_sr": 80.0,
-      "median_surgery_ms": 1.014
-    },
-    "camera_blackout_40pct": {
-      "n_eval": 10,
-      "flat_jepa_sr": 30.0,
-      "sphere_wm_sr": 90.0,
-      "median_surgery_ms": 0.0
+    "conditions": {
+      "open": {
+        "n_eval": 10,
+        "flat_jepa_sr": 90.0,
+        "sphere_wm_sr": 100.0,
+        "median_surgery_ms": 0.0
+      },
+      "door_closed_surgery": {
+        "n_eval": 10,
+        "flat_jepa_sr": 0.0,
+        "sphere_wm_sr": 40.0,
+        "median_surgery_ms": 0.868
+      },
+      "camera_blackout_40pct": {
+        "n_eval": 10,
+        "flat_jepa_sr": 30.0,
+        "sphere_wm_sr": 90.0,
+        "median_surgery_ms": 0.0
+      }
     }
   }
 }

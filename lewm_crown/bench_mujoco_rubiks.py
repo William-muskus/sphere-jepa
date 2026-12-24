@@ -620,6 +620,8 @@ def run_rubiks_episode(
     use_sphere: bool = True,
     blind_after_glimpse: bool = False,
     jammed_actions: set[int] | None = None,
+    disable_blackout_immunity: bool = False,
+    disable_surgery: bool = False,
     max_steps: int = 8,
     record_video: bool = False,
     condition: str = "clean",
@@ -676,12 +678,12 @@ def run_rubiks_episode(
             #   b_next(a) = b_cur @ T(a),  Q(b, a) = sum_s b_next(a)_s * V*(s)
             b_next_all = torch.einsum("s,ast->at", b_cur.squeeze(0), T_all)  # (6, S)
             q_bellman = (b_next_all * V_star.unsqueeze(0)).sum(dim=-1)  # (6,)
-            # Break ties cleanly with coupled SphereBellmanObjective J_reach when lights are ON & unadapted
+            # Strict numeric tie-breaker (1e-4) only — never overrides Bellman geodesic Q(b, a)!
             if (not blind_after_glimpse) and (surgery_count == 0):
                 z_cands = model.predict_next(z_curr.expand(NUM_ACTIONS, -1), torch.arange(NUM_ACTIONS, device=dev))
                 j_r = s2.score_rollouts(z_cands.view(1, NUM_ACTIONS, 1, -1), z_goal.unsqueeze(1)).squeeze(0)
                 j_tie = (j_r - j_r.min()) / (float((j_r.max() - j_r.min()).item()) + 1e-6)
-                score = -q_bellman + 0.03 * j_tie
+                score = -q_bellman + 1e-4 * j_tie
             else:
                 score = -q_bellman
             act = int(score.argmin().item())
@@ -704,11 +706,12 @@ def run_rubiks_episode(
         did_surgery = False
         if use_sphere:
             b_prev = b_cur.clone()
+            use_bo_immune = is_blind and (not disable_blackout_immunity)
             b_post, b_pred = s2.belief_step(
-                b_prev, z_obs, act_taken=a_oh, is_blackout=is_blind, obs_temp=1.0
+                b_prev, z_obs, act_taken=a_oh, is_blackout=use_bo_immune, obs_temp=1.0
             )
 
-            if not is_blind:
+            if (not is_blind) and (not disable_surgery):
                 pred_err = float((z_obs - z_pred).norm().item())
                 stay_dist = float((z_obs - z_curr).norm().item())
                 # Detect physical actuator jam purely from 64x64 pixels: cube did not move (stay_dist << pred_err)!
@@ -747,7 +750,7 @@ def run_rubiks_episode(
             else:
                 # Proposition 4: exact log r_s(0) = 0 -> pure action-conditioned propagation on S(2)!
                 b_cur = b_post
-            z_curr = z_pred if is_blind else z_obs
+            z_curr = z_pred if use_bo_immune else z_obs
         else:
             # Flat Euclidean JEPA feeds raw black frame z(0) under blackout!
             z_curr = z_obs
