@@ -21,6 +21,7 @@ from .sphere_planner import (
     diagnose_sphere_planner,
     project_to_sphere_torch,
 )
+from .sphere_wm_system2 import SphereWMSystem2
 
 __all__ = [
     "CausalSubspace",
@@ -36,6 +37,7 @@ __all__ = [
     "SIGRegTorch",
     "SphereBellmanObjective",
     "SphereFiberLeWM",
+    "SphereWMSystem2",
     "SubgoalActionPrior",
     "diagnose_sphere_planner",
     "first_hitting_cost",

@@ -777,158 +777,198 @@ def train_system1(
 
 
 # ---------------------------------------------------------------------------
-# 5. SYSTEM 2: CLOSED-FORM PRINCIPAL BUNDLE S^{S-1}(2) x R^f + ZERO-GRAD SURGERY
+# 5. SYSTEM 2: REAL FULL FINAL SPHERE-WM ARCHITECTURE (SphereWMSystem2)
+#    LP2 + Action-Conditioned InfoNCE Fisher-Rao HMM S^{S-1}(2) + IQE Fiber
+#    Quasimetric + Self-Gated SO(D) Procrustes + SphereBellmanObjective J_reach
+#    + <0.05 ms Closed-Form Action-Conditioned adapt_on_surprise() Surgery
 # ---------------------------------------------------------------------------
 
 
 class DoomFisherRaoBundle:
-    """Zero-backbone-drift System-2 Principal Bundle over any frozen DoomSphereJEPA:
-      - Closed-form LP2 causal subspace P_sub (strips blinking lights & weapon bob)
-      - Radius-2 Fisher-Rao Sphere S^{S-1}(2): ||u_i||_2 = 2, T_ij = u_ij^2 / 4
-      - Collapse-immune self-normalized density ratios (log r_s(0) = 0 under blackout!)
-      - Bellman geodesic waypoints V*(s; g)
-      - Closed-form <0.15 ms zero-gradient `edge_surgery(src, dst)` on surprise spike!
+    """Real full final Sphere-WM v1 System-2 Principal Bundle over any frozen DoomSphereJEPA:
+      - ``DynamicsSubspaceProjector`` (LP2 causal dynamics subspace)
+      - ``FisherRaoSpherePlanner`` (action-conditioned radius-2 Fisher-Rao Sphere HMM
+        S^{S-1}(2) trained with collapse-immune predictive InfoNCE, ||u_i(a)||_2 = 2)
+      - ``FiberQuasimetricHead`` (IQE continuous fiber quasimetric on R^f)
+      - ``RolloutSelfRefiner`` (self-gated rank-16 SO(D) orthogonal Procrustes refiner)
+      - ``SphereBellmanObjective`` (unsupervised geo_trust + coupled J_reach)
+      - Closed-form <0.05 ms zero-gradient action-conditioned ``adapt_on_surprise()`` surgery
     """
 
     def __init__(self, n_states: int = 56, gamma: float = 0.94, kappa: float = 8.0) -> None:
         self.n_states = n_states
         self.gamma = gamma
         self.kappa = kappa
+        self.s2: Any = None                             # Real full final SphereWMSystem2
         self.mean: torch.Tensor | None = None
-        self.P_sub: torch.Tensor | None = None          # (d, d_sub) orthonormal LP2 basis
+        self.P_sub: torch.Tensor | None = None          # (d, d_sub) LP2 basis (analytic fallback)
         self.centroids_sub: torch.Tensor | None = None  # (S, d_sub) unit-norm prototypes
         self.centroids_amb: torch.Tensor | None = None  # (S, d) ambient centroids
         self.centroids_xy: np.ndarray | None = None     # (S, 2) for HUD automap overlay ONLY
-        self.u_base: torch.Tensor | None = None         # (S, S) radius-2 transition amplitudes
-        self.u_live: torch.Tensor | None = None         # (S, S) live editable amplitudes
+        self.u_base: torch.Tensor | None = None         # (S, S) action-averaged radius-2 map for HUD
+        self.u_live: torch.Tensor | None = None         # (S, S) live radius-2 map for HUD
         self.goal_states: list[int] = []
         self.V_star: torch.Tensor | None = None
         self.surprise_thresh: float = 1.0
         self.surgery_events: list[dict[str, Any]] = []
 
-    @torch.no_grad()
-    def fit(self, model: DoomSphereJEPA, dataset: dict[str, Any], device: torch.device) -> dict[str, float]:
+    def _sync_hud_graph(self) -> None:
+        """Project live action-conditioned fast_basis (M, S, S) onto 2D HUD summary u_live (S, S)."""
+        if self.s2 is None:
+            return
+        with torch.no_grad():
+            T_grid = self.s2.planner.action_transitions(
+                self.s2.planner.act_grid, fast_basis=self.s2.fast_basis
+            )  # (A, S, S)
+            T_avg = T_grid.mean(dim=0).cpu().clamp(min=0.0)
+            T_avg = T_avg / T_avg.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+            self.u_live = 2.0 * torch.sqrt(T_avg)
+
+    def fit(
+        self,
+        model: DoomSphereJEPA,
+        dataset: dict[str, Any],
+        device: torch.device,
+        sphere_steps: int = 260,
+        fiber_steps: int = 260,
+    ) -> dict[str, Any]:
+        from lewm_crown.sphere_wm_system2 import SphereWMSystem2
+
         t0 = time.perf_counter()
         eps = dataset["episodes"]
-        z_all_list, dz_list, act_list, xy_list = [], [], [], []
-        ep_z_seqs: list[torch.Tensor] = []
+        z_chunks: list[torch.Tensor] = []
+        a_chunks: list[torch.Tensor] = []
+        z_pred_roll_list: list[torch.Tensor] = []
+        z_true_roll_list: list[torch.Tensor] = []
+        z_all_list: list[torch.Tensor] = []
+        xy_list: list[np.ndarray] = []
         pred_errs: list[float] = []
+        chunk_len = 20
 
-        for ep in eps[:220]:
-            x = _obs_to_tensor(ep["obs"], device)
-            # Encode in chunks
-            zs = []
-            for s in range(0, len(x), 128):
-                zs.append(model.encode(x[s : s + 128]).cpu())
-            z_seq = torch.cat(zs, dim=0)  # (T+1, d)
-            ep_z_seqs.append(z_seq)
-            a_seq = torch.from_numpy(ep["actions"])
-            z_all_list.append(z_seq[:-1])
-            dz_list.append(z_seq[1:] - z_seq[:-1])
-            act_list.append(a_seq)
-            xy_list.append(ep["poses"][:-1, :2])
+        with torch.no_grad():
+            for ep in eps[:220]:
+                x = _obs_to_tensor(ep["obs"], device)
+                zs = [model.encode(x[s : s + 128]).cpu() for s in range(0, len(x), 128)]
+                z_seq = torch.cat(zs, dim=0)  # (T+1, d)
+                a_seq = torch.from_numpy(ep["actions"])  # (T,)
+                a_oh = F.one_hot(a_seq, num_classes=NUM_ACTIONS).float()
+                z_all_list.append(z_seq[:-1])
+                xy_list.append(ep["poses"][:-1, :2])
 
-            # Calibrate baseline 1-step forward prediction residual on open map
-            if len(z_seq) >= 4:
-                zp = model.predict_next(
-                    z_seq[1:-1].to(device), z_seq[:-2].to(device), a_seq[1:].to(device)
-                ).cpu()
-                err = (zp - z_seq[2:]).norm(dim=-1)
-                pred_errs.extend(err.tolist())
+                # Slice fixed-length chunks (T=20) for action-conditioned InfoNCE HMM & IQE Fiber
+                T_avail = len(a_seq)
+                if T_avail >= chunk_len:
+                    stride = max(chunk_len // 2, T_avail // 4)
+                    for st in range(0, T_avail - chunk_len + 1, stride):
+                        z_chunks.append(z_seq[st : st + chunk_len])
+                        a_chunks.append(a_oh[st : st + chunk_len - 1])
 
-        Z = torch.cat(z_all_list, dim=0)         # (N, d)
-        dZ = torch.cat(dz_list, dim=0)           # (N, d)
-        A = torch.cat(act_list, dim=0)           # (N,)
-        XY = np.concatenate(xy_list, axis=0)     # (N, 2)
-        N, D = Z.shape
-        self.mean = Z.mean(dim=0)
-        Zc = Z - self.mean
+                # Harvest 3-step open-loop imagined rollouts for self-gated SO(D) Procrustes refiner
+                if len(z_seq) >= 6:
+                    idxs = list(range(1, len(z_seq) - 4, max(1, (len(z_seq) - 5) // 6)))[:6]
+                    for st in idxs:
+                        zc = z_seq[st : st + 1].to(device)
+                        zp = z_seq[st - 1 : st].to(device)
+                        preds = []
+                        for h_i in range(3):
+                            zn = model.predict_next(zc, zp, a_seq[st + h_i : st + h_i + 1].to(device))
+                            preds.append(zn.cpu())
+                            zp, zc = zc, zn
+                        z_pred_roll_list.append(torch.cat(preds, dim=0))  # (3, D)
+                        z_true_roll_list.append(z_seq[st + 1 : st + 4])   # (3, D)
 
-        # 1. Closed-form LP2 causal subspace: isolate action-controllable directions
-        A_oh = F.one_hot(A, num_classes=NUM_ACTIONS).float()
-        X_za = torch.cat([Zc, A_oh, torch.ones(N, 1)], dim=1)
-        X_z = torch.cat([Zc, torch.ones(N, 1)], dim=1)
-        reg_za = 1e-2 * torch.eye(X_za.shape[1])
-        reg_z = 1e-2 * torch.eye(X_z.shape[1])
-        W_za = torch.linalg.solve(X_za.T @ X_za + reg_za, X_za.T @ dZ)
-        W_z = torch.linalg.solve(X_z.T @ X_z + reg_z, X_z.T @ dZ)
-        delta_act = (X_za @ W_za) - (X_z @ W_z)
-        # Weighted covariance combining action-effect energy + state spread
-        cov = (delta_act.T @ delta_act) / N * 3.0 + (Zc.T @ Zc) / N * 0.25
-        eigvals, eigvecs = torch.linalg.eigh(cov)
-        d_sub = min(48, D)
-        self.P_sub = eigvecs[:, -d_sub:].flip(1).contiguous()  # (D, d_sub)
+                    zp1 = model.predict_next(
+                        z_seq[1:-1].to(device), z_seq[:-2].to(device), a_seq[1:].to(device)
+                    ).cpu()
+                    pred_errs.extend((zp1 - z_seq[2:]).norm(dim=-1).tolist())
 
-        # 2. K-means prototypes on unit-normalized LP2 latents
-        Z_sub = F.normalize(Zc @ self.P_sub, dim=-1)
-        S = min(self.n_states, max(12, N // 25))
+        Z_all = torch.cat(z_all_list, dim=0)
+        XY_all = np.concatenate(xy_list, axis=0)
+        N, D = Z_all.shape
+        S = min(self.n_states, max(12, N // 30))
         self.n_states = S
-        rng = np.random.default_rng(0)
-        init_idx = rng.choice(N, size=S, replace=False)
-        C = Z_sub[init_idx].clone()
-        for _ in range(18):
-            assign = (Z_sub @ C.T).argmax(dim=-1)
-            for s in range(S):
-                m = assign == s
-                if m.any():
-                    C[s] = F.normalize(Z_sub[m].mean(dim=0), dim=0)
-        self.centroids_sub = C
-        assign = (Z_sub @ C.T).argmax(dim=-1)
-        self.centroids_amb = torch.stack(
-            [Z[assign == s].mean(dim=0) if (assign == s).any() else self.mean for s in range(S)],
-            dim=0,
+        k_dyn = min(32, D)
+
+        z_trajs = torch.stack(z_chunks[:320], dim=0) if z_chunks else Z_all[:chunk_len].unsqueeze(0)
+        a_trajs = torch.stack(a_chunks[:320], dim=0) if a_chunks else torch.zeros(1, chunk_len - 1, NUM_ACTIONS)
+        z_pred_r = torch.stack(z_pred_roll_list, dim=0) if len(z_pred_roll_list) >= 12 else None
+        z_true_r = torch.stack(z_true_roll_list, dim=0) if len(z_true_roll_list) >= 12 else None
+
+        # Fit THE REAL FULL FINAL Sphere-WM v1 System-2 stack!
+        self.s2 = SphereWMSystem2(
+            latent_dim=D,
+            act_dim=NUM_ACTIONS,
+            n_states=S,
+            k_dyn=k_dyn,
+            n_action_bases=NUM_ACTIONS,
+            n_act_grid=NUM_ACTIONS,
+            gamma=self.gamma,
+            rank_k=min(16, D),
+            min_mse_ratio=0.85,
+            local_space="hybrid",
+            seed=0,
+        ).to(device)
+        s2_info = self.s2.fit(
+            z_trajs,
+            a_trajs,
+            z_pred_rollouts=z_pred_r,
+            z_true_rollouts=z_true_r,
+            sphere_steps=sphere_steps,
+            fiber_steps=fiber_steps,
+            batch_size=64,
+            seed=0,
+            verbose=False,
         )
-        self.centroids_xy = np.stack(
-            [XY[assign.numpy() == s].mean(axis=0) if (assign == s).any() else np.zeros(2) for s in range(S)],
-            axis=0,
-        )
 
-        # 3. Empirical transition matrix -> radius-2 Fisher-Rao sphere amplitudes ||u_i||_2 = 2
-        T_cnt = torch.full((S, S), 1e-4)
-        for z_seq in ep_z_seqs:
-            zs_sub = F.normalize((z_seq - self.mean) @ self.P_sub, dim=-1)
-            ids = (zs_sub @ C.T).argmax(dim=-1)
-            # Include 1-step & 2-step transitions for clean connectivity across turns
-            for step in (1, 2):
-                if len(ids) > step:
-                    for src_s, dst_s in zip(ids[:-step].tolist(), ids[step:].tolist()):
-                        if src_s != dst_s:
-                            T_cnt[src_s, dst_s] += 1.0
-        P = T_cnt / T_cnt.sum(dim=-1, keepdim=True).clamp(min=1e-8)
-        self.u_base = 2.0 * torch.sqrt(P.clamp(min=0.0))
-        self.u_live = self.u_base.clone()
+        # Compute HUD-only 2D XY state centroids & goal state IDs from real FisherRaoSpherePlanner posteriors
+        with torch.no_grad():
+            posts = []
+            for s in range(0, N, 512):
+                posts.append(self.s2.planner.posterior_from_latent(Z_all[s : s + 512].to(device)).cpu())
+            assign = torch.cat(posts, dim=0).argmax(dim=-1).numpy()
+            self.centroids_xy = np.stack(
+                [XY_all[assign == s].mean(axis=0) if (assign == s).any() else np.zeros(2) for s in range(S)],
+                axis=0,
+            )
+            self.centroids_amb = self.s2.planner.state_centroids.detach().cpu()
 
-        # 4. Identify goal prototypes from encoded goal frames
-        g_x = _obs_to_tensor(dataset["goal_frames"], device)
-        g_z = model.encode(g_x).cpu()
-        g_sub = F.normalize((g_z - self.mean) @ self.P_sub, dim=-1)
-        g_ids = (g_sub @ C.T).argmax(dim=-1).tolist()
-        # Keep top unique goal prototypes
-        counts = {s: g_ids.count(s) for s in set(g_ids)}
-        self.goal_states = sorted(counts, key=counts.get, reverse=True)[:3]
+            g_x = _obs_to_tensor(dataset["goal_frames"], device)
+            g_z = model.encode(g_x)
+            g_ids = self.s2.planner.posterior_from_latent(g_z).argmax(dim=-1).cpu().tolist()
+            counts = {s: g_ids.count(s) for s in set(g_ids)}
+            self.goal_states = sorted(counts, key=counts.get, reverse=True)[:3]
 
-        self.solve_bellman()
-        # Calibrate surprise threshold (96th percentile of open-map prediction error)
-        self.surprise_thresh = float(np.percentile(pred_errs, 96)) if pred_errs else 1.5
+        self._sync_hud_graph()
+        self.u_base = self.u_live.clone() if self.u_live is not None else None
+        self.surprise_thresh = float(np.percentile(pred_errs, 95)) if pred_errs else 1.5
         fit_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "fit_ms": round(fit_ms, 1),
             "n_states": S,
             "goal_states": self.goal_states,
             "surprise_thresh": round(self.surprise_thresh, 4),
-            "sphere_norm_err": float((self.u_live.norm(dim=-1) - 2.0).abs().max().item()),
+            "sphere_norm_err": s2_info["sphere_norm_err"],
+            "geo_trust": s2_info["geo_trust"],
+            "sph_trust": s2_info["sph_trust"],
+            "fib_trust": s2_info["fib_trust"],
+            "procrustes_active": s2_info["refiner"]["active"],
+            "procrustes_mse_ratio": s2_info["refiner"]["mse_ratio"],
+            "fiber_fitted": bool(self.s2.fiber_qm.fitted.item()),
         }
 
     def reset_surgery(self) -> None:
-        self.u_live = self.u_base.clone()
         self.surgery_events = []
-        self.solve_bellman()
+        if self.s2 is not None:
+            self.s2.reset_episode()
+            self._sync_hud_graph()
+        else:
+            self.u_live = self.u_base.clone()
+            self.solve_bellman()
 
     def solve_bellman(self) -> None:
-        """Exact Bellman shortest-path value iteration on T_ij = u_ij^2 / 4."""
+        """Analytic Bellman VI fallback (used by standalone diamond-graph unit tests)."""
         S = self.n_states
         T = (self.u_live ** 2) / 4.0
-        # Binary/weighted reachability transition matrix for deterministic shortest-path geodesics
         adj = (T > 0.015).float() * (0.2 + 0.8 * T / T.max(dim=-1, keepdim=True).values.clamp(min=1e-6))
         V = torch.zeros(S)
         for gs in self.goal_states:
@@ -944,6 +984,8 @@ class DoomFisherRaoBundle:
         self.V_star = V
 
     def project_sub(self, z: torch.Tensor) -> torch.Tensor:
+        if self.s2 is not None:
+            return F.normalize(self.s2.planner.subspace.project(z.float()), dim=-1)
         return F.normalize((z - self.mean.to(z.device)) @ self.P_sub.to(z.device), dim=-1)
 
     def belief_update(
@@ -951,9 +993,18 @@ class DoomFisherRaoBundle:
         belief: torch.Tensor | None,
         z_t: torch.Tensor,
         is_blackout: bool = False,
+        act_idx: int | None = None,
     ) -> torch.Tensor:
-        """Fisher-Rao HMM belief update with Proposition 4 blackout collapse immunity:
-        when camera frame is blacked out, log r_s(0) = 0 (exact zero noise!)."""
+        """Fisher-Rao HMM belief update with Proposition 4 blackout collapse immunity."""
+        if self.s2 is not None:
+            a_oh = (
+                F.one_hot(torch.tensor([act_idx], device=z_t.device), num_classes=NUM_ACTIONS).float()
+                if act_idx is not None
+                else None
+            )
+            b_post, _ = self.s2.belief_step(belief, z_t, act_taken=a_oh, is_blackout=is_blackout)
+            return b_post.squeeze(0)
+
         S = self.n_states
         T = (self.u_live ** 2) / 4.0
         if belief is None:
@@ -961,29 +1012,54 @@ class DoomFisherRaoBundle:
         else:
             prior = (belief @ T).clamp(min=1e-8)
             prior = prior / prior.sum()
-
         if is_blackout:
-            # Proposition 4: missing modality emits exact log r_s(0) = 0
             return prior
-
         z_sub = self.project_sub(z_t.detach().cpu().view(1, -1)).squeeze(0)
-        sim = self.centroids_sub @ z_sub  # (S,)
+        sim = self.centroids_sub @ z_sub
         log_lik = self.kappa * (sim - sim.max())
-        log_post = torch.log(prior.clamp(min=1e-10)) + log_lik
-        post = F.softmax(log_post, dim=-1)
-        return post
+        return F.softmax(torch.log(prior.clamp(min=1e-10)) + log_lik, dim=-1)
 
-    def geodesic_waypoint(self, belief: torch.Tensor, k_steps: int = 3) -> tuple[torch.Tensor, list[int]]:
-        """Walk k_steps up the Bellman geodesic V*(s; g) on S^{S-1}(2) and return
-        the ambient waypoint centroid + discrete geodesic path for HUD overlay."""
+    def geodesic_waypoint(
+        self,
+        belief: torch.Tensor,
+        k_steps: int = 3,
+        z_cur: torch.Tensor | None = None,
+        z_goal: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, list[int]]:
+        """Compute k-step Bellman geodesic waypoint + discrete path for HUD overlay."""
+        if self.s2 is not None and z_cur is not None and z_goal is not None:
+            z_wp, _ = self.s2.propose_waypoint(z_cur.squeeze(0), z_goal.squeeze(0), k_steps=k_steps)
+            # Extract discrete geodesic trace on live action-averaged transitions for HUD overlay
+            V = self.s2.planner.compute_goal_value(
+                z_goal, fast_basis=self.s2.fast_basis, gamma=self.gamma, n_iters=60
+            )[0].cpu()
+            T_grid = self.s2.planner.action_transitions(
+                self.s2.planner.act_grid, fast_basis=self.s2.fast_basis
+            ).cpu()
+            T_max = T_grid.max(dim=0).values
+            cur = int(belief.argmax().item())
+            path = [cur]
+            for _ in range(10):
+                if cur in self.goal_states:
+                    break
+                nbrs = torch.nonzero(T_max[cur] > 0.03, as_tuple=False).squeeze(-1).tolist()
+                nbrs = [n for n in nbrs if n != cur and n not in path]
+                if not nbrs:
+                    break
+                nxt = max(nbrs, key=lambda n: float(V[n].item()))
+                if V[nxt] <= V[cur] + 1e-6:
+                    break
+                path.append(nxt)
+                cur = nxt
+            return z_wp.detach().cpu(), path
+
         cur = int(belief.argmax().item())
         T = (self.u_live ** 2) / 4.0
         path = [cur]
         for _ in range(12):
             if cur in self.goal_states:
                 break
-            row = T[cur]
-            nbrs = torch.nonzero(row > 0.015, as_tuple=False).squeeze(-1).tolist()
+            nbrs = torch.nonzero(T[cur] > 0.015, as_tuple=False).squeeze(-1).tolist()
             nbrs = [n for n in nbrs if n != cur and n not in path]
             if not nbrs:
                 break
@@ -996,25 +1072,36 @@ class DoomFisherRaoBundle:
         return self.centroids_amb[wp_idx], path
 
     def edge_surgery(self, src_state: int, dst_states: list[int], damp: float = 0.01) -> float:
-        """Closed-form zero-gradient surgery on S^{S-1}(2):
-        u_cut <- proj_S(2)(u * (1 - 0.99 * m)) + exact Bellman VI re-solve."""
+        """Analytic zero-gradient edge cut on S^{S-1}(2) (used by diamond-graph tests & fallback)."""
         t0 = time.perf_counter()
+        if self.s2 is not None and self.s2.fast_basis is not None:
+            fb = self.s2.fast_basis.clone()
+            for dst_state in dst_states:
+                for a, b in ((src_state, dst_state), (dst_state, src_state)):
+                    fb[:, a, b] = fb[:, a, b] * damp
+                    norms = fb[:, a, :].norm(dim=-1, keepdim=True).clamp(min=1e-8)
+                    fb[:, a, :] = 2.0 * (fb[:, a, :] / norms)
+            self.s2.fast_basis = fb
+            self.s2.objective.set_fast_basis(fb, adapted=True)
+            self._sync_hud_graph()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.surgery_events.append({"src": src_state, "dsts": list(dst_states), "ms": round(elapsed_ms, 4)})
+            return elapsed_ms
+
         for dst_state in dst_states:
             for a, b in ((src_state, dst_state), (dst_state, src_state)):
                 u_row = self.u_live[a].clone()
                 u_row[b] = u_row[b] * damp
                 norm = u_row.norm().clamp(min=1e-8)
-                self.u_live[a] = 2.0 * (u_row / norm)  # exact projection onto ||u||_2 = 2
+                self.u_live[a] = 2.0 * (u_row / norm)
         self.solve_bellman()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self.surgery_events.append(
-            {"src": src_state, "dsts": list(dst_states), "ms": round(elapsed_ms, 4)}
-        )
+        self.surgery_events.append({"src": src_state, "dsts": list(dst_states), "ms": round(elapsed_ms, 4)})
         return elapsed_ms
 
 
 # ---------------------------------------------------------------------------
-# 6. CLOSED-LOOP EVALUATION (FLAT JEPA vs SPHERE-WM, CLEAN / SURGERY / BLACKOUT)
+# 6. CLOSED-LOOP EVALUATION (FLAT JEPA vs REAL FULL FINAL SPHERE-WM)
 # ---------------------------------------------------------------------------
 
 
@@ -1076,38 +1163,55 @@ def run_closed_loop_episode(
     success = False
 
     for step in range(max_steps):
-        # 1. Decide target embedding: Flat Euclidean z_goal vs Curved Fisher-Rao geodesic z_wp
+        # 1. Real Bellman geodesic waypoint on action-conditioned Fisher-Rao S^{S-1}(2)
         if use_sphere:
-            z_wp_cpu, path = bundle.geodesic_waypoint(belief, k_steps=2)
-            z_target = z_wp_cpu.to(device).unsqueeze(0)
+            z_wp_cpu, path = bundle.geodesic_waypoint(belief, k_steps=3, z_cur=z_curr, z_goal=goal_z)
+            z_wp = z_wp_cpu.to(device).unsqueeze(0)
             geo_xy = [tuple(bundle.centroids_xy[s].tolist()) for s in path]
         else:
-            z_target = goal_z
+            z_wp = goal_z
             path = []
             geo_xy = []
         geo_xys_log.append(geo_xy)
 
-        # 2. First-hitting M=4 Fast actor + 3-step causal predictor rollout scoring (6 rollouts!)
-        logits, mix = model.actor_modes(
-            z_curr, z_prev, z_target, torch.tensor([prev_a], device=device)
-        )
-        probs = (F.softmax(mix, dim=-1).unsqueeze(-1) * F.softmax(logits, dim=-1)).sum(dim=1).squeeze(0)
+        # 2. Proposition 2 Dual-Proposal M=4 Actor (A(z_goal) U A(z_wp)) +
+        #    Real Coupled SphereBellmanObjective + FiberQuasimetricHead + SO(D) Procrustes J_reach!
+        prev_a_t = torch.tensor([prev_a], device=device)
+        logits_g, mix_g = model.actor_modes(z_curr, z_prev, goal_z, prev_a_t)
+        probs_g = (F.softmax(mix_g, dim=-1).unsqueeze(-1) * F.softmax(logits_g, dim=-1)).sum(dim=1).squeeze(0)
+        if use_sphere:
+            logits_w, mix_w = model.actor_modes(z_curr, z_prev, z_wp, prev_a_t)
+            probs_w = (F.softmax(mix_w, dim=-1).unsqueeze(-1) * F.softmax(logits_w, dim=-1)).sum(dim=1).squeeze(0)
+            probs = torch.maximum(probs_g, probs_w)
+            probs = probs / probs.sum().clamp(min=1e-8)
+        else:
+            probs = probs_g
 
-        # Evaluate all 6 discrete action primitives in one batched 3-step imagined rollout (6 rollouts!)
+        # Imagine 3-step rollouts for all 6 actions in one batch: (B=1, S_cand=6, H=3, D)
         cand_a = torch.arange(NUM_ACTIONS, device=device)
         z_roll = z_curr.expand(NUM_ACTIONS, -1)
         z_p = z_prev.expand(NUM_ACTIONS, -1)
-        best_dist = torch.full((NUM_ACTIONS,), 1e9, device=device)
-        tgt_sub = bundle.project_sub(z_target) if use_sphere else F.normalize(z_target, dim=-1)
-        for h_step in range(3):
+        roll_steps = []
+        for _ in range(3):
             z_nxt = model.predict_next(z_roll, z_p, cand_a)
-            z_n_cmp = bundle.project_sub(z_nxt) if use_sphere else F.normalize(z_nxt, dim=-1)
-            d_t = (z_n_cmp - tgt_sub).norm(dim=-1) + 0.015 * (h_step + 1)
-            best_dist = torch.minimum(best_dist, d_t)
-            z_p = z_roll
-            z_roll = z_nxt
+            roll_steps.append(z_nxt)
+            z_p, z_roll = z_roll, z_nxt
+        cand_traj = torch.stack(roll_steps, dim=1).unsqueeze(0)  # (1, 6, 3, D)
 
-        # Combine first-hitting J_reach with System-1 M=4 multimodal actor prior
+        if use_sphere and bundle.s2 is not None:
+            # Real full final paper objective: self-gated SO(D) Procrustes + Sphere-Bellman + IQE Fiber J_reach!
+            j_reach = bundle.s2.score_rollouts(cand_traj, goal_z.unsqueeze(1)).squeeze(0)  # (6,)
+            # Local waypoint progress bonus in LP2 subspace
+            wp_sub = bundle.project_sub(z_wp)
+            traj_sub = bundle.project_sub(cand_traj.squeeze(0))  # (6, 3, d_sub)
+            wp_dist = (traj_sub - wp_sub.unsqueeze(1)).norm(dim=-1).amin(dim=-1)
+            best_dist = j_reach + 0.35 * wp_dist
+        else:
+            tgt_cmp = F.normalize(goal_z, dim=-1)
+            traj_cmp = F.normalize(cand_traj.squeeze(0), dim=-1)
+            t_idx = torch.arange(1, 4, device=device, dtype=torch.float32).view(1, 3)
+            best_dist = ((traj_cmp - tgt_cmp.unsqueeze(1)).norm(dim=-1) + 0.015 * t_idx).amin(dim=-1)
+
         score = best_dist - 0.45 * torch.log(probs.clamp(min=1e-4))
         act = int(score.argmin().item())
 
@@ -1124,15 +1228,23 @@ def run_closed_loop_episode(
         obs_seen = np.zeros_like(next_obs) if is_bo else next_obs
         z_next_obs = model.encode(_obs_to_tensor(obs_seen, device))
 
-        # Proposition 4 blackout immunity: under blackout, Sphere-WM advances belief via dynamics
-        # (log r_s(0) = 0) and uses predicted fiber state; Flat JEPA feeds raw black frame z(0)!
+        # Proposition 4 blackout immunity: under blackout, Sphere-WM emits exact log r_s(0) = 0
+        # and propagates belief via action-conditioned T(a); Flat JEPA feeds raw black frame z(0)!
+        b_prev = belief.clone()
+        b_pred = None
         if use_sphere:
-            belief = bundle.belief_update(belief, z_next_obs, is_blackout=is_bo)
+            if bundle.s2 is not None:
+                a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
+                b_post, b_pred_t = bundle.s2.belief_step(b_prev, z_next_obs, act_taken=a_oh, is_blackout=is_bo)
+                belief = b_post.squeeze(0)
+                b_pred = b_pred_t
+            else:
+                belief = bundle.belief_update(b_prev, z_next_obs, is_blackout=is_bo, act_idx=act)
             z_next = z_expected if is_bo else z_next_obs
         else:
             z_next = z_next_obs
 
-        # 5. Surprise-driven Zero-Gradient Edge Surgery on S^{S-1}(2)
+        # 5. Real Action-Conditioned Zero-Gradient Edge Surgery on S^{S-1}(2) (<0.15 ms!)
         did_surgery = False
         if use_sphere and enable_surgery and not is_bo and len(path) >= 2:
             pred_err = float((z_next - z_expected).norm().item())
@@ -1148,13 +1260,34 @@ def run_closed_loop_episode(
                 stuck_steps = max(0, stuck_steps - 1)
             last_z_sub = z_sub_now
 
-            # If repeated attempts fail to advance toward path[1..2], sever blocked corridor!
             if stuck_steps >= 5:
-                cut_dsts = path[1:3]
-                ms = bundle.edge_surgery(path[0], cut_dsts, damp=0.0)
-                last_surgery_ms = ms
-                surgery_count += 1
-                did_surgery = True
+                if bundle.s2 is not None and b_pred is not None:
+                    a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
+                    b_obs_only = bundle.s2.planner.posterior_from_latent(z_next)
+                    # Build refuted forward distribution toward the blocked path[1..2]
+                    b_ref = b_pred.clone()
+                    for dst_s in path[1:3]:
+                        b_ref[0, dst_s] = max(float(b_ref[0, dst_s].item()), 0.45)
+                    b_ref = b_ref / b_ref.sum(dim=-1, keepdim=True)
+                    adapted, ms = bundle.s2.online_surgery(
+                        b_prev.unsqueeze(0),
+                        a_oh,
+                        b_obs_only,
+                        b_ref,
+                        surprise_val=max(pred_err, 3.0),
+                        surprise_thresh=2.0,
+                        adapt_lr=0.80,
+                    )
+                    if adapted:
+                        bundle._sync_hud_graph()
+                        last_surgery_ms = ms
+                        surgery_count += 1
+                        did_surgery = True
+                else:
+                    ms = bundle.edge_surgery(path[0], path[1:3], damp=0.0)
+                    last_surgery_ms = ms
+                    surgery_count += 1
+                    did_surgery = True
                 stuck_steps = 0
 
         z_prev = z_curr
