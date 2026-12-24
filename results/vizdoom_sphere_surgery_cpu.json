@@ -1,33 +1,40 @@
 {
+  "architecture": "Full Final Sphere-WM v1 (LP2 + InfoNCE S(2) HMM + IQE Fiber + SO(D) Procrustes + J_reach + adapt_on_surprise)",
   "backbone": "compact",
   "params": 838716,
   "fit": {
-    "fit_ms": 6702.5,
-    "n_states": 56,
+    "fit_ms": 32738.3,
+    "n_states": 48,
     "goal_states": [
-      49,
-      43
+      23,
+      44
     ],
-    "surprise_thresh": 6.35,
-    "sphere_norm_err": 2.384185791015625e-07
+    "surprise_thresh": 4.8082,
+    "sphere_norm_err": 3.5762786865234375e-07,
+    "geo_trust": 0.7093,
+    "sph_trust": 0.0,
+    "fib_trust": 0.7093,
+    "procrustes_active": false,
+    "procrustes_mse_ratio": 1.0003,
+    "fiber_fitted": true
   },
   "conditions": {
     "open": {
       "n_eval": 10,
-      "flat_jepa_sr": 80.0,
+      "flat_jepa_sr": 90.0,
       "sphere_wm_sr": 50.0,
       "median_surgery_ms": 0.0
     },
     "door_closed_surgery": {
       "n_eval": 10,
-      "flat_jepa_sr": 50.0,
-      "sphere_wm_sr": 80.0,
-      "median_surgery_ms": 1.5718
+      "flat_jepa_sr": 30.0,
+      "sphere_wm_sr": 40.0,
+      "median_surgery_ms": 0.8132
     },
     "camera_blackout_40pct": {
       "n_eval": 10,
-      "flat_jepa_sr": 0.0,
-      "sphere_wm_sr": 70.0,
+      "flat_jepa_sr": 50.0,
+      "sphere_wm_sr": 60.0,
       "median_surgery_ms": 0.0
     }
   }
