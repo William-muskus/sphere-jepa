@@ -50,6 +50,11 @@ class SphereWMSystem2(nn.Module):
         rank_k: int = 16,
         min_mse_ratio: float = 0.85,
         local_space: str = "hybrid",
+        window_k: int = 2,
+        surprise_thresh: float = 3.2,
+        stall_ratio: float = 0.35,
+        adapt_lr: float = 0.90,
+        row_thresh: float = 0.015,
         seed: int = 0,
     ) -> None:
         super().__init__()
@@ -58,6 +63,11 @@ class SphereWMSystem2(nn.Module):
         self.k_dyn = min(int(k_dyn), self.latent_dim)
         self.rank_k = min(int(rank_k), self.latent_dim)
         self.min_mse_ratio = float(min_mse_ratio)
+        self.window_k = max(1, int(window_k))
+        self.surprise_thresh = float(surprise_thresh)
+        self.stall_ratio = float(stall_ratio)
+        self.adapt_lr = float(adapt_lr)
+        self.row_thresh = float(row_thresh)
 
         self.planner = FisherRaoSpherePlanner(
             latent_dim=self.latent_dim,
@@ -84,7 +94,16 @@ class SphereWMSystem2(nn.Module):
         self.refiner_active: bool = False
         self.refiner_mse_ratio: float = 1.0
         self.fast_basis: torch.Tensor | None = None
+        self.has_adapted: bool = False
         self.surgery_events: list[dict[str, Any]] = []
+        # Paper DualSystemController K-step open-loop surprise monitor state
+        self._prev_z: torch.Tensor | None = None
+        self._e_hist: list[torch.Tensor] = []
+        self._b_hist: list[torch.Tensor] = []
+        self._a_hist: list[torch.Tensor] = []
+        self._zsub_hist: list[torch.Tensor] = []
+        self._stall_streak: int = 0
+        self._typical_disp: float | None = None
 
     def fit(
         self,
@@ -206,11 +225,22 @@ class SphereWMSystem2(nn.Module):
             "sphere_norm_err": norm_err,
         }
 
-    def reset_episode(self) -> None:
-        """Reset ephemeral episode-local fast surgery weights without touching base parameters."""
-        self.fast_basis = self.planner.basis_param.detach().clone()
-        self.surgery_events = []
+    def reset_episode(self, keep_surgery: bool = False) -> None:
+        """Reset episode-local filter buffers (and optionally ephemeral surgery weights)."""
+        if not keep_surgery or self.fast_basis is None:
+            self.fast_basis = self.planner.basis_param.detach().clone()
+            self.has_adapted = False
+            self.surgery_events = []
+            self._typical_disp = None
+        self._prev_z = None
+        self._e_hist = []
+        self._b_hist = []
+        self._a_hist = []
+        self._zsub_hist = []
+        self._stall_streak = 0
         self.objective.reset_episode()
+        if self.fast_basis is not None and self.has_adapted:
+            self.objective.set_fast_basis(self.fast_basis, adapted=True)
 
     @torch.no_grad()
     def belief_step(
@@ -343,6 +373,135 @@ class SphereWMSystem2(nn.Module):
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if adapted:
             self.fast_basis = new_basis
+            self.has_adapted = True
             self.objective.set_fast_basis(self.fast_basis, adapted=True)
             self.surgery_events.append({"surprise": round(float(surprise_val), 4), "ms": round(elapsed_ms, 4)})
         return adapted, elapsed_ms
+
+    @torch.no_grad()
+    def observe_and_adapt(
+        self,
+        z_cur: torch.Tensor,
+        act_taken: torch.Tensor | None = None,
+        *,
+        is_blackout: bool = False,
+        window_k: int | None = None,
+    ) -> tuple[bool, float]:
+        """Exact paper K-step open-loop Fisher-Rao surprise & stall check (DualSystemController).
+
+        Rolls the sphere belief open-loop for ``K`` steps through ``T(a)`` and compares the
+        imagined open-loop distribution ``b_ol`` against the live observation ratio ``r_t``.
+        When sustained stall / topology blockage is detected, executes closed-form zero-gradient
+        edge surgery on ``fast_basis`` while preserving exact ``||u_i(a)||_2 = 2``.
+        """
+        if is_blackout:
+            return False, 0.0
+
+        dev = self.planner.prototypes.device
+        z_1 = z_cur.detach().to(dev, dtype=torch.float32).reshape(1, -1)
+        e_cur = self.planner.encode_sphere(z_1)
+        lr = self.planner.log_density_ratios(e_cur, use_running=True)
+        mt = torch.max(lr, dim=-1, keepdim=True).values
+        rt = torch.exp(lr - mt)
+        b_obs = rt / rt.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+        z_sub_cur = self.planner.subspace.project(z_1)
+
+        if act_taken is None or self._prev_z is None or len(self._b_hist) == 0:
+            self._e_hist = [e_cur[0].detach()]
+            self._b_hist = [b_obs.detach()]
+            self._zsub_hist = [z_sub_cur.detach()]
+            self._a_hist = []
+            self._prev_z = z_1
+            return False, 0.0
+
+        a_1 = act_taken.detach().to(dev, dtype=torch.float32).reshape(1, -1)
+        act_mag = float(a_1.norm(dim=-1).item())
+        z_sub_prev = self.planner.subspace.project(self._prev_z)
+        disp = float((z_sub_cur - z_sub_prev).norm(dim=-1).item())
+
+        if self._typical_disp is None:
+            if act_mag > 0.20 and disp > 1e-3:
+                self._typical_disp = disp
+        elif act_mag > 0.20 and disp > 0.6 * self._typical_disp:
+            self._typical_disp = 0.9 * self._typical_disp + 0.1 * disp
+
+        is_stall = (
+            act_mag > 0.25
+            and self._typical_disp is not None
+            and disp < self.stall_ratio * self._typical_disp
+        )
+
+        self._a_hist.append(a_1)
+        self._b_hist.append(b_obs.detach())
+        self._e_hist.append(e_cur[0].detach())
+        self._zsub_hist.append(z_sub_cur.detach())
+        K = max(1, int(self.window_k if window_k is None else window_k))
+        if len(self._a_hist) > K + 1:
+            self._a_hist = self._a_hist[-(K + 1) :]
+            self._b_hist = self._b_hist[-(K + 2) :]
+            self._e_hist = self._e_hist[-(K + 2) :]
+            self._zsub_hist = self._zsub_hist[-(K + 2) :]
+
+        if self.fast_basis is None:
+            self.fast_basis = self.planner.basis_param.detach().clone()
+
+        adapted_now = False
+        elapsed_ms = 0.0
+        if len(self._a_hist) >= K:
+            t0 = time.perf_counter()
+            b_ol = self._b_hist[-K - 1]
+            ol_steps = []
+            for j in range(-K, 0):
+                Tj = self.planner.action_transitions(self._a_hist[j], fast_basis=self.fast_basis)
+                b_ol = torch.bmm(b_ol.unsqueeze(1), Tj).squeeze(1)
+                b_ol = b_ol / b_ol.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+                ol_steps.append(b_ol)
+            b_phantom = torch.stack(ol_steps, dim=0).mean(dim=0)
+
+            surp_k = float(-torch.log((b_ol * rt).sum().clamp_min(1e-12)).item())
+            ed_k = float(1.0 - torch.dot(self._e_hist[-1], self._e_hist[-K - 1]).item())
+            tv_p = 0.5 * float(torch.abs(b_ol - self._b_hist[-K - 1]).sum().item())
+            net_disp_k = float((self._zsub_hist[-1] - self._zsub_hist[-K - 1]).norm(dim=-1).item())
+            a_stack = torch.cat(self._a_hist[-K:], dim=0)
+            a_mean = a_stack.mean(dim=0, keepdim=True)
+            a_consist = float(a_mean.norm().item() / (a_stack.norm(dim=-1).mean().item() + 1e-6))
+
+            consec_stall = is_stall and (self._stall_streak >= 1)
+            trig_stall = consec_stall and (tv_p > 0.20) and (a_consist > 0.60)
+            trig_sustained = consec_stall and (tv_p > 0.30) and (ed_k < 0.06) and (surp_k > 1.8)
+            trig_osc = (
+                self.has_adapted
+                and self._typical_disp is not None
+                and (net_disp_k < 0.45 * self._typical_disp)
+                and (tv_p > 0.25)
+                and (ed_k < 0.08)
+                and (surp_k > 1.8)
+            )
+            if trig_stall or trig_sustained or trig_osc:
+                b_src = torch.cat(self._b_hist[-K - 1 :], dim=0).mean(dim=0, keepdim=True)
+                new_basis, did_adapt = self.planner.adapt_on_surprise(
+                    self.fast_basis,
+                    b_src,
+                    a_mean,
+                    b_obs,
+                    b_phantom,
+                    surprise_val=max(surp_k, self.surprise_thresh + 0.5),
+                    surprise_thresh=self.surprise_thresh,
+                    adapt_lr=self.adapt_lr,
+                    row_thresh=self.row_thresh * (0.7 if self.has_adapted else 1.0),
+                )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                if did_adapt:
+                    self.fast_basis = new_basis
+                    self.has_adapted = True
+                    self.objective.set_fast_basis(self.fast_basis, adapted=True)
+                    self.surgery_events.append({"surprise": round(surp_k, 4), "ms": round(elapsed_ms, 4)})
+                    self._e_hist = [e_cur[0].detach()]
+                    self._b_hist = [b_obs.detach()]
+                    self._zsub_hist = [z_sub_cur.detach()]
+                    self._a_hist = []
+                    adapted_now = True
+
+        self._stall_streak = self._stall_streak + 1 if is_stall else 0
+        self._prev_z = z_1
+        return adapted_now, elapsed_ms

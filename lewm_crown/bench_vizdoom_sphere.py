@@ -1271,6 +1271,8 @@ def run_closed_loop_episode(
     z_prev = z_curr.clone()
     prev_a = 0
     belief = bundle.belief_update(None, z_curr, is_blackout=False)
+    if use_sphere and enable_surgery and bundle.s2 is not None:
+        bundle.s2.observe_and_adapt(z_curr, act_taken=None)
 
     frames_hi: list[np.ndarray] = [hi] if record_video else []
     automaps: list[np.ndarray] = [amap] if record_video else []
@@ -1382,40 +1384,27 @@ def run_closed_loop_episode(
         # Proposition 4 blackout immunity: under blackout, Sphere-WM emits exact log r_s(0) = 0
         # and propagates belief via action-conditioned T(a); Flat JEPA feeds raw black frame z(0)!
         b_prev = belief.clone()
-        b_pred = None
         if use_sphere:
             if bundle.s2 is not None:
                 a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
-                b_post, b_pred_t = bundle.s2.belief_step(b_prev, z_next_obs, act_taken=a_oh, is_blackout=is_bo)
+                b_post, _ = bundle.s2.belief_step(b_prev, z_next_obs, act_taken=a_oh, is_blackout=is_bo)
                 belief = b_post.squeeze(0)
-                b_pred = b_pred_t
             else:
                 belief = bundle.belief_update(b_prev, z_next_obs, is_blackout=is_bo, act_idx=act)
             z_next = z_expected if is_bo else z_next_obs
         else:
             z_next = z_next_obs
 
-        # 5. Pure JEPA-Surprise Zero-Gradient Online Surgery on S^{S-1}(2) (no env-specific heuristics)
+        # 5. Textbook paper K-step open-loop Fisher-Rao online surgery via SphereWMSystem2.observe_and_adapt
         did_surgery = False
-        if use_sphere and enable_surgery and not is_bo and bundle.s2 is not None and b_pred is not None:
-            pred_err = float((z_next - z_expected).norm().item())
-            if pred_err > bundle.surprise_thresh:
-                a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
-                b_obs_only = bundle.s2.planner.posterior_from_latent(z_next)
-                adapted, ms = bundle.s2.online_surgery(
-                    b_prev.unsqueeze(0),
-                    a_oh,
-                    b_obs_only,
-                    b_pred,
-                    surprise_val=pred_err,
-                    surprise_thresh=bundle.surprise_thresh,
-                    adapt_lr=1.85,
-                )
-                if adapted:
-                    bundle._sync_hud_graph()
-                    last_surgery_ms = ms
-                    surgery_count += 1
-                    did_surgery = True
+        if use_sphere and enable_surgery and bundle.s2 is not None:
+            a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
+            adapted, ms = bundle.s2.observe_and_adapt(z_next, act_taken=a_oh, is_blackout=is_bo, window_k=4)
+            if adapted:
+                bundle._sync_hud_graph()
+                last_surgery_ms = ms
+                surgery_count += 1
+                did_surgery = True
 
         z_prev = z_curr
         z_curr = z_next

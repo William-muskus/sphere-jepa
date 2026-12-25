@@ -96,3 +96,41 @@ def test_sphere_wm_system2_full_pipeline_invariants():
         torch.full_like(s2.fast_basis.norm(dim=-1), 2.0),
         atol=1e-5,
     )
+
+    # 7. Textbook paper K-step open-loop observe_and_adapt detects sustained blockage cleanly
+    s2.reset_episode()
+    # Walk freely for 2 steps so typical_disp calibrates, then slam into an invisible wall at z_wall
+    z_walk = z_trajs[0]
+    a_move = a_trajs[0, 0]
+    s2.observe_and_adapt(z_walk[0], act_taken=None)
+    s2.observe_and_adapt(z_walk[1], act_taken=a_move)
+    z_wall = z_walk[1].clone()
+    # Set a deterministic forward transition from wall state so K-step open-loop b_ol expects motion
+    b_wall = s2.planner.posterior_from_latent(z_wall.unsqueeze(0))
+    wall_s = int(b_wall.argmax().item())
+    next_s = (wall_s + 1) % 12
+    with torch.no_grad():
+        T_det = torch.zeros(12, 12)
+        for i_s in range(12):
+            T_det[i_s, (i_s + 1) % 12] = 1.0
+        s2.fast_basis = (2.0 * torch.sqrt(T_det)).unsqueeze(0).expand_as(s2.planner.basis_param).clone()
+    # Blackout step must be ignored cleanly (Proposition 4)
+    adapted_bo, _ = s2.observe_and_adapt(torch.zeros_like(z_wall), act_taken=a_move, is_blackout=True)
+    assert adapted_bo is False
+    # Sustained stall against blocked doorway triggers K-step open-loop zero-gradient surgery
+    triggered = False
+    for _ in range(4):
+        did, _ = s2.observe_and_adapt(z_wall, act_taken=a_move, window_k=2)
+        if did:
+            triggered = True
+            break
+    assert triggered is True and s2.has_adapted is True
+    assert torch.allclose(
+        s2.fast_basis.norm(dim=-1),
+        torch.full_like(s2.fast_basis.norm(dim=-1), 2.0),
+        atol=1e-5,
+    )
+    # Blocked forward transition wall_s -> next_s must be damped strictly below 1.0
+    T_after = s2.planner.action_transitions(a_move.unsqueeze(0), fast_basis=s2.fast_basis)[0]
+    assert float(T_after[wall_s, next_s].item()) < 0.95
+

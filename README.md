@@ -63,7 +63,7 @@ info = s2.fit(z_trajs, act_trajs, z_pred_rollouts=z_pred_r, z_true_rollouts=z_tr
 z_wp, v_norm = s2.propose_waypoint(z_cur, z_goal, k_steps=3)
 costs = s2.score_rollouts(cand_traj, z_goal)  # (B, S_cand) first-hitting costs
 # b_post, b_pred = s2.belief_step(b_prev, z_obs, act_t, is_blackout=cam_dead)  # Prop 4: log r_s(0) = 0
-# adapted, ms = s2.online_surgery(b_prev, act_t, b_obs, b_pred, surprise)      # <0.05 ms 0-grad u(a) cut
+# adapted, ms = s2.observe_and_adapt(z_obs, act_t, is_blackout=cam_dead)       # K-step 0-grad u(a) surgery
 ```
 
 *(Need a single-file lightweight version with zero imports beyond `torch`? See [`lewm_crown/sphere_geometry.py`](lewm_crown/sphere_geometry.py) and [`CleanJepa` PR #277](https://github.com/HappyFox001/CleanJepa/pull/277).)*
