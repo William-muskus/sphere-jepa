@@ -1,0 +1,39 @@
+{
+  "env": "3D MuJoCo Dual-Arm Color-Agnostic 'SPHERE-WM' Spelling Cube (8-move 6-action {U,U',R,R',F,F'}, 256 offline trajectories across 16 random palettes, pure 64x64 RGB, 0 rewards, 0 pretraining)",
+  "params": 444076,
+  "train_sec": 194.75,
+  "steps": 1400,
+  "sphere_norm_err": 2.384185791015625e-07,
+  "metrics": {
+    "n_eval": 16,
+    "clean_unseen_colors": {
+      "flat_jepa_sr": 25.0,
+      "sphere_wm_sr": 31.2
+    },
+    "midsolve_blackout_unseen_colors_5on_3blind": {
+      "flat_jepa_sr": 0.0,
+      "sphere_wm_sr": 18.8
+    }
+  },
+  "showcase_scramble": [
+    "R",
+    "F",
+    "U",
+    "R'",
+    "F'",
+    "U'",
+    "F",
+    "U"
+  ],
+  "showcase_sphere_actions": [
+    "U'",
+    "F'",
+    "U",
+    "F",
+    "R",
+    "U'",
+    "F'",
+    "R'"
+  ],
+  "showcase_color_seed": 9002
+}

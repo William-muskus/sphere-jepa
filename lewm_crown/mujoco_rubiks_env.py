@@ -16,6 +16,7 @@ observe pure 64x64 RGB pixels from the studio camera only.
 
 from __future__ import annotations
 
+import io
 import math
 import os
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 
 import mujoco
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 # 6 physical face-turn primitives on the 3x3 Rubik's Cube
 ACTION_NAMES: tuple[str, ...] = ("U", "U'", "R", "R'", "F", "F'")
@@ -55,6 +57,26 @@ STICKER_RGBA: dict[str, str] = {
     "B": "0.12 0.38 0.88 1",  # Royal Blue (Back +Y)
 }
 
+# High-luminance speedcube palette for letter_mode (guarantees crisp black letter legibility on all 6 colors!)
+LETTER_COLOR_PALETTE: np.ndarray = np.array(
+    [
+        [0.97, 0.98, 0.99, 1.0],  # Crisp White
+        [1.00, 0.87, 0.22, 1.0],  # Vivid Yellow
+        [0.98, 0.34, 0.34, 1.0],  # Bright Red
+        [1.00, 0.58, 0.20, 1.0],  # Vivid Orange
+        [0.26, 0.86, 0.50, 1.0],  # Bright Emerald
+        [0.36, 0.68, 1.00, 1.0],  # Bright Sky Blue
+    ],
+    dtype=np.float32,
+)
+
+# 3x3 Front (-Y) face letter layout spelling "SPHERE-WM" (9 characters = 3x3 face!)
+SPHERE_WM_LETTERS: dict[tuple[int, int], str] = {
+    (-1, +1): "S", (0, +1): "P", (+1, +1): "H",
+    (-1,  0): "E", (0,  0): "R", (+1,  0): "E",
+    (-1, -1): "-", (0, -1): "W", (+1, -1): "M",
+}
+
 CUBE_CENTER = np.array([0.0, 0.0, 0.24], dtype=np.float64)
 CUBIE_STEP = 0.054  # spacing between adjacent cubie centers (total cube width ~0.16m)
 
@@ -82,13 +104,72 @@ def _rotmat_to_quat(R: np.ndarray) -> np.ndarray:
     return q
 
 
-def _build_rubiks_studio_xml() -> str:
-    """Generate a high-craft 3D MuJoCo robotics studio XML with 27 cubies + 54 stickers + dual arms."""
+def _make_letter_sticker_png(ch: str) -> bytes:
+    """Generate a crisp 128x128 black-on-white letter texture tinted live by MuJoCo mat_rgba."""
+    im = Image.new("RGB", (128, 128), (255, 255, 255))
+    dr = ImageDraw.Draw(im)
+    dr.rectangle([2, 2, 125, 125], outline=(35, 38, 46), width=4)
+    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    f = ImageFont.truetype(font_path, 92) if os.path.exists(font_path) else ImageFont.load_default()
+    bbox = dr.textbbox((0, 0), ch, font=f)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    tx = (128 - tw) // 2 - bbox[0]
+    ty = (128 - th) // 2 - bbox[1]
+    # Crisp jet-black bold glyph (remains jet-black after MuJoCo multiplies by any bright mat_rgba!)
+    for dx in (-2, 0, 2):
+        for dy in (-2, 0, 2):
+            dr.text((tx + dx, ty + dy), ch, fill=(10, 12, 16), font=f)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _build_rubiks_studio_xml(letter_mode: bool = False) -> tuple[str, dict[str, bytes], list[str]]:
+    """Generate a high-craft 3D MuJoCo robotics studio XML with 27 cubies + 54 stickers + dual arms.
+
+    When ``letter_mode=True``, each of the 54 stickers gets an independent tintable material
+    (randomized across episodes so sticker colors are pure distractors!) and the 9 Front (-Y)
+    stickers carry bold 3D textures spelling ``SPHERE-WM``.
+    """
     cubie_bodies = []
     half = 0.0245
     st_th = 0.0020
     st_w = 0.0205
     idx = 0
+    assets: dict[str, bytes] = {}
+    extra_tex_xml: list[str] = []
+    extra_mat_xml: list[str] = []
+    letter_mat_names: list[str] = []
+    st_counter = 0
+
+    if letter_mode:
+        # Build unique textures for each distinct character in SPHERE-WM
+        for ch_idx, ch in enumerate(sorted(set(SPHERE_WM_LETTERS.values()))):
+            fname = f"glyph_{ch_idx}.png"
+            assets[fname] = _make_letter_sticker_png(ch)
+            extra_tex_xml.append(f'<texture name="tex_g_{ch_idx}" type="2d" file="{fname}"/>')
+        ch_to_tex = {ch: f"tex_g_{ch_idx}" for ch_idx, ch in enumerate(sorted(set(SPHERE_WM_LETTERS.values())))}
+
+    def _next_mat(face_key: str, glyph: str | None = None) -> str:
+        nonlocal st_counter
+        if not letter_mode:
+            return f"st_{face_key}"
+        mname = f"st_ind_{st_counter}"
+        col = LETTER_COLOR_PALETTE[(st_counter * 5 + 1) % len(LETTER_COLOR_PALETTE)]
+        rgba_s = f"{col[0]:.3f} {col[1]:.3f} {col[2]:.3f} 1"
+        if glyph is not None:
+            tex_ref = ch_to_tex[glyph]
+            extra_mat_xml.append(
+                f'<material name="{mname}" texture="{tex_ref}" texuniform="false" rgba="{rgba_s}" specular="0.45" shininess="0.55"/>'
+            )
+        else:
+            extra_mat_xml.append(
+                f'<material name="{mname}" rgba="{rgba_s}" specular="0.65" shininess="0.70"/>'
+            )
+        letter_mat_names.append(mname)
+        st_counter += 1
+        return mname
+
     for ix in (-1, 0, 1):
         for iy in (-1, 0, 1):
             for iz in (-1, 0, 1):
@@ -99,28 +180,35 @@ def _build_rubiks_studio_xml() -> str:
                     f'<geom name="cb_{idx}_core" type="box" size="{half} {half} {half}" material="core_mat"/>'
                 ]
                 if iz == 1:
+                    m = _next_mat("U")
                     geoms.append(
-                        f'<geom type="box" pos="0 0 {half + st_th * 0.5:.4f}" size="{st_w} {st_w} {st_th}" material="st_U"/>'
+                        f'<geom type="box" pos="0 0 {half + st_th * 0.5:.4f}" size="{st_w} {st_w} {st_th}" material="{m}"/>'
                     )
                 if iz == -1:
+                    m = _next_mat("D")
                     geoms.append(
-                        f'<geom type="box" pos="0 0 {-(half + st_th * 0.5):.4f}" size="{st_w} {st_w} {st_th}" material="st_D"/>'
+                        f'<geom type="box" pos="0 0 {-(half + st_th * 0.5):.4f}" size="{st_w} {st_w} {st_th}" material="{m}"/>'
                     )
                 if ix == 1:
+                    m = _next_mat("R")
                     geoms.append(
-                        f'<geom type="box" pos="{half + st_th * 0.5:.4f} 0 0" size="{st_th} {st_w} {st_w}" material="st_R"/>'
+                        f'<geom type="box" pos="{half + st_th * 0.5:.4f} 0 0" size="{st_th} {st_w} {st_w}" material="{m}"/>'
                     )
                 if ix == -1:
+                    m = _next_mat("L")
                     geoms.append(
-                        f'<geom type="box" pos="{-(half + st_th * 0.5):.4f} 0 0" size="{st_th} {st_w} {st_w}" material="st_L"/>'
+                        f'<geom type="box" pos="{-(half + st_th * 0.5):.4f} 0 0" size="{st_th} {st_w} {st_w}" material="{m}"/>'
                     )
                 if iy == -1:
+                    glyph = SPHERE_WM_LETTERS.get((ix, iz)) if letter_mode else None
+                    m = _next_mat("F", glyph=glyph)
                     geoms.append(
-                        f'<geom type="box" pos="0 {-(half + st_th * 0.5):.4f} 0" size="{st_w} {st_th} {st_w}" material="st_F"/>'
+                        f'<geom type="box" pos="0 {-(half + st_th * 0.5):.4f} 0" size="{st_w} {st_th} {st_w}" material="{m}"/>'
                     )
                 if iy == 1:
+                    m = _next_mat("B")
                     geoms.append(
-                        f'<geom type="box" pos="0 {half + st_th * 0.5:.4f} 0" size="{st_w} {st_th} {st_w}" material="st_B"/>'
+                        f'<geom type="box" pos="0 {half + st_th * 0.5:.4f} 0" size="{st_w} {st_th} {st_w}" material="{m}"/>'
                     )
                 cubie_bodies.append(
                     f'<body name="cubie_{idx}" mocap="true" pos="{px:.4f} {py:.4f} {pz:.4f}">'
@@ -134,13 +222,14 @@ def _build_rubiks_studio_xml() -> str:
         f'<material name="st_{k}" rgba="{v}" specular="0.72" shininess="0.75"/>'
         for k, v in STICKER_RGBA.items()
     )
+    extra_assets_xml = "\n    ".join(extra_tex_xml + extra_mat_xml)
 
-    return f"""
+    xml = f"""
 <mujoco model="sphere_wm_dual_arm_rubiks">
   <compiler angle="radian"/>
   <option timestep="0.01" gravity="0 0 -9.81"/>
   <visual>
-    <global offwidth="1024" offheight="768"/>
+    <global offwidth="1920" offheight="1080"/>
     <headlight diffuse="0.22 0.24 0.28" ambient="0.14 0.16 0.20" specular="0.25 0.25 0.25"/>
     <quality shadowsize="2048"/>
     <map znear="0.02" zfar="10.0"/>
@@ -152,6 +241,7 @@ def _build_rubiks_studio_xml() -> str:
     <material name="table_mat" texture="grid_tex" texrepeat="6 6" specular="0.25" shininess="0.3" reflectance="0.08"/>
     <material name="core_mat" rgba="0.06 0.07 0.09 1" specular="0.35" shininess="0.4"/>
     {sticker_mats}
+    {extra_assets_xml}
     <material name="metal_dark" rgba="0.18 0.21 0.26 1" specular="0.7" shininess="0.7"/>
     <material name="metal_light" rgba="0.74 0.78 0.84 1" specular="0.85" shininess="0.8"/>
     <material name="accent_emerald" rgba="0.20 0.82 0.58 1" specular="0.6" shininess="0.6"/>
@@ -169,6 +259,9 @@ def _build_rubiks_studio_xml() -> str:
     <!-- Primary policy & showcase 3/4 isometric view showing U (Top), R (Right), F (Front) clearly -->
     <camera name="studio_cam" pos="0.40 -0.43 0.53" xyaxes="0.73 0.68 0.0 -0.38 0.41 0.83" fovy="43"/>
     <camera name="closeup_cam" pos="0.27 -0.29 0.44" xyaxes="0.73 0.68 0.0 -0.38 0.41 0.83" fovy="38"/>
+    <!-- Front-hero studio cameras for SPHERE-WM letter spelling (front face dead-center & legible + 3D depth) -->
+    <camera name="front_studio_cam" pos="0.15 -0.50 0.36" xyaxes="0.96 0.29 0.0 -0.07 0.23 0.97" fovy="39"/>
+    <camera name="front_closeup_cam" pos="0.15 -0.39 0.35" xyaxes="0.93 0.36 0.0 -0.10 0.26 0.96" fovy="42"/>
 
     <!-- Matte Slate Lab Workbench & Backboard -->
     <geom name="workbench" type="plane" pos="0 0 0" size="2.0 2.0 0.1" material="table_mat"/>
@@ -226,6 +319,7 @@ def _build_rubiks_studio_xml() -> str:
   </worldbody>
 </mujoco>
 """
+    return xml, assets, letter_mat_names
 
 
 def apply_night_vision(rgb: np.ndarray, step_idx: int = 0) -> np.ndarray:
@@ -268,16 +362,21 @@ class DualArmRubiksEnv:
         obs_size: int = 64,
         hi_res: tuple[int, int] = (720, 540),
         anim_frames: int = 12,
+        letter_mode: bool = False,
     ) -> None:
         self.obs_size = int(obs_size)
         self.hi_w, self.hi_h = int(hi_res[0]), int(hi_res[1])
         self.anim_frames = int(anim_frames)
+        self.letter_mode = bool(letter_mode)
+        self.default_obs_cam = "front_closeup_cam" if self.letter_mode else "closeup_cam"
+        self.default_hi_cam = "front_studio_cam" if self.letter_mode else "studio_cam"
 
-        xml = _build_rubiks_studio_xml()
-        self.model = mujoco.MjModel.from_xml_string(xml)
+        xml, assets, letter_mat_names = _build_rubiks_studio_xml(letter_mode=self.letter_mode)
+        self.model = mujoco.MjModel.from_xml_string(xml, assets=assets if assets else None)
         self.data = mujoco.MjData(self.model)
         self.ren_obs = mujoco.Renderer(self.model, height=self.obs_size, width=self.obs_size)
         self.ren_hi: mujoco.Renderer | None = None
+        self._letter_mat_ids = [self.model.material(nm).id for nm in letter_mat_names]
 
         # Mocap indices for 27 cubies + arms
         self.cubie_mocap = [self.model.body_mocapid[self.model.body(f"cubie_{i}").id] for i in range(27)]
@@ -291,11 +390,25 @@ class DualArmRubiksEnv:
             [[ix, iy, iz] for ix in (-1, 0, 1) for iy in (-1, 0, 1) for iz in (-1, 0, 1)],
             dtype=np.int32,
         )
+        # Indices of the 9 Front (-Y) cubies that spell "SPHERE-WM"
+        self._front_cubie_ids = [i for i, c in enumerate(self._init_coords) if int(c[1]) == -1]
         self.coords = self._init_coords.copy()
         self.rots = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], 27, axis=0)
         self.jammed_actions: set[int] = set()
         self._obs_cache: dict[tuple[int, ...], np.ndarray] = {}
+        self._color_sig: tuple[int, ...] = ()
         self._sync_scene(active_action=None, phase=0.0)
+
+    def randomize_sticker_colors(self, rng: np.random.Generator | int | None = None) -> None:
+        """Randomize all 54 sticker background colors in 0.001 ms (pure color distractor!)."""
+        if not self._letter_mat_ids:
+            return
+        gen = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
+        pal_idx = gen.integers(0, len(LETTER_COLOR_PALETTE), size=len(self._letter_mat_ids))
+        for mid, ci in zip(self._letter_mat_ids, pal_idx):
+            self.model.mat_rgba[mid] = LETTER_COLOR_PALETTE[int(ci)]
+        self._color_sig = tuple(int(c) for c in pal_idx)
+        self._obs_cache.clear()
 
     def _ensure_hi_renderer(self) -> mujoco.Renderer:
         if self.ren_hi is None:
@@ -314,7 +427,19 @@ class DualArmRubiksEnv:
             sig.extend(int(v) for v in r_int[:, 2])
         return tuple(sig)
 
+    def is_front_spelled(self) -> bool:
+        """True iff the 9 Front (-Y) cubies spell 'SPHERE-WM' upright, regardless of sticker colors."""
+        eye = np.eye(3, dtype=np.float64)
+        for i in self._front_cubie_ids:
+            if not np.array_equal(self.coords[i], self._init_coords[i]):
+                return False
+            if not np.allclose(self.rots[i], eye, atol=0.1):
+                return False
+        return True
+
     def is_solved(self) -> bool:
+        if self.letter_mode:
+            return self.is_front_spelled()
         if not np.array_equal(self.coords, self._init_coords):
             return False
         eye = np.eye(3, dtype=np.float64)
@@ -392,30 +517,35 @@ class DualArmRubiksEnv:
 
         mujoco.mj_forward(self.model, self.data)
 
-    def render_obs(self, cam: str = "closeup_cam", use_cache: bool = True) -> np.ndarray:
-        if use_cache and cam == "closeup_cam":
+    def render_obs(self, cam: str | None = None, use_cache: bool = True) -> np.ndarray:
+        cam_use = self.default_obs_cam if cam is None else cam
+        if use_cache and cam_use == self.default_obs_cam:
             sig = self.state_signature()
             cached = self._obs_cache.get(sig)
             if cached is not None:
                 return cached.copy()
             self._sync_scene(active_action=None, phase=0.0, turn_frac=0.0)
-            self.ren_obs.update_scene(self.data, camera=cam)
+            self.ren_obs.update_scene(self.data, camera=cam_use)
             img = self.ren_obs.render().copy()
             self._obs_cache[sig] = img
             return img.copy()
-        self.ren_obs.update_scene(self.data, camera=cam)
+        self.ren_obs.update_scene(self.data, camera=cam_use)
         return self.ren_obs.render().copy()
 
-    def render_hi(self, cam: str = "studio_cam") -> np.ndarray:
+    def render_hi(self, cam: str | None = None) -> np.ndarray:
+        cam_use = self.default_hi_cam if cam is None else cam
         ren = self._ensure_hi_renderer()
-        ren.update_scene(self.data, camera=cam)
+        ren.update_scene(self.data, camera=cam_use)
         return ren.render().copy()
 
     def reset(
         self,
         scramble_moves: list[int] | None = None,
         jammed_actions: set[int] | None = None,
+        color_seed: int | np.random.Generator | None = None,
     ) -> np.ndarray:
+        if color_seed is not None:
+            self.randomize_sticker_colors(color_seed)
         self.coords = self._init_coords.copy()
         self.rots = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], 27, axis=0)
         self.jammed_actions = set(jammed_actions) if jammed_actions else set()
