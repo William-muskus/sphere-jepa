@@ -333,9 +333,14 @@ class SphereIntactTokenQA(nn.Module):
 
         # Proposition 4(ii) unsupervised background-marginal self-information I(w) = -log p_bg(w)
         # (computed purely from raw training token frequencies per stream, ZERO hardcoded stopwords!)
+        # Multi-head ALiBi-style information slopes across the R relation heads:
+        # un-biased heads (0.0) + clutter-suppressed heads (1.5, 2.0) — 100% task-agnostic.
         self.register_buffer("tok_info", torch.zeros(vocab_size))
         self.register_buffer("tok_info_q", torch.zeros(vocab_size))
-        self.info_scale_pair = nn.Parameter(torch.tensor(0.0))
+        base_slopes = [0.0] * max(0, n_rels - 2) + [1.5, 2.0][-min(2, n_rels) :]
+        self.info_scale_pair = nn.Parameter(
+            torch.tensor(base_slopes[:n_rels], dtype=torch.float32).view(1, 1, n_rels, 1, 1)
+        )
         self.info_scale_q = nn.Parameter(torch.tensor(2.0))
 
     def _estimate_stream_info(self, token_seqs: list[list[int]]) -> torch.Tensor:
@@ -355,8 +360,12 @@ class SphereIntactTokenQA(nn.Module):
     def set_token_background_marginal(
         self, token_seqs: list[list[int]], query_seqs: list[list[int]] | None = None
     ) -> None:
-        """Estimate unsupervised per-stream background marginals p_bg(w) -> I(w) = -log p_bg(w)."""
-        info_s = self._estimate_stream_info(token_seqs)
+        """Estimate unsupervised per-stream background marginals p_bg(w) -> I(w) = -log p_bg(w).
+
+        Passage stream clamps positive values to 0.0 so frequent clutter tokens (I(w) < 0)
+        are suppressed without artificially ranking rarer predicates above entity tokens.
+        """
+        info_s = self._estimate_stream_info(token_seqs).clamp(max=0.0)
         info_q = self._estimate_stream_info(query_seqs) if query_seqs is not None else info_s
         self.tok_info.copy_(info_s.to(self.tok_info.device))
         self.tok_info_q.copy_(info_q.to(self.tok_info_q.device))
