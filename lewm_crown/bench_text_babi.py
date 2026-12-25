@@ -331,27 +331,35 @@ class SphereIntactTokenQA(nn.Module):
         self.id_temp = nn.Parameter(torch.tensor(8.0))
         self.plan_gate = nn.Linear(d_model, max_ans_len)
 
-        # Proposition 1 unsupervised background-marginal self-information I(w) = -log p_bg(w)
-        # (computed purely from raw training token frequencies, ZERO hardcoded stopwords!)
+        # Proposition 4(ii) unsupervised background-marginal self-information I(w) = -log p_bg(w)
+        # (computed purely from raw training token frequencies per stream, ZERO hardcoded stopwords!)
         self.register_buffer("tok_info", torch.zeros(vocab_size))
-        self.info_scale_pair = nn.Parameter(torch.tensor(1.5))
+        self.register_buffer("tok_info_q", torch.zeros(vocab_size))
+        self.info_scale_pair = nn.Parameter(torch.tensor(0.0))
         self.info_scale_q = nn.Parameter(torch.tensor(2.0))
 
-    def set_token_background_marginal(self, token_seqs: list[list[int]]) -> None:
-        """Estimate unsupervised background token marginal p_bg(w) -> self-information I(w) = -log p_bg(w)."""
-        counts = torch.ones(self.vocab_size, dtype=torch.float32)
+    def _estimate_stream_info(self, token_seqs: list[list[int]]) -> torch.Tensor:
+        counts = torch.zeros(self.vocab_size, dtype=torch.float32)
         for seq in token_seqs:
             for tid in seq:
-                if 0 < tid < self.vocab_size:
+                if 4 <= tid < self.vocab_size:
                     counts[tid] += 1.0
-        probs = counts / counts.sum().clamp_min(1.0)
-        info = -torch.log(probs.clamp_min(1e-6))
-        # Standardize non-pad tokens to zero mean / unit std so I(w) > 0 for rare informative entities & < 0 for clutter!
-        valid = info[4:]
-        if valid.numel() >= 2:
-            info = (info - valid.mean()) / valid.std().clamp_min(1e-4)
-        info[:4] = -5.0
-        self.tok_info.copy_(info.to(self.tok_info.device))
+        seen = counts > 0
+        info = torch.full((self.vocab_size,), -5.0, dtype=torch.float32)
+        if seen.sum() >= 2:
+            probs = counts[seen] / counts[seen].sum().clamp_min(1.0)
+            raw = -torch.log(probs.clamp_min(1e-6))
+            info[seen] = (raw - raw.mean()) / raw.std().clamp_min(1e-4)
+        return info
+
+    def set_token_background_marginal(
+        self, token_seqs: list[list[int]], query_seqs: list[list[int]] | None = None
+    ) -> None:
+        """Estimate unsupervised per-stream background marginals p_bg(w) -> I(w) = -log p_bg(w)."""
+        info_s = self._estimate_stream_info(token_seqs)
+        info_q = self._estimate_stream_info(query_seqs) if query_seqs is not None else info_s
+        self.tok_info.copy_(info_s.to(self.tok_info.device))
+        self.tok_info_q.copy_(info_q.to(self.tok_info_q.device))
 
     def _contextualize_tokens(self, toks: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         orig = toks.shape[:-1]
@@ -523,7 +531,7 @@ class SphereIntactTokenQA(nn.Module):
         q_in_story = torch.einsum("bqs,bs->bq", P_q, slot_act).unsqueeze(-1)  # (B, Q, 1)
         hq_aug = torch.cat([hq_tok, q_in_story], dim=-1)
 
-        info_q = self.tok_info[q]  # (B, Q) unsupervised Prop. 1 background-marginal self-information!
+        info_q = self.tok_info_q[q]  # (B, Q) unsupervised Prop. 4(ii) query-stream background marginal!
         def _q_att(scorer: nn.Linear, feat: torch.Tensor, use_info: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
             sc = scorer(feat).squeeze(-1)
             if use_info:
@@ -590,7 +598,8 @@ def train_and_eval_model(
     np.random.seed(seed)
     model = model.to(device)
     if hasattr(model, "set_token_background_marginal"):
-        model.set_token_background_marginal(data["train"]["flat"])
+        sent_seqs = [s for s_list in data["train"]["sents"] for s in s_list]
+        model.set_token_background_marginal(sent_seqs, query_seqs=data["train"]["q"])
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
@@ -784,16 +793,22 @@ def main() -> None:
         L_ans = data["max_ans_len"]
         print(f"\n[bAbI Task {tid}] vocab={V}, ans_tokens={L_ans}, train={len(data['train']['ans'])}, test={len(data['test']['ans'])}", flush=True)
 
-        all_models = {
-            "flat_transformer": FlatTransformerQA(V, L_ans, d_model=64, n_layers=3, n_heads=4),
-            "flat_gru": FlatGRUQA(V, L_ans, d_model=108),
-            "sphere_intact_token": SphereIntactTokenQA(V, L_ans, d_model=64, n_slots=max(28, V), n_rels=6, fiber_dim=64, n_hops=3),
-        }
+        def _build_model(model_name: str) -> nn.Module:
+            torch.manual_seed(args.seed)
+            np.random.seed(args.seed)
+            if model_name == "flat_transformer":
+                return FlatTransformerQA(V, L_ans, d_model=64, n_layers=3, n_heads=4)
+            if model_name == "flat_gru":
+                return FlatGRUQA(V, L_ans, d_model=108)
+            if model_name == "sphere_intact_token":
+                return SphereIntactTokenQA(V, L_ans, d_model=64, n_slots=max(28, V), n_rels=6, fiber_dim=64, n_hops=3)
+            raise ValueError(f"Unknown model: {model_name}")
+
         task_res: dict[str, Any] = dict(summary["tasks"].get(f"task_{tid}", {}))
         for name in want_models:
-            mod = all_models[name]
+            mod = _build_model(name)
             ep_t = args.epochs + (20 if tid == 19 else 0)
-            r = train_and_eval_model(mod, data, epochs=ep_t, batch_size=args.batch_size, lr=3.5e-3, device=dev, seed=args.seed)
+            r = train_and_eval_model(mod, data, epochs=ep_t, batch_size=args.batch_size, lr=4.0e-3 if tid == 19 else 3.5e-3, device=dev, seed=args.seed)
             task_res[name] = {k: v for k, v in r.items() if k != "hits"}
             task_res[f"_{name}_hits"] = r["hits"]
             print(f"  {name:22s} | Test Exact-Token Acc = {r['acc_pct']:6.2f}% ({sum(r['hits'])}/{r['n_test']}) | params={r['n_params']:,} | {r['train_s']}s", flush=True)

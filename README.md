@@ -119,7 +119,7 @@ pytest -v tests/
 - **4-Modality Additive Fusion & Official FAIR `bAbI` 1k Symbolic Reasoning:**
   ```bash
   python -u -m lewm_crown.bench_multimodal_fusion --mode synthetic
-  python -u -m lewm_crown.bench_text_babi --seed 0
+  python -u -m lewm_crown.bench_text_babi --seed 1
   ```
 
 ### 3. Committed Verification JSONs (Cited in Paper Appendix A)

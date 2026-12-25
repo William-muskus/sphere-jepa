@@ -1279,8 +1279,6 @@ def run_closed_loop_episode(
     bo_flags: list[bool] = [False]
     surg_flags: list[bool] = [False]
 
-    stuck_steps = 0
-    last_z_sub = bundle.project_sub(z_curr)
     last_surgery_ms = 0.0
     surgery_count = 0
     success = False
@@ -1397,51 +1395,27 @@ def run_closed_loop_episode(
         else:
             z_next = z_next_obs
 
-        # 5. Real Action-Conditioned Zero-Gradient Edge Surgery on S^{S-1}(2) (<0.15 ms!)
+        # 5. Pure JEPA-Surprise Zero-Gradient Online Surgery on S^{S-1}(2) (no env-specific heuristics)
         did_surgery = False
-        if use_sphere and enable_surgery and not is_bo and len(path) >= 2:
+        if use_sphere and enable_surgery and not is_bo and bundle.s2 is not None and b_pred is not None:
             pred_err = float((z_next - z_expected).norm().item())
-            z_sub_now = bundle.project_sub(z_next)
-            motion = float((z_sub_now - last_z_sub).norm().item())
-            next_state = int(belief.argmax().item())
-            same_state = next_state == path[0]
-            if (act in (0, 1, 2, 5) and (pred_err > bundle.surprise_thresh * 0.75 or motion < 0.16)) or (
-                same_state and motion < 0.22
-            ):
-                stuck_steps += 1
-            else:
-                stuck_steps = max(0, stuck_steps - 1)
-            last_z_sub = z_sub_now
-
-            if stuck_steps >= 4:
-                if bundle.s2 is not None and b_pred is not None:
-                    a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
-                    b_obs_only = bundle.s2.planner.posterior_from_latent(z_next)
-                    # Build refuted forward distribution toward the blocked path[1..2]
-                    b_ref = b_pred.clone()
-                    for dst_s in path[1:3]:
-                        b_ref[0, dst_s] = max(float(b_ref[0, dst_s].item()), 0.45)
-                    b_ref = b_ref / b_ref.sum(dim=-1, keepdim=True)
-                    adapted, ms = bundle.s2.online_surgery(
-                        b_prev.unsqueeze(0),
-                        a_oh,
-                        b_obs_only,
-                        b_ref,
-                        surprise_val=max(pred_err, 3.0),
-                        surprise_thresh=2.0,
-                        adapt_lr=1.85,
-                    )
-                    if adapted:
-                        bundle._sync_hud_graph()
-                        last_surgery_ms = ms
-                        surgery_count += 1
-                        did_surgery = True
-                else:
-                    ms = bundle.edge_surgery(path[0], path[1:3], damp=0.0)
+            if pred_err > bundle.surprise_thresh:
+                a_oh = F.one_hot(torch.tensor([act], device=device), num_classes=NUM_ACTIONS).float()
+                b_obs_only = bundle.s2.planner.posterior_from_latent(z_next)
+                adapted, ms = bundle.s2.online_surgery(
+                    b_prev.unsqueeze(0),
+                    a_oh,
+                    b_obs_only,
+                    b_pred,
+                    surprise_val=pred_err,
+                    surprise_thresh=bundle.surprise_thresh,
+                    adapt_lr=1.85,
+                )
+                if adapted:
+                    bundle._sync_hud_graph()
                     last_surgery_ms = ms
                     surgery_count += 1
                     did_surgery = True
-                stuck_steps = 0
 
         z_prev = z_curr
         z_curr = z_next
